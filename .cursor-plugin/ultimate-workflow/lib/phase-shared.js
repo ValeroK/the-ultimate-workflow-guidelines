@@ -118,6 +118,10 @@ const WROTE = {
   },
 }
 
+const TESTS_NOT_YOURS = 'The tests are not yours. Never edit, add or delete a test file, not even to correct a test that is wrong: a test that the code round changes proves nothing about the code. Never make a test pass by special-casing its input. If a test does not agree with the plan, leave it failing, report green false, and say in your summary which test and which line of the plan: the tests then go back to the tester, and you get them again, corrected.'
+// The unattended run (5.3.0): the agent resolves a wrong test itself, and the run checks the plan line it cites.
+const TESTS_IN_LOOP = 'A test that does not agree with the plan is yours to correct, in any test file, including a test file that is not part of this card. Do it when a plan line contradicts the test, and only then: list the file in testEdits with that plan line copied word for word. The run refuses an edit with no plan line that is in the plan, and one that removes assertions with no replacement. Never correct a test because the code fails it and the plan is silent. Never add a skip or an expected-failure mark. Never make a test pass by special-casing its input. If the plan does not settle which of the test and the code is right, leave the test, report green false and say so: that is a decision for the user.'
+
 const BUILT = {
   type: 'object',
   required: ['green', 'filesChanged', 'summary'],
@@ -133,6 +137,11 @@ const BUILT = {
     },
     failureOutput: { type: 'string', description: 'Verbatim, when not green' },
     fullSuiteGreen: { type: 'boolean', description: 'True only if the full run (verify --full) was run after the last change and passed' },
+    testEdits: {
+      type: 'array',
+      description: 'Every test file you changed, because the test did not agree with the plan. Empty when you changed none',
+      items: { type: 'object', required: ['file', 'planLine', 'why'], properties: { file: { type: 'string' }, planLine: { type: 'string', description: 'A line of the plan, copied word for word, that the old test contradicted' }, why: { type: 'string' } } },
+    },
     summary: { type: 'string' },
   },
 }
@@ -253,9 +262,10 @@ async function loopStepOf(lp, label, { card, round, kind, status, failure = '', 
 }
 
 /** One `loop-note` command: a choice the agent made alone, written to the log of the run. True when the command said ok. */
-async function loopNoteOf(lp, label, { card, round, kind, text }) {
-  const [got] = await lp.steps(label, [`${lp.cli} loop-note --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --text "${plainArg(text) || 'no reason given'}"`])
-  return Boolean(got && got.ok === true)
+async function loopNoteOf(lp, label, { card, round, kind, text, plan = '', planLine = '', file = '' }) {
+  const extra = kind === 'test-correction' ? ` --plan "${plainArg(plan)}" --plan-line "${plainArg(planLine)}"${safeFile(file) ? ` --file "${file}"` : ''}` : ''
+  const [got] = await lp.steps(label, [`${lp.cli} loop-note --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --text "${plainArg(text) || 'no reason given'}"${extra}`])
+  return got && got.ok === true ? { ok: true } : { ok: false, reason: (got && got.reason) || 'loop-note gave no usable answer' }
 }
 
 async function buildLoop(o) {
@@ -327,7 +337,7 @@ Report the project's real verification command as testCommand.`,
     history,
     testFiles: tests.filesWritten,
     lastFailure: last && last.failureOutput,
-    escalation: escalationText(round, diagnosis, history),
+    escalation: step.failedStep === 'test-edit' ? step.reason : escalationText(round, diagnosis, history),
     ...loopOf('decision', step),
   })
   // 5.2.0, the unattended run only (`o.correctTests`): one pass of the tester for each build.
@@ -373,7 +383,7 @@ Smallest change that works. Nothing beyond the plan. Do not improve adjacent cod
 
 List in decisions every choice you made that the plan does not state, each with major true or false. Major: a new or changed dependency, a schema or migration, an external service or environment variable, a removed or renamed exported name, security or permission configuration, a file outside this change's scope. Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.
 
-The tests are not yours. Never edit, add or delete a test file, not even to correct a test that is wrong: a test that the code round changes proves nothing about the code. Never make a test pass by special-casing its input. If a test does not agree with the plan, leave it failing, report green false, and say in your summary which test and which line of the plan: the tests then go back to the tester, and you get them again, corrected.
+${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}
 
 Some tests may have been failing before this change and been accepted by the user as known (the plan lists them under "Known failures"). They are not yours: do not edit, skip or work around them. The full run already allows exactly those, and it says "N known failures ... and 0 new" when only they fail; any other failing test is yours.
 
@@ -395,7 +405,27 @@ When not green, include the failure output verbatim.`,
     // round was green and nothing went back to the tester. The tests are the tester's: when code sees that a code round
     // changed a test file, the tester verifies those tests against the plan before the round counts.
     let codeRoundVerified = false
-    if (green && guarded) {
+    // 5.3.0, the unattended run: the code round resolves a wrong test itself. Each edit names a plan line, and `loop-note` checks
+    // that the line is in the plan and that no assertion went away; a changed test file with no such edit is a decision.
+    if (green && o.loop) {
+      const edits = (Array.isArray(attempt.testEdits) ? attempt.testEdits : []).filter((e) => e && e.file)
+      const seen = guarded ? await o.correctTests.check() : null
+      const unnamed = (seen && Array.isArray(seen.changed) ? seen.changed : []).filter((f) => !edits.some((e) => e.file === f))
+      if (unnamed.length > 0) {
+        return loopStop({ failedStep: 'test-edit', reason: `The code round changed test files (${unnamed.join(', ')}) and named no plan line for them. That needs a decision, not another attempt.` })
+      }
+      for (const [i, e] of edits.entries()) {
+        const noted = await loopNoteOf(o.loop, label(`test-edit-${round}-${i + 1}`), { card: o.loop.card, round, kind: 'test-correction', text: e.why || 'a test corrected to agree with the plan', plan: o.plan || '', planLine: e.planLine, file: e.file })
+        if (!noted.ok) return loopStop({ failedStep: 'test-edit', reason: `The test edit of ${e.file} was refused: ${noted.reason}` })
+      }
+      if (edits.length > 0) {
+        const entries = edits.map((e) => ({ test: e.file, verdict: 'corrected', planReference: e.planLine, why: e.why }))
+        correction = { round, byCodeRound: true, citedPlan: true, named: entries, tests: entries, corrected: entries, counted: [], outcome: 'corrected' }
+        history.push({ round, note: `the code round corrected ${edits.length} test file(s), each with a plan line: ${edits.map((e) => e.file).join(', ')}` })
+        if (guarded) await o.correctTests.snapshot(testFiles)
+      }
+    }
+    if (green && guarded && !o.loop) {
       const seen = await o.correctTests.check()
       const edited = seen && Array.isArray(seen.changed) ? seen.changed : []
       if (edited.length > 0) {
@@ -621,7 +651,7 @@ ${TESTER_RULES}`,
     // A connection that nothing made: the agent writes it in the next round, and the run writes down that it did.
     if (o.loop && next && next.kind === 'wiring' && round < cap) {
       const written = await loopNoteOf(o.loop, label(`note-${round}`), { card: o.loop.card, round: round + 1, kind: 'wiring', text: next.cause })
-      if (!written) return loopStop({ failedStep: 'loop-note', reason: 'loop-note did not write the note for the wiring' })
+      if (!written.ok) return loopStop({ failedStep: 'loop-note', reason: 'loop-note did not write the note for the wiring' })
       notedRound = round + 1
     }
   }

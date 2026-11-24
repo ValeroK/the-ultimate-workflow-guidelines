@@ -54,7 +54,7 @@ function responder(o = {}) {
     if (/^diagnose-/.test(role)) return { cause: 'wrong', signature: `sig-${role}`, suggestedFix: 'fix', confidence: 'medium' };
     // PLAN-needs-driven-flow.md, card 4: every loop command is a step `<card>:loop-<round>` or `<card>:note-<round>`; the run has no scope step.
     if (/^loop-\d+$/.test(role)) return steps({ ok: true, outcome: /--status red/.test(call.prompt) ? 'continue' : 'resolved', round: Number(role.slice(5)), rounds: Number(role.slice(5)) });
-    if (/^note-\d+$/.test(role)) return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
+    if (/^(note|test-edit)-\d+(-\d+)?$/.test(role)) return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
     if (role === 'prepare') return steps({ ok: true });
     if (role === 'recheck') return { experts: [] };
     if (role === 'commit') return steps({ ok: true, card: who, commit: `c-${who}`, files: 1, handoff: 'h', missingClaims: [] });
@@ -613,80 +613,57 @@ test('notDone alone is not said in the result: it is in the minor decisions of t
 // The round was green and nothing went back to the tester. The tests are the tester's: code sees that a code round
 // changed a test file, and the tester verifies those tests against the plan before the round counts.
 
-/** Card 1: the check after round 1 says the code round changed its test file. `fixed` is what the tester answers. */
-const codeRoundEdits = (fixed, extra = () => undefined) => {
-  let checks = 0;
-  return responder({
+/** Card 1: the check after round 1 says the code round changed its test file. `edits` is what the code round reports in testEdits. */
+const codeRoundEdits = (edits, extra = () => undefined) =>
+  responder({
     on: (call, who, role) => {
       if (who !== '1') return undefined;
       const own = extra(call, role);
       if (own !== undefined) return own;
-      if (role === 'attempt-1') return { green: true, filesChanged: ['src/1/x.js', 'test/1.test.js'], decisions: [{ what: 'Corrected two test expectations to match the plan', major: false }], summary: 'done; two tests were wrong' };
-      if (role === 'tests-kept') return steps(++checks === 1 ? { ok: true, kept: true, problems: [], changed: ['test/1.test.js'], before: { 'test/1.test.js': '.ultimate-workflow/run/f/cards/1/tests-before.json.before/test__1.test.js' } } : { ok: true, kept: checks !== 2, problems: checks === 2 ? ['test/1.test.js has 4 tests, and had 5'] : [], changed: [], before: {} });
-      if (role === 'correct-tests') return fixed;
+      if (role === 'attempt-1') return { green: true, filesChanged: ['src/1/x.js', 'test/1.test.js'], testEdits: edits, summary: 'done; a test was wrong' };
+      if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: ['test/1.test.js'], before: { 'test/1.test.js': '.ultimate-workflow/run/f/cards/1/tests-before.json.before/test__1.test.js' } });
       return undefined;
     },
   });
-};
-const VERIFIED = { changed: false, tests: [{ test: 'test/1.test.js::title', verdict: 'agrees with the plan', planReference: 'PLAN-f.md:322', why: 'the plan says substring' }], summary: 'The change of the code round agrees with the plan.' };
+const EDIT = { file: 'test/1.test.js', planLine: 'the title is matched as a substring', why: 'the test asserted an exact match' };
 
-test('the code round is told that the tests are not its work', async () => {
+// 5.3.0: the code round of the run resolves a wrong test itself. The plan line it cites is checked by `loop-note`.
+test('the code round of the run is told a test that disagrees with the plan is its to correct, with a plan line', async () => {
   const r = responder();
   await run(baseArgs([card('1')]), r);
   const p = r.prompt('1:attempt-1');
-  assert.match(p, /The tests are not yours\. Never edit, add or delete a test file, not even to correct a test that is wrong/);
-  assert.match(p, /leave it failing, report green false/);
+  assert.match(p, /A test that does not agree with the plan is yours to correct, in any test file/);
+  assert.match(p, /list the file in testEdits with that plan line copied word for word/);
+  assert.doesNotMatch(p, /The tests are not yours/);
 });
 
-test('a code round that changed a test file: the tester verifies it before the round counts; a change the plan supports stands', async () => {
-  const r = codeRoundEdits(VERIFIED);
+test('a code round that corrects a test with a plan line: loop-note checks the line, no tester pass, the card commits', async () => {
+  const r = codeRoundEdits([EDIT]);
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels().filter((l) => /^1:/.test(l));
-  assert.deepStrictEqual(labels.slice(2, 8), ['1:tests-before', '1:attempt-1', '1:tests-kept', '1:correct-tests', '1:tests-kept', '1:tests-before'], labels.join(' '));
-  assert.ok(!labels.includes('1:attempt-2'), 'the tester changed nothing, so the round stands');
-  const p = r.prompt('1:correct-tests');
-  assert.match(p, /A code round changed test files, which is not its work, and then reported green/);
-  assert.match(p, /tests-before\.json\.before\/test__1\.test\.js/, 'the tester is given the file as it was before the change');
-  assert.match(p, /Corrected two test expectations to match the plan/, 'and what the code round said');
-  assert.match(p, /A change that the plan supports stands/);
+  assert.ok(labels.includes('1:test-edit-1-1'), labels.join(' '));
+  assert.ok(!labels.includes('1:correct-tests'), 'the code round resolved it, so the tester has no pass');
+  assert.ok(!labels.includes('1:attempt-2'), 'the round stands');
+  const p = r.prompt('1:test-edit-1-1');
+  assert.match(p, /loop-note .*--kind test-correction/);
+  assert.match(p, /--plan "PLAN-f\.md" --plan-line "the title is matched as a substring" --file "test\/1\.test\.js"/);
   assert.deepStrictEqual(result.counts, { committed: 1 });
   assert.equal(result.testCorrections[0].byCodeRound, true);
-  assert.equal(result.testCorrections[0].outcome, 'verified');
-  assert.match(result.summary, /TESTS CORRECTED BY THE RUN: card 1 \(changed by the code round, verified by the tester: kept test\/1\.test\.js::title, plan: PLAN-f\.md:322; counted: test\/1\.test\.js has 4 tests, and had 5\)/);
-  const declared = JSON.parse(/<<<CONTENT\n([\s\S]*?)\nCONTENT>>>/.exec(r.prompt('1:decisions'))[1]);
-  assert.ok(declared.some((d) => /^the code round changed tests, and the tester verified the test test\/1\.test\.js::title/.test(d.what)), JSON.stringify(declared));
+  assert.equal(result.testCorrections[0].citedPlan, true);
 });
 
-test('a code round that changed a test file, and the tester puts a test right: the code runs again with the full account', async () => {
-  const fixed = { changed: true, tests: [{ test: 'test/1.test.js::title', verdict: 'corrected', was: 'what the code round wrote', now: 'what the plan says', planReference: 'PLAN-f.md:322' }], summary: 'One test put right.' };
-  const r = codeRoundEdits(fixed);
+test('a refused test edit (loop-note says no): the card is held for a decision with the reason', async () => {
+  const r = codeRoundEdits([EDIT], (call, role) => (/^test-edit-/.test(role) ? steps({ ok: false, reason: 'a test correction must name a plan line that is in the plan' }) : undefined));
   const { result } = await run(baseArgs([card('1')]), r);
-  const labels = r.labels().filter((l) => /^1:/.test(l));
-  assert.ok(labels.includes('1:attempt-2'), labels.join(' '));
-  const p = r.prompt('1:attempt-2');
-  assert.match(p, /"signature": "code-round-changed-tests"/);
-  assert.match(p, /"testsChangedByTheTester"/);
-  assert.match(p, /Do not change the tests\./);
-  assert.deepStrictEqual(result.counts, { committed: 1 });
-  assert.equal(result.testCorrections[0].outcome, 'corrected');
+  assert.notEqual(result.cards[0].status, 'committed');
+  assert.match(result.cards[0].reason, /The test edit of test\/1\.test\.js was refused: a test correction must name a plan line/);
 });
 
-test('a round that ends in a corrected test is judged by loop-step before the next round', async () => {
-  const fixed = { changed: true, tests: [{ test: 'test/1.test.js::title', verdict: 'corrected', was: 'a', now: 'b', planReference: 'PLAN-f.md:322' }], summary: 'One test put right.' };
-  const r = codeRoundEdits(fixed);
-  await run(baseArgs([card('1')]), r);
-  const labels = r.labels();
-  const step = labels.indexOf('1:loop-1');
-  assert.ok(step > -1, `round 1 has a loop-step: ${labels.join(' ')}`);
-  assert.ok(step < labels.indexOf('1:attempt-2'), 'and it comes before round 2');
-  assert.match(r.prompt('1:loop-1'), /--round 1 /);
-});
-
-test('a tester that returns nothing after a code round changed tests: the card is parked, never committed on those tests', async () => {
-  const r = codeRoundEdits(null);
+test('a changed test file with no testEdits entry: the card is held for a decision, never committed on those tests', async () => {
+  const r = codeRoundEdits([]);
   const { result } = await run(baseArgs([card('1')]), r);
-  assert.equal(result.cards[0].status, 'parked');
-  assert.match(result.cards[0].reason, /The code round changed test files \(test\/1\.test\.js\) and the tester did not verify them/);
+  assert.notEqual(result.cards[0].status, 'committed');
+  assert.match(result.cards[0].reason, /changed test files \(test\/1\.test\.js\) and named no plan line/);
 });
 
 test('a card whose code round changed no test file gets no pass of the tester', async () => {

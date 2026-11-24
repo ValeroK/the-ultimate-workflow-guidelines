@@ -1688,7 +1688,9 @@ function loopNote(cwd, { feature, card, round, kind, text, plan = '', planLine =
   if (kind === 'test-correction') {
     const normal = (t) => String(t).replace(/\r\n/g, '\n');
     const line = normal(planLine).trim();
-    if (!plan || !line || !normal(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).includes(line)) return refuse('a test correction must name a plan line that is in the plan (--plan and --plan-line)');
+    // The line travels on a command line, which drops quotes and markup (plainArg in lib/phase-shared.js): both sides are squashed the same way.
+    const squash = (t) => normal(t).replace(/[^A-Za-z0-9 .,:;_()\/'-]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!plan || !line || !squash(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).includes(squash(line))) return refuse('a test correction must name a plan line that is in the plan (--plan and --plan-line)');
     if (file) {
       const before = git(cwd, ['show', `HEAD:${fwd(file)}`], { allowFail: true });
       const was = before.status === 0 ? assertionCalls(before.stdout) : 0;

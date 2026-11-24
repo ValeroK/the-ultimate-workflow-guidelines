@@ -402,6 +402,14 @@ test('a test correction must name a plan line', () => {
   assert.equal(named.ok, true, JSON.stringify(named));
 });
 
+test('a plan line with markup is matched the way it travels on a command line (quotes and markup dropped)', () => {
+  const w = world({ plan: '# Plan\n\nThe `flow` must work: "a title" is matched as a substring.\n' });
+  const r = note(w, { kind: 'test-correction', text: 'the test asserted an exact match', extra: ['--plan', 'PLAN-flow.md', '--plan-line', 'The flow must work: a title is matched as a substring.'] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const wrong = note(w, { kind: 'test-correction', text: 'x', extra: ['--plan', 'PLAN-flow.md', '--plan-line', 'The flow must never work'] });
+  assert.equal(wrong.ok, false);
+});
+
 test('a test correction may not remove an assertion without a replacement', () => {
   const TEST_HEAD = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('adds', () => {\n  assert.strictEqual(add(1, 2), 3);\n});\ntest('negative', () => {\n  assert.strictEqual(add(-1, -2), -3);\n});\n";
   const rows = [

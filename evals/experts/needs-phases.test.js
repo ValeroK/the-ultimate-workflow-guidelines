@@ -176,87 +176,10 @@ test('the tests command confirms by command when tests-check passes and no decis
 });
 
 // --- red-first (G10) ---------------------------------------------------------------------------------------------------
-// `redFirst(planText, { harnessGreen, tests })` is the code check of "tests of new behaviour must fail first", by the
-// plan's situation. A test is `{ id, kind: 'unit' | 'verify' | 'reproduction', failedBeforeCode, failure, source }`. A plan
-// line `pinned: <test id>` pins a test that may pass before the code (change plans). A bugfix plan has a line
-// `symptom: <text>` in its Situation section: a reproduction counts only when its failure text contains that text.
+// Nothing in production can record per test whether it failed before the code, so `redFirst` had no caller. It is removed
+// rather than left exported with no user (the plan's card 5: "gets a real call or is removed").
 
-const SYMPTOM = "TypeError: Cannot read properties of undefined (reading 'length')";
-const situationPlan = (situation, extra = '') => `---
-plan_confirmed: true
----
-
-# Plan: demo
-
-## Situation
-
-${situation}: a reason in one line
-${extra}
-## Cards
-
-- 1: the part
-  paths: src/**
-`;
-const red = (id, kind, failure = 'AssertionError: expected 1') => ({ id, kind, failedBeforeCode: true, failure });
-const green = (id, kind, source = '') => ({ id, kind, failedBeforeCode: false, failure: '', source });
-
-test('new-feature plan needs its harness task green before any verify test', () => {
-  const plan = situationPlan('new');
-  const refused = needsLib.redFirst(plan, { harnessGreen: false, tests: [red('t1', 'unit'), red('v1', 'verify')] });
-  assert.strictEqual(refused.ok, false);
-  assert.deepStrictEqual(refused.reasons, ['verify test v1 comes before the harness task is green']);
-  assert.deepStrictEqual(needsLib.redFirst(plan, { harnessGreen: true, tests: [red('t1', 'unit'), red('v1', 'verify')] }), { ok: true, reasons: [] });
-  // No verify test yet: the harness need not be green.
-  assert.strictEqual(needsLib.redFirst(plan, { harnessGreen: false, tests: [red('t1', 'unit')] }).ok, true);
-  // A test of new behaviour that passes before the code is refused, in a new-feature plan.
-  const passing = needsLib.redFirst(plan, { harnessGreen: true, tests: [green('t1', 'unit')] });
-  assert.deepStrictEqual(passing.reasons, ['test t1 passed before the code']);
+test('needs.js exports only what the plugin calls', () => {
+  assert.deepStrictEqual(Object.keys(needsLib).sort(), ['pinnedIds', 'testsCheck']);
 });
 
-test('red-first refuses a bugfix plan with no failing reproduction test', () => {
-  const plan = situationPlan('bugfix', `symptom: ${SYMPTOM}\n`);
-  for (const [name, tests] of [['no test', []], ['only a unit test', [red('t1', 'unit', SYMPTOM)]], ['a reproduction that passes', [green('r1', 'reproduction')]]]) {
-    const r = needsLib.redFirst(plan, { harnessGreen: true, tests });
-    assert.strictEqual(r.ok, false, name);
-    assert.ok(r.reasons.includes('a bugfix plan has no failing reproduction test'), `${name}: ${r.reasons.join('; ')}`);
-  }
-  assert.deepStrictEqual(needsLib.redFirst(plan, { harnessGreen: true, tests: [red('r1', 'reproduction', `${SYMPTOM}\n    at save (src/a.js:4:9)`)] }), { ok: true, reasons: [] });
-});
-
-test('red-first checks a bugfix reproduction failure against the diagnosis', () => {
-  const plan = situationPlan('bugfix', `symptom: ${SYMPTOM}\n`);
-  const rows = [
-    ['the symptom, with a stack', `${SYMPTOM}\n    at save (src/a.js:4:9)`, true],
-    ['the symptom inside a longer message', `not ok 1 - saves\n  error: '${SYMPTOM}'`, true],
-    ['a different assertion failure in the same file', "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n1 !== 2", false],
-    ['a syntax error', 'SyntaxError: Unexpected token }', false],
-    ['a timeout', 'test timed out after 30000ms', false],
-    ['a missing module', "Error: Cannot find module '../src/save.js'", false],
-    ['empty failure text', '', false],
-    ['whitespace only', '  \n ', false],
-  ];
-  for (const [name, failure, accepted] of rows) {
-    const r = needsLib.redFirst(plan, { harnessGreen: true, tests: [red('r1', 'reproduction', failure)] });
-    assert.strictEqual(r.ok, accepted, name);
-    if (!accepted) assert.deepStrictEqual(r.reasons, [`the failure of r1 does not contain the symptom "${SYMPTOM}"`], name);
-  }
-});
-
-test('red-first accepts a pinned test passing before code in a change plan', () => {
-  const plan = situationPlan('change', 'pinned: t7\n');
-  assert.deepStrictEqual(needsLib.redFirst(plan, { harnessGreen: true, tests: [green('t7', 'unit'), red('t8', 'unit')] }), { ok: true, reasons: [] });
-});
-
-test('red-first refuses an unpinned passing test in a change plan', () => {
-  const rows = [
-    ['no pin', situationPlan('change'), green('t7', 'unit')],
-    ['a pin that names a different test', situationPlan('change', 'pinned: t70\n'), green('t7', 'unit')],
-    ['another pin does not cover it', situationPlan('change', 'pinned: t8\n'), green('t7', 'unit')],
-    ['a code comment with no plan line', situationPlan('change'), green('t7', 'unit', '// pinned: t7\ntest("x", () => {});\n')],
-  ];
-  for (const [name, plan, test7] of rows) {
-    const r = needsLib.redFirst(plan, { harnessGreen: true, tests: [test7, red('t8', 'unit')] });
-    assert.strictEqual(r.ok, false, name);
-    assert.deepStrictEqual(r.reasons, ['test t7 passed before the code and no plan line pins it'], name);
-  }
-});

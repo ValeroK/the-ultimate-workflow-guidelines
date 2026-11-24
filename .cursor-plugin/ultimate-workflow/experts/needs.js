@@ -163,32 +163,4 @@ const lineValues = (planText, key) => [...String(planText || '').matchAll(new Re
 /** The test ids of the plan's `pinned:` lines. */
 const pinnedIds = (planText) => lineValues(planText, 'pinned').flatMap((v) => v.split(/[\s,;]+/));
 
-/**
- * `{ ok, reasons }`: the red-first rule of the plan's situation, from what the tests did before the code. A test is
- * `{ id, kind: 'unit' | 'verify' | 'reproduction', failedBeforeCode, failure }`. new: every test fails first, and no verify
- * test comes before the harness task is green. change: a test that passes first needs a plan line `pinned: <test id>`.
- * bugfix: a failing reproduction whose failure holds the plan line `symptom: <text>`.
- */
-function redFirst(planText, { harnessGreen, tests }) {
-  const { situation } = cardsLib.parseNeeds(planText);
-  const word = situation && situation.word;
-  const reasons = [];
-  if (word === 'new') {
-    for (const t of tests) {
-      if (t.kind === 'verify' && !harnessGreen) reasons.push(`verify test ${t.id} comes before the harness task is green`);
-      if (!t.failedBeforeCode) reasons.push(`test ${t.id} passed before the code`);
-    }
-  } else if (word === 'change') {
-    const pinned = pinnedIds(planText);
-    for (const t of tests) if (!t.failedBeforeCode && !pinned.includes(t.id)) reasons.push(`test ${t.id} passed before the code and no plan line pins it`);
-  } else if (word === 'bugfix') {
-    const [symptom] = lineValues(planText, 'symptom');
-    const failing = tests.filter((t) => t.kind === 'reproduction' && t.failedBeforeCode);
-    if (!symptom) reasons.push('a bugfix plan names no symptom');
-    if (failing.length === 0) reasons.push('a bugfix plan has no failing reproduction test');
-    else if (symptom) for (const t of failing) if (!String(t.failure || '').includes(symptom)) reasons.push(`the failure of ${t.id} does not contain the symptom "${symptom}"`);
-  } else reasons.push('the plan has no situation: write `## Situation` with one of new, change, bugfix');
-  return { ok: reasons.length === 0, reasons };
-}
-
-module.exports = { testsCheck, redFirst, pinnedIds };
+module.exports = { testsCheck, pinnedIds };

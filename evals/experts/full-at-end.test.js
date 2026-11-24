@@ -44,13 +44,17 @@ function responder(o = {}) {
       return fr;
     }
     if (role === 'proof' && /^full-suite/.test(who)) return steps((o.proof && o.proof(who)) || { ok: true, current: true, passed: said });
+    // PLAN-needs-driven-flow.md, card 4: a fix of a review finding (`review-fix:<n>`) or of the full run (`full-suite:fix-<n>`) is one agent, judged by a loop step.
+    if ((who === 'review-fix' && /^\d+$/.test(role)) || (/^full-suite/.test(who) && /^fix-\d+$/.test(role))) return o.fix ? o.fix(call, who) : { green: true, filesChanged: ['src/1/x.js'], summary: 'fixed' };
     if (role === 'tests-before') return steps({ ok: true, files: 1 });
     if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: [], before: {} });
     if (role === 'write-tests') return { filesWritten: [`test/${who}.test.js`], testsFailAsExpected: true, summary: 'red' };
     // No fullSuiteGreen: a card of the run never makes a full run.
     if (/^attempt-/.test(role)) return (o.red || []).includes(who) ? { green: false, filesChanged: [`src/${who}/x.js`], failureOutput: `fail ${role}`, summary: role } : { green: true, ...(o.fullGreen && o.fullGreen.includes(who) ? { fullSuiteGreen: true } : {}), filesChanged: [`src/${who}/x.js`], summary: 'done' };
     if (/^diagnose-/.test(role)) return { cause: 'wrong', signature: `sig-${role}`, suggestedFix: 'fix', confidence: 'medium' };
-    if (role === 'scope') return steps({ card: who, outOfScope: [] });
+    // PLAN-needs-driven-flow.md, card 4: every loop command is a step `<card>:loop-<round>` or `<card>:note-<round>`; the run has no scope step.
+    if (/^loop-\d+$/.test(role)) return steps({ ok: true, outcome: /--status red/.test(call.prompt) ? 'continue' : 'resolved', round: Number(role.slice(5)), rounds: Number(role.slice(5)) });
+    if (/^note-\d+$/.test(role)) return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
     if (role === 'prepare') return steps({ ok: true });
     if (role === 'recheck') return { experts: [] };
     if (role === 'commit') return steps({ ok: true, card: who, commit: `c-${who}`, files: 1, handoff: 'h', missingClaims: [] });
@@ -97,14 +101,14 @@ test('the card commit of the run asks for the related-tests rule', async () => {
   assert.match(r.prompt('1:commit'), /card-commit [^\n]*--full-at-end/);
 });
 
-test('the full suite runs one time, after the last card and before the review', async () => {
+test('the full suite runs one time, after the last card and after the review', async () => {
   const r = responder();
   const { result } = await run(baseArgs([card('1'), card('2'), card('3')]), r);
   const labels = r.labels();
   assert.deepStrictEqual(labels.filter((l) => /^full-suite/.test(l)), ['full-suite:run', 'full-suite:proof'], labels.join(' '));
   const at = labels.indexOf('full-suite:run');
   assert.ok(at > labels.indexOf('3:commit'), 'after the last card');
-  assert.ok(at < labels.findIndex((l) => /^review:/.test(l)), 'before the review');
+  assert.ok(at > labels.indexOf('review:record'), 'after the review, which is recorded first');
   const p = r.prompt('full-suite:run');
   assert.match(p, /`node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full`/);
   assert.match(p, /Change no file/);
@@ -113,39 +117,40 @@ test('the full suite runs one time, after the last card and before the review', 
   assert.deepStrictEqual(result.fullSuite.runs.map((x) => [x.at, x.passed]), [['full-suite', true]]);
 });
 
-test('a full run that fails gets one card: no new tests first, the failures carried, a full run of its own, and a commit that needs it', async () => {
-  const r = responder({ fullRun: () => ({ passed: false, failures: ['tests/a.py::test_x', 'tests/b.py::test_y'], output: 'E assert 1 == 2', summary: 'two fail' }), fullGreen: ['full-suite'] });
+test('a full run that fails is fixed in the loop, with no card: the failures and the output are in the prompt, the commit is on related tests, and the suite runs again', async () => {
+  let n = 0;
+  const r = responder({ fullRun: () => (++n === 1 ? { passed: false, failures: ['tests/a.py::test_x', 'tests/b.py::test_y'], output: 'E assert 1 == 2', summary: 'two fail' } : { passed: true, failures: [], summary: 'full run passed' }) });
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels();
-  assert.ok(labels.includes('full-suite:setup'), labels.join(' '));
-  assert.ok(!labels.includes('full-suite:write-tests'), 'the failing tests are its tests');
-  const setup = r.prompt('full-suite:setup');
-  assert.match(setup, /tests\/a\.py::test_x/);
-  assert.match(setup, /tests\/b\.py::test_y/);
-  const p = r.prompt('full-suite:attempt-1');
-  assert.match(p, /--full` once/);
-  assert.match(p, /run only the tests that failed/);
-  assert.match(p, /What the full run printed: E assert 1 == 2/);
-  assert.doesNotMatch(r.prompt('full-suite:commit'), /--full-at-end/, 'this card is committed on a full run');
-  assert.equal(result.fullSuite.text, 'Full suite: passed after the card full-suite corrected it');
-  assert.ok(labels.some((l) => /^review:/.test(l)), 'the review runs after it');
+  assert.ok(!labels.some((l) => /^full-suite[^:]*:(setup|write-tests|attempt-\d+)$/.test(l)), `no card for the failing run: ${labels.join(' ')}`);
+  const p = r.prompt('full-suite:fix-1');
+  assert.match(p, /fails in the full run after the cards: tests\/a\.py::test_x/);
+  assert.match(p, /fails in the full run after the cards: tests\/b\.py::test_y/);
+  assert.match(p, /Never add --full/);
+  assert.match(p, /What the full run printed:\nE assert 1 == 2/);
+  assert.ok(labels.indexOf('full-suite:loop-1') > labels.indexOf('full-suite:fix-1'), 'the fix is judged by the loop');
+  assert.match(r.prompt('full-suite:commit'), /--full-at-end/, 'the fix is committed on related tests, and the suite runs again');
+  assert.deepStrictEqual(result.fullSuite.runs.map((x) => [x.at, x.passed]), [['full-suite', false], ['full-suite-2', true]]);
+  assert.equal(result.fullSuite.text, 'Full suite: passed after 1 fix round');
+  assert.ok(labels.findIndex((l) => /^review:/.test(l)) < labels.indexOf('full-suite:run'), 'the review ran before it');
 });
 
-test('a full-run card that reports green without its own full run is not green', async () => {
+test('a fix that reports green while the full run still fails is not green: the suite stays red after three fix rounds', async () => {
   const r = responder({ fullRun: () => ({ passed: false, failures: ['t::x'], summary: 'fails' }) });
   const { result } = await run(baseArgs([card('1')]), r);
-  const by = Object.fromEntries(result.cards.map((c) => [c.card, c]));
-  assert.equal(by['full-suite'].status, 'parked');
+  assert.equal(r.labels().filter((l) => /^full-suite:fix-\d+$/.test(l)).length, 3, 'one fix agent for each of the three rounds, then it stops');
+  assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: the full run still fails after 3 fix rounds/);
+  assert.deepStrictEqual(result.fullSuite.runs.map((x) => x.passed), [false, false, false, false]);
 });
 
-test('a full suite that stays red parks its card, holds the review and the harvest back, and the result says so', async () => {
-  const r = responder({ fullRun: () => ({ passed: false, failures: ['t::x'], summary: 'fails' }), red: ['full-suite'] });
+test('a full suite that stays red is said in the result, and no card is parked for it', async () => {
+  const r = responder({ fullRun: () => ({ passed: false, failures: ['t::x'], summary: 'fails' }), fix: () => ({ green: false, filesChanged: ['src/1/x.js'], failureOutput: 'still red', summary: 'red' }) });
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels();
-  assert.ok(labels.includes('full-suite:park'), labels.join(' '));
-  assert.ok(!labels.some((l) => /^review:/.test(l)), 'no review on a red suite');
-  assert.ok(!labels.includes('harvest'));
-  assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: 1 failing test\(s\), and the card full-suite is parked/);
+  assert.ok(!labels.includes('full-suite:park'), labels.join(' '));
+  assert.ok(labels.findIndex((l) => /^review:/.test(l)) < labels.indexOf('full-suite:run'), 'the review ran first');
+  assert.deepStrictEqual(result.cards.map((c) => [c.card, c.status]), [['1', 'committed']]);
+  assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: the fix of the full run did not resolve/);
   assert.match(result.summary, /FULL SUITE NOT GREEN/);
 });
 
@@ -164,17 +169,16 @@ test('no card committed in this run: no full run', async () => {
   assert.match(result.fullSuite.text, /^Full suite: not run/);
 });
 
-test('fix-up cards are committed on their related tests, and one more full run covers them before the experts check them', async () => {
+test('a fix of a review finding is committed on related tests, and the one full run comes after the experts check of it', async () => {
   const r = responder({ reviewFindings: [{ file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' }] });
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels();
-  assert.equal(result.fixupCard.status, 'committed', JSON.stringify(result.fixupCard));
-  assert.match(r.prompt('fixup:commit'), /--full-at-end/);
-  assert.match(r.prompt('fixup:attempt-1'), /Never add --full/);
-  const at = labels.indexOf('full-suite-fixups:run');
-  assert.ok(at > labels.indexOf('fixup:commit'), labels.join(' '));
-  assert.ok(at < labels.findIndex((l) => /^review-fixups:/.test(l)), 'before the experts check of the fix-up cards');
-  assert.deepStrictEqual(result.fullSuite.runs.map((x) => x.at), ['full-suite', 'full-suite-fixups']);
+  assert.match(r.prompt('review-fix:commit'), /--full-at-end/);
+  assert.match(r.prompt('review-fix:1'), /Never add --full/);
+  const at = labels.indexOf('full-suite:run');
+  assert.ok(at > labels.indexOf('review-fix:commit'), labels.join(' '));
+  assert.ok(at > labels.findIndex((l) => /^review-fixups:/.test(l)), 'after the experts check of the fix');
+  assert.deepStrictEqual(result.fullSuite.runs.map((x) => x.at), ['full-suite']);
 });
 
 test('a plan with no test command: no verify script, so no full run step and the old prompt', async () => {
@@ -333,9 +337,9 @@ test('the record decides when the agent and the record disagree', async () => {
   assert.equal(a.result.fullSuite.text, 'Full suite: passed');
   assert.match(a.result.fullSuite.runs[0].note, /the record decides/);
 
-  const fail = responder({ proof: () => ({ ok: true, current: true, passed: false }), fullGreen: ['full-suite'] });
-  const b = await run(baseArgs([card('1')]), fail);
-  assert.ok(fail.labels().includes('full-suite:setup'), 'the record says failed: one card corrects it');
+  const fail = responder({ proof: () => ({ ok: true, current: true, passed: false }) });
+  await run(baseArgs([card('1')]), fail);
+  assert.ok(fail.labels().includes('full-suite:fix-1'), 'the record says failed: one fix agent corrects it');
 });
 
 // --- 5.2.0: the run corrects a wrong test one time ------------------------------------------------------------------
@@ -381,7 +385,8 @@ test('wrong tests: the diagnosis names every one, all go back to the tester in o
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels().filter((l) => /^1:/.test(l));
   // The tests are recorded before the first code round; after the tester's pass they are counted and recorded again.
-  assert.deepStrictEqual(labels.slice(2, 10), ['1:tests-before', '1:attempt-1', '1:diagnose-1', '1:correct-tests', '1:tests-kept', '1:tests-before', '1:attempt-2', '1:tests-kept'], labels.join(' '));
+  // The loop step judges every code round: after the red round 1, and after the tester has verified the green round 2.
+  assert.deepStrictEqual(labels.slice(2, 12), ['1:tests-before', '1:attempt-1', '1:loop-1', '1:diagnose-1', '1:correct-tests', '1:tests-kept', '1:tests-before', '1:attempt-2', '1:tests-kept', '1:loop-2'], labels.join(' '));
   assert.equal(labels.filter((l) => l === '1:correct-tests').length, 1, 'one pass for all the tests');
   assert.match(r.prompt('1:tests-before'), /node "\/p\/lib\/test-guard\.js" snapshot "\.ultimate-workflow\/run\/f\/cards\/1\/tests-before\.json" "test\/1\.test\.js"/);
   assert.match(r.prompt('1:tests-kept'), /test-guard\.js" check /);
@@ -604,21 +609,6 @@ test('notDone alone is not said in the result: it is in the minor decisions of t
   assert.deepStrictEqual(declared.map((d) => d.what), ['left undone: No lint command was run: the repository has none.']);
 });
 
-// The second real run: a fix-up card wrote the test of its finding, and the report said it changed that test file
-// "outside its paths".
-test('the test file a card wrote for its own work is not reported as outside its paths; another file is', async () => {
-  const r = responder({
-    on: (call, who, role) => {
-      if (who !== '1') return undefined;
-      if (role === 'write-tests') return { filesWritten: ['C:\\proj\\test\\1.test.js'], testsFailAsExpected: true, summary: 'red' };
-      if (role === 'scope') return steps({ card: '1', outOfScope: ['test/1.test.js', 'docs/other.md'] });
-      return undefined;
-    },
-  });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.deepStrictEqual(result.cards[0].outOfScope, ['docs/other.md']);
-});
-
 // --- the third real run (2026-11-19): the code round changed two wrong tests itself -----------------------------------
 // The round was green and nothing went back to the tester. The tests are the tester's: code sees that a code round
 // changed a test file, and the tester verifies those tests against the plan before the round counts.
@@ -700,7 +690,7 @@ test('a card whose code round changed no test file gets no pass of the tester', 
 
 const modelOf = (r, label) => (r.calls.find((c) => c.label === label) || {}).model;
 // A step whose commands may all run a second time. A step that changes state is not one of them (see below).
-const COMMAND_STEPS = ['1:start', '1:tests-before', '1:tests-kept', '1:scope', '1:decisions', 'full-suite:proof', 'settle:state', 'review:prepare'];
+const COMMAND_STEPS = ['1:start', '1:tests-before', '1:tests-kept', '1:decisions', 'full-suite:proof', 'settle:state', 'review:prepare'];
 const STATE_STEPS = ['1:commit', 'review:record', 'harvest:branch', 'finished:notify', 'settle:record'];
 
 test('runner-model 1-2: a step that only runs commands is on haiku; the tests, the code and the journal are on the build model', async () => {
@@ -717,10 +707,10 @@ test('runner-model 1-2: a step that only runs commands is on haiku; the tests, t
 test('runner-model 3: runnerModel inherit gives a step no model, and a named model is passed', async () => {
   const a = responder();
   await run(baseArgs([card('1')], { runnerModel: 'inherit' }), a);
-  assert.equal(modelOf(a, '1:scope'), undefined);
+  assert.equal(modelOf(a, '1:decisions'), undefined);
   const b = responder();
   await run(baseArgs([card('1')], { runnerModel: 'sonnet' }), b);
-  assert.equal(modelOf(b, '1:scope'), 'sonnet');
+  assert.equal(modelOf(b, '1:decisions'), 'sonnet');
 });
 
 test('runner-model 4: a runner model that is not allowed is refused before anything starts, as the build model is', async () => {
@@ -761,15 +751,15 @@ test('runner-model 4: the variable and the option of run-start reach the argumen
 const garbled = { outputs: [{ command: '', output: 'the command ran fine, I think' }] };
 
 test('runner-model 5-6: a step with no JSON line in its answer runs one more time, on the build model; a step that answered does not', async () => {
-  // The second answer is the one used: it says a file is out of scope, and the card's entry holds exactly that.
-  const r = responder({ on: (call) => (call.label === '1:scope' ? garbled : call.label === '1:scope:again' ? steps({ card: '1', outOfScope: ['docs/seen-by-the-second-run.md'] }) : undefined) });
+  // The second answer is the one used: the first prepare of the review answered nothing usable, so the review ran only because of the second.
+  const r = responder({ on: (call) => (call.label === 'review:prepare' ? garbled : undefined) });
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels();
-  assert.ok(labels.includes('1:scope:again'), labels.join(' '));
-  assert.deepStrictEqual(result.cards[0].outOfScope, ['docs/seen-by-the-second-run.md'], 'the answer of the second run is used');
-  assert.equal(modelOf(r, '1:scope:again'), 'sonnet');
-  assert.equal(r.prompt('1:scope:again').split('Run each of these')[1], r.prompt('1:scope').split('Run each of these')[1], 'the same commands');
-  assert.deepStrictEqual(result.stepsRunAgain, ['1:scope']);
+  assert.ok(labels.includes('review:prepare:again'), labels.join(' '));
+  assert.equal(result.review.ran, true, 'the answer of the second run is used');
+  assert.equal(modelOf(r, 'review:prepare:again'), 'sonnet');
+  assert.equal(r.prompt('review:prepare:again').split('Run each of these')[1], r.prompt('review:prepare').split('Run each of these')[1], 'the same commands');
+  assert.deepStrictEqual(result.stepsRunAgain, ['review:prepare']);
   assert.deepStrictEqual(result.counts, { committed: 1 });
   assert.equal(labels.filter((l) => /:again$/.test(l)).length, 1, 'no other step was run again');
 });
@@ -850,13 +840,11 @@ test('repos-end 1: a record of another repository that is not of its commit mean
   assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: the full run is not proven: repository demo: there is no record of a full run/);
 });
 
-test('repos-end 2: a full run that fails in another repository makes the one correcting card with paths there', async () => {
-  const r = inTwo({ records: [{ ok: true, current: true, passed: true }, { ok: true, current: true, passed: false, repo: 'demo' }], fullGreen: ['full-suite'], fullRun: () => ({ passed: false, failures: ['demo: t::x'], output: 'E', summary: 'demo fails' }) });
+test('repos-end 2: a full run that fails in another repository is fixed in the loop, with the failing test of that repository in the prompt and no card', async () => {
+  const r = inTwo({ records: [{ ok: true, current: true, passed: true }, { ok: true, current: true, passed: false, repo: 'demo' }], fullRun: () => ({ passed: false, failures: ['demo: t::x'], output: 'E', summary: 'demo fails' }) });
   await run(baseArgs([twoRepoCard()], { repos: DEMO }), r);
-  const setup = r.prompt('full-suite:setup');
-  assert.match(setup, /the full suite fails after the cards \(demo\)/);
-  const paths = /full-suite-paths\.txt with the Write tool\.[^\n]*\n<<<CONTENT\n([\s\S]*?)\nCONTENT>>>/.exec(setup)[1];
-  assert.equal(paths, 'demo:src/1/**', 'the card may change what the cards changed in that repository, and nothing of the main one');
+  assert.ok(!r.labels().includes('full-suite:setup'), 'no card is added');
+  assert.match(r.prompt('full-suite:fix-1'), /fails in the full run after the cards: demo: t::x/);
 });
 
 test('repos-end 3: the review of a run with more than one repository is prepared for that run; one repository is prepared as before', async () => {
@@ -887,54 +875,48 @@ test('repos-end 5: a repository that moved since the last review makes the resum
   assert.equal(b.result.review.ran, true, JSON.stringify(b.result.review).slice(0, 200));
 });
 
-// The second experts check of the whole change: the park step and the step that adds a card are held too.
-test('runner-model: the park step and the step that adds a card stay on the build model and never run a second time', async () => {
+// The second experts check of the whole change: the park step is held too.
+test('runner-model: the park step stays on the build model and never runs a second time', async () => {
   const r = responder({ red: ['1'], on: (call) => (call.label === '1:park' ? garbled : undefined) });
   await run(baseArgs([card('1')]), r);
   assert.equal(modelOf(r, '1:park'), 'sonnet');
   assert.ok(!r.labels().includes('1:park:again'));
-  const f = responder({ fullRun: () => ({ passed: false, failures: ['t::x'], summary: 'fails' }), proof: () => ({ ok: true, current: true, passed: false }), on: (call) => (call.label === 'full-suite:setup' ? garbled : undefined) });
-  await run(baseArgs([card('1')]), f);
-  assert.equal(modelOf(f, 'full-suite:setup'), 'sonnet');
-  assert.ok(!f.labels().includes('full-suite:setup:again'));
 });
 
 // The fourth experts check of the whole change, plan case repos-end 4: a finding of the review in another repository.
-test('repos-end 4: a review finding in a file of another repository makes a fix-up card with a path in that repository', async () => {
+test('repos-end 4: a review finding in a file of another repository is fixed in the loop, with no card', async () => {
   const finding = { file: 'demo:src/1/x.js', line: 3, what: 'the label is not trimmed', howItFails: 'a space stays in front', confidence: 'high', severity: 'medium' };
   const r = inTwo({ reviewFindings: [finding] });
   const { result } = await run(baseArgs([twoRepoCard()], { repos: DEMO }), r);
-  const setup = r.labels().find((l) => /^fixup[^:]*:setup$/.test(l));
-  assert.ok(setup, r.labels().join(' '));
-  const p = r.prompt(setup);
-  const paths = /-paths\.txt with the Write tool\.[^\n]*\n<<<CONTENT\n([\s\S]*?)\nCONTENT>>>/.exec(p)[1];
-  assert.equal(paths, 'demo:src/1/x.js');
-  assert.match(p, /demo:src\/1\/x\.js:3: the label is not trimmed/);
-  assert.ok(result.fixupCard || result.cards.some((c) => /^fixup/.test(c.card)), 'the fix-up card is in the result');
+  const labels = r.labels();
+  assert.equal(labels.filter((l) => /^review-fix:\d+$/.test(l)).length, 1, labels.join(' '));
+  assert.match(r.prompt('review-fix:1'), /demo:src\/1\/x\.js:3: the label is not trimmed/);
+  assert.deepStrictEqual(result.review.fixed.map((f) => f.file), ['demo:src/1/x.js']);
+  assert.deepStrictEqual(result.cards.map((c) => c.card), ['1'], 'no fix-up card in the result');
 });
 
-// --- PLAN-5.2.1, card ledger-fixed: the result says which findings a committed fix-up card took --------------------
+// --- PLAN-5.2.1, card ledger-fixed: the result says which findings a committed fix took --------------------
 
-test('ledger-fixed 1: the result lists the findings a committed fix-up card took, with the card and its commit', async () => {
+test('ledger-fixed 1: the result lists the findings a committed fix took, with the card that owns the file and the commit', async () => {
   const r = responder({ reviewFindings: [
     { file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' },
     { file: 'src/1/y.js', line: 9, what: 'the empty list is not handled', howItFails: '[]', confidence: 'medium' },
   ] });
   const { result } = await run(baseArgs([card('1')]), r);
-  assert.equal(result.fixupCard.status, 'committed');
-  assert.deepStrictEqual(result.review.fixed.map((f) => [f.file, f.line, f.what, f.card]), [['src/1/x.js', 3, 'off by one', 'fixup'], ['src/1/y.js', 9, 'the empty list is not handled', 'fixup']]);
+  assert.deepStrictEqual(result.cards.map((c) => c.card), ['1'], 'no fix-up card');
+  assert.deepStrictEqual(result.review.fixed.map((f) => [f.file, f.line, f.what, f.card]), [['src/1/x.js', 3, 'off by one', '1'], ['src/1/y.js', 9, 'the empty list is not handled', '1']]);
   for (const f of result.review.fixed) {
-    assert.equal(f.commit, result.fixupCard.commit);
-    assert.ok(f.commit, 'the commit of the fix-up card');
+    assert.equal(f.commit, 'c-review-fix', 'the one commit of the fixes');
     assert.ok(f.lens || f.expert, 'who found it, for the ledger');
   }
 });
 
-test('ledger-fixed 2: a fix-up card that is parked fixed nothing', async () => {
-  const r = responder({ reviewFindings: [{ file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' }], red: ['fixup'] });
+test('ledger-fixed 2: a fix that never turns green fixed nothing', async () => {
+  const r = responder({ reviewFindings: [{ file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' }], fix: () => ({ green: false, filesChanged: ['src/1/x.js'], failureOutput: 'still red', summary: 'red' }) });
   const { result } = await run(baseArgs([card('1')]), r);
-  assert.notEqual(result.fixupCard.status, 'committed');
   assert.deepStrictEqual(result.review.fixed, []);
+  assert.equal(result.review.decisions.length, 1, JSON.stringify(result.review.decisions));
+  assert.match(result.review.decisions[0].what, /did not resolve/);
 });
 
 test('ledger-fixed 3: a low finding, and a finding outside the files of the run, are not in the list', async () => {

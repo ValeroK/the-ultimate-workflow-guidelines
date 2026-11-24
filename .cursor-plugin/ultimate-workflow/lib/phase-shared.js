@@ -87,8 +87,12 @@ for (const [key, value] of [['implementerModel', IMPLEMENTER_MODEL], ['diagnoser
 // `o.brief` is the standing brief text, `o.label` and `o.phases` name the agents and their phase,
 // `o.setPhase` says whether to call phase(), and `o.commitRule` says who commits. `o.fullAtEnd` (5.2.0, a card of the
 // unattended run): the rounds run the related tests only and green needs no full run, because the run makes the
-// full run one time after all the cards.
+// full run one time after all the cards. `o.loop` (5.3.0, `{ cli, feature, card, kind, steps }`): the outcome of every round is
+// the answer of `experts.js loop-step`, so code decides when to go on and when to stop, and a verify card has one more round
+// than a task card. Without it the loop keeps its own cap and its own same-failure check. `o.ask` runs an agent (the run
+// counts tokens there). `o.pinned`: the tests that may pass before the code, in a plan that changes behaviour.
 const ROUND_CAP = 3
+const VERIFY_ROUND_CAP = 4
 
 const WROTE = {
   type: 'object',
@@ -155,6 +159,7 @@ const DIAGNOSIS = {
       },
     },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+    kind: { type: 'string', enum: ['fix', 'wiring', 'test-correction', 'env'], description: 'fix: the code is wrong. wiring: each piece works and nothing connects them, so the connection is to be written. test-correction: the test is wrong. env: the environment is wrong, not the code' },
   },
 }
 
@@ -197,12 +202,67 @@ const FAILED_FIRST =
 const TESTS_COMMIT_RULE ='Never stage or commit: the user commits the whole change after the experts check.'
 const IMPLEMENT_COMMIT_RULE = 'Never stage or commit, not even part of the work: the user commits the whole change after the experts check, and a partial commit is refused by the gates.'
 
+// 5.3.0: the commands of a card's loop. Code decides the outcome (experts.js loop-step); an answer that cannot be used ends
+// as `decision`, with the step that failed named, and is never read as `continue` or `resolved`.
+const STEPS = {
+  type: 'object',
+  required: ['outputs'],
+  properties: {
+    outputs: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['command', 'output'],
+        properties: { command: { type: 'string' }, output: { type: 'string', description: 'The last line of its output, verbatim' } },
+      },
+    },
+  },
+}
+
+/** The last line of an output that parses as a JSON object, or null. */
+function lastJson(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).reverse()
+  for (const l of lines) {
+    if (!l.startsWith('{')) continue
+    try {
+      const v = JSON.parse(l)
+      if (v && typeof v === 'object') return v
+    } catch {}
+  }
+  return null
+}
+
+const LOOP_OUTCOMES = ['continue', 'resolved', 'resolved-note', 'decision']
+// Text an agent wrote goes on a command line only after this: no quote, no substitution, no line break.
+const plainArg = (s) => String(s || '').replace(/[^A-Za-z0-9 .,:;_()\/'-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400)
+const safeFile = (f) => /^[A-Za-z0-9._\/:@+-]+$/.test(String(f))
+
+/**
+ * One `loop-step` command for round `round` of `card`. `lp` is `{ cli, feature, steps }`: `steps(label, commands, files)` runs
+ * commands and returns the JSON line of each. A red round sends its failure through a file.
+ */
+async function loopStepOf(lp, label, { card, round, kind, status, failure = '', files = [], noted = false }) {
+  const failureFile = `.ultimate-workflow/run/${lp.feature}/cards/${card}/failure-${round}.txt`
+  const changed = files.filter(safeFile)
+  const command = `${lp.cli} loop-step --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --status ${status}${status === 'red' ? ` --failure-file "${failureFile}"${changed.length ? ` --files "${changed.join(',')}"` : ''}` : ''}${noted ? ' --noted' : ''}`
+  const [got] = await lp.steps(label, [command], status === 'red' ? [{ path: failureFile, text: String(failure).trim() || '(the round reported no failure output)' }] : [])
+  if (!got || got.ok !== true || !LOOP_OUTCOMES.includes(got.outcome)) return { outcome: 'decision', failedStep: 'loop-step', reason: `loop-step gave no usable answer${got && got.reason ? `: ${got.reason}` : ''}` }
+  return got
+}
+
+/** One `loop-note` command: a choice the agent made alone, written to the log of the run. True when the command said ok. */
+async function loopNoteOf(lp, label, { card, round, kind, text }) {
+  const [got] = await lp.steps(label, [`${lp.cli} loop-note --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --text "${plainArg(text) || 'no reason given'}"`])
+  return Boolean(got && got.ok === true)
+}
+
 async function buildLoop(o) {
+  const ask = o.ask || agent
   const label = o.label || ((s) => s)
   const ph = o.phases || { tests: 'Tests', implement: 'Implement', verify: 'Verify' }
   const resumed = o.resume ? { resumedAt: 'implement', resumeReason: o.resume.reason } : {}
   const testsWhere = o.testsWhere || 'its confirmed Tests section'
-  const tests = o.resume ? { filesWritten: o.resume.testFiles, testsFailAsExpected: true, testCommand: o.command } : await agent(
+  const tests = o.resume ? { filesWritten: o.resume.testFiles, testsFailAsExpected: true, testCommand: o.command } : await ask(
     `${o.locate} ${EXPERT_NOTE}${o.brief}
 
 Write the tests from ${testsWhere}: the tests it names, and no others. Only the tests. Do not write the implementation yet. ${o.testsCommitRule || TESTS_COMMIT_RULE}
@@ -223,8 +283,14 @@ Report the project's real verification command as testCommand.`,
 
   const testCommand = o.command || tests.testCommand
   log(`${tests.filesWritten.length} test files written; verify command: ${testCommand}`)
+  const cap = o.loop && o.loop.kind === 'verify' ? VERIFY_ROUND_CAP : ROUND_CAP
+  const slash = (p) => String(p).replace(/\\/g, '/')
+  const pinnedFile = (f) => (o.pinned || []).some((p) => slash(p) === slash(f) || slash(f).endsWith(`/${slash(p)}`))
+  const passing = tests.unexpectedlyPassing || []
+  // A plan that changes behaviour pins the tests that pass before the code (they hold the old behaviour): each one is on record.
+  const allPinned = !tests.testsFailAsExpected && passing.length > 0 && passing.every(pinnedFile)
 
-  if (!tests.testsFailAsExpected) {
+  if (!tests.testsFailAsExpected && !allPinned) {
     // Stop here deliberately. Implementing against tests that already pass means
     // the loop below would go green on the first run and prove nothing at all.
     return {
@@ -243,6 +309,25 @@ Report the project's real verification command as testCommand.`,
   let last = null
   let diagnosis = null
   const history = []
+  if (allPinned) log(`The tests that pass before the code are pinned: ${passing.join(', ')}`)
+  // The round in which a note for wiring was written: that round's green answer is asked with --noted.
+  let notedRound = 0
+  /** What the loop ended with, for the result. */
+  const loopOf = (outcome, step = {}) => (o.loop ? { loop: { outcome, rounds: round, ...(step.failedStep ? { failedStep: step.failedStep } : {}) } } : {})
+  const loopStop = (step) => ({
+    ok: false,
+    green: false,
+    stoppedAt: `round ${round}`,
+    ...resumed,
+    reason: `Verification failed ${round} times. The loop ended with a decision: ${step.reason || 'no reason given'}`,
+    ...(correction ? { testCorrection: correction } : {}),
+    diagnosis,
+    history,
+    testFiles: tests.filesWritten,
+    lastFailure: last && last.failureOutput,
+    escalation: escalationText(round, diagnosis, history),
+    ...loopOf('decision', step),
+  })
   // 5.2.0, the unattended run only (`o.correctTests`): one pass of the tester for each build.
   let correction = null
   const testFiles = tests.filesWritten || []
@@ -261,10 +346,10 @@ Report one entry for each test you were sent, with its verdict, and one for each
     return c && Array.isArray(c.problems) ? c.problems : []
   }
 
-  while (round < ROUND_CAP) {
+  while (round < cap) {
     round += 1
 
-    const attempt = await agent(
+    const attempt = await ask(
       `${o.locate} ${EXPERT_NOTE}${o.brief}
 
 Write the minimal implementation that makes the tests pass. ${
@@ -325,7 +410,7 @@ When not green, include the failure output verbatim.`,
           }
         }
         correction = { round, byCodeRound: true, named: edited.map((f) => ({ test: f, why: 'changed by the code round' })), tests: [] }
-        const fixed = await agent(
+        const fixed = await ask(
           `${o.locate}
 
 You are the tester of this change: its tests are yours. A code round changed test files, which is not its work, and then reported green. Nothing it changed in a test counts until you have verified it.
@@ -357,7 +442,7 @@ Compare each changed test with its earlier form and with the plan. A change that
           }
         }
         history.push({ round, note: `the code round changed test files (${edited.join(', ')}); the tester verified them: ${correction.outcome}` })
-        if (correction.outcome === 'corrected' && round < ROUND_CAP) {
+        if (correction.outcome === 'corrected' && round < cap) {
           // The tester changed tests after the code was written: the code round runs again, with the full account.
           diagnosis = {
             cause: 'The last code round changed test files. The tests are the tester\'s, so the tester verified them against the plan and changed some.',
@@ -386,11 +471,17 @@ Compare each changed test with its earlier form and with the plan. A change that
     }
 
     if (green) {
+      let step = null
+      if (o.loop) {
+        step = await loopStepOf(o.loop, label(`loop-${round}`), { card: o.loop.card, round, kind: o.loop.kind, status: 'green', noted: notedRound === round })
+        if (step.outcome !== 'resolved' && step.outcome !== 'resolved-note') return loopStop(step)
+      }
       log(`Green on round ${round}${codeRoundVerified ? '; the tester verified the tests the code round changed' : ''}`)
       return {
         ok: true,
         green: true,
         rounds: round,
+        ...(step ? loopOf(step.outcome) : {}),
         testFiles: tests.filesWritten,
         ...resumed,
         briefsLoaded: o.briefsLoaded || [],
@@ -406,17 +497,23 @@ Compare each changed test with its earlier form and with the plan. A change that
       }
     }
 
-    if (round >= ROUND_CAP) break
+    let redStep = null
+    if (o.loop) {
+      redStep = await loopStepOf(o.loop, label(`loop-${round}`), { card: o.loop.card, round, kind: o.loop.kind, status: 'red', failure: attempt.failureOutput || '', files: attempt.filesChanged || [] })
+      if (redStep.outcome !== 'continue') return loopStop(redStep)
+    }
+
+    if (round >= cap) break
 
     // Diagnose in a fresh context. The agent that just failed is holding its own
     // wrong theories; a reader who has only the failure and the diff is better
     // placed to see what it actually says. This is also what keeps the raw stack
     // trace from ever reaching the conversation.
-    const next = await agent(
+    const next = await ask(
       `An implementation attempt failed. Diagnose it from the evidence, nothing else.
 
 FAILURE OUTPUT
-${attempt.failureOutput || (attempt.green ? 'The round reported green but no passing full run (verify --full) after its last change.' : '(none captured)')}
+${(redStep && redStep.failure) || attempt.failureOutput || (attempt.green ? 'The round reported green but no passing full run (verify --full) after its last change.' : '(none captured)')}${redStep && redStep.cut ? `\n(The failure text above is cut: ${redStep.dropped} characters were dropped from its end.)` : ''}
 
 WHAT WAS CHANGED
 ${JSON.stringify(attempt.filesChanged, null, 2)}
@@ -429,7 +526,7 @@ ${o.plan || 'the active PLAN-*.md of this project, the most recently modified on
 
 Read the relevant code and tests. Say what is actually wrong -- not what might be. Give the failure a short stable signature so a repeat can be recognised as no progress.
 
-If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.`,
+If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.${o.loop ? '\n\nGive the diagnosis a kind. wiring: every piece works alone and nothing connects them, so the connection is to be written; that is a choice the run records. fix: the code is wrong. test-correction: the test is wrong. env: the environment is wrong, not the code.' : ''}`,
       { agentType: agentName('uw-reviewer'), label: label(`diagnose-${round}`), phase: ph.verify, schema: DIAGNOSIS, ...modelOpt(o.diagnoserModel) }
     )
 
@@ -448,7 +545,7 @@ If the TEST looks wrong rather than the code, say so: that is a legitimate outco
       correction = { round, named, tests: [] }
       const snapped = guarded
       const fixed = snapped
-        ? await agent(
+        ? await ask(
             `${o.locate}
 
 You are the tester of this change: its tests are yours. A build round failed, and a fresh reader says that tests are wrong, not the code. These are all the tests it named, with what the plan says for each:
@@ -515,6 +612,13 @@ ${TESTER_RULES}`,
         testFiles: tests.filesWritten,
         escalation: escalationText(round, next, history),
       }
+    }
+
+    // A connection that nothing made: the agent writes it in the next round, and the run writes down that it did.
+    if (o.loop && next && next.kind === 'wiring' && round < cap) {
+      const written = await loopNoteOf(o.loop, label(`note-${round}`), { card: o.loop.card, round: round + 1, kind: 'wiring', text: next.cause })
+      if (!written) return loopStop({ failedStep: 'loop-note', reason: 'loop-note did not write the note for the wiring' })
+      notedRound = round + 1
     }
   }
 

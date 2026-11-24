@@ -860,7 +860,6 @@ test('gate integrity: allTestFiles skips .ultimate-workflow but reports a stray 
 const SKIPS = {
   '.cursor-plugin/ultimate-workflow/hooks/lib/adapters.test.js': 4,
   'evals/experts/autopilot-fixes.test.js': 1,
-  'evals/experts/run-phase.test.js': 1,
 };
 
 test('skips: the set of skip and todo sites in the test files equals the committed allowlist, and no test uses only', () => {

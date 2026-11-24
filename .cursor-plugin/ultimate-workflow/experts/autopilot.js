@@ -728,7 +728,10 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   let why = String(reason || '').trim();
   if (reasonFile) why = fs.readFileSync(path.resolve(cwd, reasonFile), 'utf8').trim();
   if (why.length < 5) throw new Error('park needs the reason: --reason-file <file> with the diagnosis (or --reason "<text>")');
-  const branch = `uw/parked/${checkFeature(feature)}/${card.name}`;
+  // A second park of the same card keeps the first branch: the name gets a number.
+  const base = `uw/parked/${checkFeature(feature)}/${card.name}`;
+  let branch = base;
+  for (let n = 2; git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { allowFail: true }).status === 0; n += 1) branch = `${base}-${n}`;
   const dir = cardDir(cwd, feature, card.name);
   fs.mkdirSync(dir, { recursive: true });
   const index = path.join(dir, 'park.index');

@@ -486,6 +486,11 @@ test('fixtures 4.8.0: the Known failures plan was made by the real baseline acce
   assert.strictEqual(stamped, expertsLib.confirmHash(fixture('plan-nohash.md.fixture')));
   const caps = JSON.parse(fixture('recorded', 'caps.json'));
   for (const [name, files] of Object.entries(caps)) {
+    // Card 4 of PLAN-needs-driven-flow.md: the review corrections are made in the loop, so run.js has no fix-up card and no cap on them.
+    if (name === 'MAX_FIXUP_CARDS') {
+      for (const file of Object.keys(files)) assert.doesNotMatch(expertsLib.assemblePhase(PLUGIN, path.basename(file, '.js')), /MAX_FIXUP_CARDS/, `${name} is gone from ${file}`);
+      continue;
+    }
     for (const [file, value] of Object.entries(files)) assert.match(expertsLib.assemblePhase(PLUGIN, path.basename(file, '.js')), new RegExp(`const ${name} = ${value}\\b`), `${name} in ${file}`);
   }
   const calls = JSON.parse(fixture('recorded', 'review-call-counts.json'));

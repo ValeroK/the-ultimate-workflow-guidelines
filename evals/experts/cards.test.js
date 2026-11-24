@@ -255,7 +255,8 @@ test('the build command tells the session how to record, brief and check a card'
   const text = read('commands/build.md');
   assert.match(text, /card-add/);
   assert.match(text, /--card/);
-  assert.match(text, /scope --plan/);
+  assert.doesNotMatch(text, /scope --plan/, 'the file-boundary check is gone from the build command');
+  assert.match(text, /loop-step/);
 });
 
 // ---- PLAN-simplify, card cards-reader: one Cards-section reader ----

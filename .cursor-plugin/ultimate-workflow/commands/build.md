@@ -27,6 +27,8 @@ argument-hint: "<plan file; required if more than one PLAN-*.md exists>"
 
 1. With the Write tool, write `.ultimate-workflow/run/build.args.json`: `{ "plan": "<the plan file from step 1>" }`, plus `"command"` if the user gave a verification command.
 
+   **The loop.** Add `"feature"` (the plan file's name without `PLAN-` and `.md`) and `"cli"` (`node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js"`, with the path written out) to have `experts.js loop-step` judge every round, as the unattended run does: code decides whether the loop goes on, ends or stops for a decision, with the failure text cut and the cut said. A diagnosis of kind `wiring` lets the agent write the connection between pieces that each work, and `experts.js loop-note` records that choice. Without both, the build keeps its own round cap.
+
    **One build for a plan with cards.** A plan split into cards can be built here in one go, with no `brief --section`: the tests of every card, then the implementation, then one full run. Use this, never an agent of your own, when the user wants one build with the tests at the end.
 
    **The model.** The test writer and the implementer run on Sonnet by default, and the diagnosis on the session model. To change that, add `"implementerModel"` and/or `"diagnoserModel"` here (`inherit`, `sonnet`, `opus`, `haiku` or a `claude-*` id), or set `ULTIMATE_WORKFLOW_BUILD_MODEL` for the implementer; a value in this file wins. Never edit the generated `build.js` to set it. In the unattended run, the agents that only run a command that reads or checks are a third role (a step that changes state stays on the build model): on Haiku by default, changed with `run-start --runner-model` or `ULTIMATE_WORKFLOW_RUNNER_MODEL`.
@@ -49,7 +51,7 @@ One exception: if the run failed before any agent started (0 agents, and an inpu
 Report what landed and whether verification is green; when it is green with known failures, say how many and name them, with the time they were accepted (the full run's output says "N known failures ... and 0 new" and lists them). Accepting is a rule in this command and not something the code can check, so this is where an accept the user did not give would show: if the list is not the one the user was shown, say so plainly. Say which briefs and skills were loaded (`briefsLoaded`, `skillsLoaded`), so it is visible when none were. If the run escalated, present the blocker with options and **stop** -- do not pick one. Never report green without having seen the verification output.
 
 
-When the build was one card of a split plan, check what it touched, from git and not from what the agent says: `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" scope --plan <plan file> --card <card name> --result .ultimate-workflow/run/build.result.json`. Tell the user every file in `outOfScope` (changed, and under none of the card's paths; the plan, the plugin folder and the tests this build wrote are left out). It is a report, not a block: a file may rightly belong to the card, in which case add its path to the card.
+There is no file-boundary check after a build: a file outside a card's paths is not reported and does not stop the build. A choice the plan does not state is in the result's `decisions`; say it.
 
 ## Record the run in the ledger
 

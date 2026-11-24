@@ -28,6 +28,13 @@ export const meta = {
 
 const planFile = (args && args.plan) || ''
 const command = (args && args.command) || ''
+// 5.3.0: the feature and the command line of experts.js. With both, every round is judged by `experts.js loop-step`
+// (the same as the unattended run); without them the loop keeps its own cap, as before.
+const feature = String((args && args.feature) || '')
+const cli = String((args && args.cli) || '')
+if ((feature || cli) && !(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(feature) && cli)) {
+  return { ok: false, error: 'args feature (letters, digits, dot, dash, underscore) and cli (the experts.js command) go together. Nothing was started.' }
+}
 // 4.1.1: the plugin's verify.js, set by experts.js script when the plan names its test_command.
 // Each round runs the tests related to the change; at green, the full suite once.
 const verify = (args && typeof args.verify === 'string' && args.verify.trim()) || ''
@@ -69,6 +76,20 @@ const locate = planFile
 
 // @shared build-loop
 
+// One agent runs the loop commands and copies each one's JSON line back.
+async function runSteps(label, commands, files = []) {
+  const writes = files.map((f, i) => `${i + 1}. Write the file ${f.path} with the Write tool. Its whole content is between the markers, exactly, nothing added:\n<<<CONTENT\n${f.text}\nCONTENT>>>`)
+  const r = await agent(
+    `${files.length ? `First:\n${writes.join('\n')}\n\nThen run` : 'Run'} each of these shell commands with the Bash tool, one per Bash call, in order. Do not change them, do not add any, and do not fix anything they report. For each, report the command and the last line of its output that is a JSON object (it starts with an opening brace), whole and verbatim; when no line is one, report its last line.\n\n${commands.map((c, i) => `${i + files.length + 1}. ${c}`).join('\n')}`,
+    { agentType: agentName('uw-implementer'), label, phase: 'Verify', schema: STEPS, ...modelOpt(IMPLEMENTER_MODEL) }
+  )
+  const outs = r && Array.isArray(r.outputs) ? r.outputs : []
+  return commands.map((c, i) => {
+    const o = outs.find((x) => x && typeof x.command === 'string' && x.command.trim() === c.trim()) || outs[i]
+    return o ? lastJson(o.output) : null
+  })
+}
+
 phase('Tests')
 
 if (resume && (!command || !resume.reason)) {
@@ -83,6 +104,7 @@ return await buildLoop({
   verify,
   command,
   resume,
+  loop: feature ? { cli, feature, card: 'build', kind: 'task', steps: runSteps } : null,
   implementerModel: IMPLEMENTER_MODEL,
   diagnoserModel: DIAGNOSER_MODEL,
   briefsLoaded: briefs.map((b) => b.name),

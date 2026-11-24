@@ -148,3 +148,27 @@ test('measure parser: lib/claims.js evaluates the shared section and the tests p
   assert.ok(!/MEASURE_LINE|understoodGlob/.test(fs.readFileSync(path.join(PLUGIN, 'phases', 'tests.js'), 'utf8')), 'the tests phase holds no copy');
   assert.deepStrictEqual(claims.parseMeasures('- measure: bytes src/** <= 10')[0], { line: 'bytes src/** <= 10', understood: true, glob: 'src/**', limit: 10 });
 });
+
+// --- PLAN-needs-driven-flow.md, card 4: the scripts use loop-step, run.js has no scope step --------------------------------
+
+test('run.js has no scope step and makes no fix-up card', () => {
+  const runText = experts.assemblePhase(PLUGIN, 'run');
+  assert.doesNotMatch(runText, /cliCmd\('scope'/, 'run.js still builds a scope command');
+  assert.doesNotMatch(runText, /:scope`/, 'run.js still has a scope step');
+  assert.doesNotMatch(runText, /outOfScope/, 'run.js still reads outOfScope');
+  assert.doesNotMatch(runText, /MAX_FIXUP_CARDS|adhocCard\('fixup'/, 'run.js no longer makes a fix-up card');
+});
+
+test('build.js and run.js carry the same shared build loop block, and it runs loop-step and loop-note', () => {
+  const block = sections['build-loop'];
+  assert.match(block, /loop-step/, 'the shared build loop block runs loop-step');
+  assert.match(block, /loop-note/, 'the shared build loop block runs loop-note');
+  for (const phase of ['run', 'build']) {
+    const text = experts.assemblePhase(PLUGIN, phase);
+    assert.strictEqual(text.replace(/\r\n/g, '\n').split(block.replace(/\r\n/g, '\n')).length - 1, 1, `${phase}.js holds the block exactly once`);
+  }
+});
+
+test('build.js uses loop-step', () => {
+  assert.match(experts.assemblePhase(PLUGIN, 'build'), /loop-step/);
+});

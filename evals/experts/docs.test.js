@@ -271,7 +271,23 @@ test('one-notice 64b: run.md tells the session to look in notifications.jsonl fo
 test('build loop: ROUND_CAP 3, the same-signature stop, testMayBeWrong and escalationText are in the build loop (lib/phase-shared.js, assembled into phases/build.js), not in a hook', () => {
   const BUILD_JS = require('../security-expert/lib/run-workflow.js').readScript(path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'phases', 'build.js'));
   assert.match(BUILD_JS, /^const ROUND_CAP = 3\s*$/m);
-  for (const needle of ['testMayBeWrong', 'escalationText', 'if (round >= ROUND_CAP) break']) assert.ok(BUILD_JS.includes(needle), needle);
+  assert.match(BUILD_JS, /^const VERIFY_ROUND_CAP = 4\s*$/m);
+  for (const needle of ['testMayBeWrong', 'escalationText', 'if (round >= cap) break']) assert.ok(BUILD_JS.includes(needle), needle);
   const caps = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', '4.8.0', 'recorded', 'caps.json'), 'utf8'));
   assert.strictEqual(caps.ROUND_CAP['phases/build.js'], 3);
+});
+
+// PLAN-needs-driven-flow.md, card 4: source-level checks that the two guides say what the scripts now do. The end-to-end tests
+// (needs-flow-e2e.test.js) hold the behaviour; these only keep the words from drifting.
+const BUILD_MD = read('.cursor-plugin/ultimate-workflow/commands/build.md');
+
+test('run.md and build.md state the new order, no fix-up card and no boundary check', () => {
+  assert.match(RUN_MD, /review[^.\n]*before the (?:one )?full suite/i, 'run.md says the review comes before the full suite');
+  assert.match(RUN_MD, /no fix-up card/i, 'run.md says there is no fix-up card');
+  assert.match(RUN_MD, /no (?:file-)?boundary check/i, 'run.md says there is no boundary check');
+  assert.match(RUN_MD, /loop-step/, 'run.md names loop-step');
+  assert.doesNotMatch(RUN_MD, /checks scope from git/, 'the old scope step is still described');
+  assert.match(BUILD_MD, /loop-step/, 'build.md names loop-step');
+  assert.match(BUILD_MD, /no (?:file-)?boundary check/i, 'build.md says there is no boundary check');
+  assert.doesNotMatch(BUILD_MD, /experts\.js" scope /, 'build.md still tells the session to run the scope command');
 });

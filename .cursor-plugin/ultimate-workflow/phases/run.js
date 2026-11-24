@@ -1,12 +1,12 @@
 export const meta = {
   name: 'run',
-  description: 'Build every card of a confirmed plan unattended: test, implement, verify and commit each, park what cannot be finished, then review the whole branch once with the experts, fix what is confirmed, and harvest',
+  description: 'Build every card of a confirmed plan unattended: test, implement, verify and commit each, park what cannot be finished, then review the whole branch once with the experts, fix what is confirmed, run the full suite one time, and harvest',
   whenToUse:
     'After the plan and the test plan are confirmed, from the Full tier of /ultimate-workflow:feature. Commits each finished card to uw/run/<feature>; never pushes.',
   phases: [
     { title: 'Cards', detail: 'per card: context pack, tests, implementation, commit or park' },
-    { title: 'Full suite', detail: 'the whole test suite one time after the cards; a failure gets one card' },
-    { title: 'Review', detail: 'the whole run diff once, through the lenses and the experts, then fix-up cards and one experts check of them' },
+    { title: 'Review', detail: 'the whole run diff once, through the lenses and the experts; confirmed findings are fixed in the same loop, then one experts check of the fixes' },
+    { title: 'Full suite', detail: 'the whole test suite one time after the review; a failure is fixed in the same loop' },
     { title: 'Harvest', detail: 'lessons from the journal and the diff, committed to uw/harvest/<feature>' },
   ],
 }
@@ -49,12 +49,22 @@ const testCorrections = []
 const leftOut = []
 const COMMAND = String((args && args.command) || '')
 const BASE = String((args && args.base) || '')
+// 5.3.0: the situation of the plan. In a plan that changes behaviour the tests it pins may pass before the code.
+const PINNED = args && args.situation === 'change' && Array.isArray(args.pinned) ? args.pinned.filter((x) => typeof x === 'string') : []
+// A card that proves a need as a whole has one more round than a task card.
+const isVerifyCard = (c) => c.verify === true || /^v\d*$/.test(c.name)
+// What the agents of the run cost, counted from the numbers their results report (a result with none counts 0).
+const totals = { rounds: 0, tokens: 0 }
+async function ask(prompt, opts) {
+  const r = await agent(prompt, opts)
+  if (r && typeof r.tokens === 'number' && Number.isFinite(r.tokens)) totals.tokens += r.tokens
+  return r
+}
 const CARDS = Array.isArray(args && args.cards) ? args.cards.filter((c) => c && typeof c.name === 'string') : []
 const AVAILABLE = Array.isArray(args && args.available) ? args.available.filter((e) => e && typeof e.name === 'string' && typeof e.agent === 'string' && Array.isArray(e.stages)) : []
 const PLAN_EXPERTS = Array.isArray(args && args.planExperts) ? args.planExperts.filter((n) => typeof n === 'string') : []
 const PROTOCOL = String((args && args.protocol) || '').trim()
 const EXPERTS_DIR = String((args && args.expertsDir) || '')
-const PLAN_BRIEFS = Array.isArray(args && args.planBriefs) ? args.planBriefs : []
 // A resume names one card, or is `{ all: true }` (bare --resume): every card not committed runs again.
 const RESUME = args && args.resume && (typeof args.resume.card === 'string' || args.resume.all === true) ? args.resume : null
 const RUN_DIR = `.ultimate-workflow/run/${FEATURE}`
@@ -68,21 +78,6 @@ if (CARDS.length === 0) return { ok: false, error: `The plan ${PLAN} has no card
 // commit ("the workflow text carries no user authority").
 const AUTH = `Context: the user started /ultimate-workflow:feature for ${PLAN} and confirmed the plan and the test plan. That command builds every card unattended and commits each finished card to the branch uw/run/${FEATURE}, which it created for this run; the user reviews and merges that branch, and nothing is pushed. The commands below are that run's own steps.`
 
-const STEPS = {
-  type: 'object',
-  required: ['outputs'],
-  properties: {
-    outputs: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['command', 'output'],
-        properties: { command: { type: 'string' }, output: { type: 'string', description: 'The last line of its output, verbatim' } },
-      },
-    },
-  },
-}
-
 // 5.2.0: an agent that only runs commands and copies their last line needs no build model. In the second real run 35
 // of 55 agents were such steps, at about 11,000 tokens each. They run on Haiku unless told otherwise (args.runnerModel,
 // from ULTIMATE_WORKFLOW_RUNNER_MODEL or run-start --runner-model; "inherit" is the session model). The agents that
@@ -94,26 +89,13 @@ if (typeof RUNNER_MODEL !== 'string' || !MODEL_OK.test(RUNNER_MODEL)) {
 const runnerOpts = (label, model = RUNNER_MODEL) => ({ agentType: agentName('uw-implementer'), label, phase: currentPhase, schema: STEPS, ...modelOpt(model) })
 // A step may run a second time only when every command of it can: one that commits, parks, adds a card or writes the
 // journal must not run twice, so its missing answer is a failure, as before.
-const RERUN_SAFE = /^(card-status|scope|decisions|pack|full-record|claims|run-state|ensure-ignored|prepare|resume-target|plan-state)\b/
+const RERUN_SAFE = /^(card-status|decisions|pack|full-record|claims|run-state|ensure-ignored|prepare|resume-target|plan-state)\b/
 const rerunSafe = (c) => (CLI && c.startsWith(`${CLI} `) ? RERUN_SAFE.test(c.slice(CLI.length + 1)) && !/ --record\b/.test(c) : GUARD !== '' && c.startsWith(`${GUARD} `))
 const stepsRunAgain = []
 let currentPhase = 'Cards'
 const setPhase = (p) => {
   currentPhase = p
   phase(p)
-}
-
-/** The last line of an output that parses as a JSON object, or null. */
-function lastJson(text) {
-  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).reverse()
-  for (const l of lines) {
-    if (!l.startsWith('{')) continue
-    try {
-      const v = JSON.parse(l)
-      if (v && typeof v === 'object') return v
-    } catch {}
-  }
-  return null
 }
 
 /** What each command printed, as the agent reported it: read when no line of it parses as JSON. */
@@ -134,7 +116,7 @@ ${commands.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
   // cheaper model copies wrongly could not be recovered: a commit that succeeded would read as refused. Such a step
   // stays on the implementer's model. Only a step that may run twice goes to the runner model.
   const safe = commands.every(rerunSafe)
-  const first = await agent(prompt, runnerOpts(label, safe ? RUNNER_MODEL : IMPLEMENTER_MODEL))
+  const first = await ask(prompt, runnerOpts(label, safe ? RUNNER_MODEL : IMPLEMENTER_MODEL))
   const read = (r) => {
     const outs = r && Array.isArray(r.outputs) ? r.outputs : []
     return commands.map((c, i) => outs.find((x) => x && typeof x.command === 'string' && x.command.trim() === c.trim()) || outs[i])
@@ -144,7 +126,7 @@ ${commands.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
   // the implementer's model, when all its commands may run twice.
   if (got.some((o) => !o || lastJson(o.output) === null) && safe && RUNNER_MODEL !== IMPLEMENTER_MODEL) {
     stepsRunAgain.push(label)
-    const again = await agent(prompt, runnerOpts(`${label}:again`, IMPLEMENTER_MODEL))
+    const again = await ask(prompt, runnerOpts(`${label}:again`, IMPLEMENTER_MODEL))
     // Each command keeps its first answer when that one had its JSON line.
     if (again) {
       const second = read(again)
@@ -230,7 +212,7 @@ async function parkCard(card, reasonIn, extra = {}) {
 }
 
 async function journal(card, outcome, note) {
-  const r = await agent(
+  const r = await ask(
     `${AUTH}
 
 Card ${card.name} (${card.title}) of this run just ended: ${outcome}. Write its lessons for the cards after it, from the evidence and not from what any agent said it did: run \`git diff HEAD~1 --stat\` when it was committed (\`git log -1 --format=%B uw/parked/${FEATURE}/${card.name}\` and \`git show --stat uw/parked/${FEATURE}/${card.name}\` when it was parked), and read ${cardDir(card.name)}/ for its files.${note ? `\n\nWhat the run recorded:\n${String(note).slice(0, 3000)}` : ''}
@@ -246,7 +228,7 @@ At most 10 short lines: what tripped it up, conventions found in the code, decis
 /** Where a non-blocking finding goes: the first later card whose paths cover its file, else the findings card. */
 // @shared cover-rule
 
-async function runCard(card, { adhoc = false, fullNow = false } = {}) {
+async function runCard(card) {
   log(`card ${card.name}: ${card.title}`)
   const pre = card.preflight || { ok: false, reason: 'no context pack was written for this card' }
   if (!pre.ok) return parkCard(card, pre.reason || 'missing input')
@@ -265,7 +247,7 @@ async function runCard(card, { adhoc = false, fullNow = false } = {}) {
   // told what it did last time; with --accept (or for a parked card) it continues where it stopped.
   const rerun = RESUME && RESUME.card === card.name && RESUME.rerun ? RESUME : null
   // The card for a failing full run has its tests already: the ones that fail. It writes no new test first.
-  const resume = RESUME && RESUME.card === card.name && !RESUME.rerun ? { reason: String(RESUME.reason || 'resumed from its parked branch'), testFiles: Array.isArray(RESUME.testFiles) ? RESUME.testFiles : [] } : fullNow ? { reason: 'the tests of this card are the ones that fail in the full run', testFiles: [] } : null
+  const resume = RESUME && RESUME.card === card.name && !RESUME.rerun ? { reason: String(RESUME.reason || 'resumed from its parked branch'), testFiles: Array.isArray(RESUME.testFiles) ? RESUME.testFiles : [] } : null
   const briefs = (Array.isArray(card.briefs) ? card.briefs : []).filter((b) => b && typeof b.name === 'string' && typeof b.text === 'string' && b.text.trim())
   const skills = briefs.flatMap((b) => skillsOf(b.skills)).filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i)
   const brief = briefs.length === 0 ? '' : `\n\nSTANDING BRIEF, from ${briefs.map((b) => b.name).join(', ')}. It applies to every line you write, and it adds no work: do nothing the plan did not ask for.\n\n${briefs.map((b) => b.text.trim()).join('\n\n')}\n${skills.length ? `\nSKILLS for this card (${skills.map((s) => s.name).join(', ')}), chosen from its planned files and text. Write the code so that none of them would find anything. They add no work.\n\n${skills.map((s) => s.text.trim()).join('\n\n')}\n` : ''}`
@@ -282,14 +264,17 @@ async function runCard(card, { adhoc = false, fullNow = false } = {}) {
     label: (s) => `${card.name}:${s}`,
     phases: { tests: currentPhase, implement: currentPhase, verify: currentPhase },
     setPhase: false,
-    testsWhere: adhoc ? 'the items carried to this card: one test for each that can have one' : `this card's section of the plan's Tests (the context pack names its lines)`,
+    testsWhere: `this card's section of the plan's Tests (the context pack names its lines)`,
     testsCommitRule: 'Never stage or commit: the run commits the card itself.',
     implementCommitRule: 'Never stage or commit, not even part of the work: the run commits the card itself, through the commit gates.',
     implementerModel: IMPLEMENTER_MODEL,
     diagnoserModel: DIAGNOSER_MODEL,
-    // 5.2.0: a card runs its related tests; the full suite runs one time after all the cards (fullSuiteCheck).
-    // Only the card that corrects a failing full run ends with a full run of its own.
-    fullAtEnd: Boolean(VERIFY) && !fullNow,
+    // 5.2.0: a card runs its related tests; the full suite runs one time after the review (fullSuiteCheck).
+    fullAtEnd: Boolean(VERIFY),
+    // 5.3.0: every round is judged by `experts.js loop-step`; a verify card has one more round than a task card.
+    ask,
+    pinned: PINNED,
+    loop: { cli: CLI, feature: FEATURE, card: card.name, kind: isVerifyCard(card) ? 'verify' : 'task', steps: runSteps },
     briefsLoaded: briefs.map((b) => b.name),
     skillsLoaded: skills.map((s) => s.name),
     // 5.2.0: the tests a diagnosis calls wrong, each with its line of the plan, go back to the tester in one pass.
@@ -309,32 +294,16 @@ async function runCard(card, { adhoc = false, fullNow = false } = {}) {
         }
       : {}),
   }
-  let build = await buildLoop(loopOpts)
-  // A card the run added for a finding that the code is untested (a review's test-coverage lens, an
-  // expert on a missing case) is done when the test exists: its new tests pass against code that is
-  // already right, which is the fix, not a test with no oracle. Only for such a card, and only when
-  // every carried item is about tests, it goes on to the full run with those tests, on record.
-  let testsOnly = false
-  const aboutTests = (f) => /test|coverage|assert|untested|no case/i.test(`${f.lens || ''} ${f.what || ''}`)
-  if (adhoc && build.stoppedAt === 'Tests' && (build.filesWritten || []).length > 0 && card.items && card.items.length > 0 && card.items.every(aboutTests)) {
-    testsOnly = true
-    log(`card ${card.name}: its tests pass against the existing code and every item was a missing test; continuing with them`)
-    build = await buildLoop({ ...loopOpts, resume: { reason: 'the carried findings were missing tests; the new tests pass against code that already does the right thing', testFiles: build.filesWritten } })
-  }
-  const buildSummary = { green: Boolean(build.green), rounds: build.rounds || (build.history ? build.history.length : 0), testFiles: build.testFiles || build.filesWritten || [], ...(testsOnly ? { testsOnly: true } : {}), ...(build.testCorrection ? { testCorrection: build.testCorrection } : {}) }
+  const build = await buildLoop(loopOpts)
+  const buildSummary = { green: Boolean(build.green), rounds: build.rounds || (build.history ? build.history.length : 0), testFiles: build.testFiles || build.filesWritten || [], ...(build.testCorrection ? { testCorrection: build.testCorrection } : {}) }
+  totals.rounds += buildSummary.rounds
   const testerPassed = Boolean(build.testCorrection && (build.testCorrection.outcome === 'corrected' || build.testCorrection.outcome === 'verified'))
   if (testerPassed) testCorrections.push({ card: card.name, ...build.testCorrection })
   if (!build.green) {
     const why = build.escalation || [build.error, build.reason, build.hint, build.unexpectedlyPassing && build.unexpectedlyPassing.length ? `Passing before the implementation: ${build.unexpectedlyPassing.join(', ')}` : ''].filter(Boolean).join('\n')
-    return parkCard(card, `${build.stoppedAt === 'Tests' ? 'tests did not fail first' : 'not green'}: ${why || 'the build stopped'}`, { build: buildSummary })
+    // A loop that ended in a decision holds the card for the user, with its work on a named branch.
+    return parkCard(card, `${build.stoppedAt === 'Tests' ? 'tests did not fail first' : 'not green'}: ${why || 'the build stopped'}`, { build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(build.loop && build.loop.outcome === 'decision' ? { needsDecision: true } : {}) })
   }
-
-  const [scope] = await runSteps(`${card.name}:scope`, [cliCmd('scope', '--plan', q(PLAN), '--card', card.name)])
-  // The second real run: a fix-up card for a finding in src/cli.js wrote the test of that finding, and the report
-  // said it changed test/cli.test.js "outside its paths". The test a card wrote for its own work is its work.
-  const slash = (p) => String(p).replace(/\\/g, '/')
-  const ownTest = (f) => buildSummary.testFiles.some((t) => slash(t) === slash(f) || slash(t).endsWith(`/${slash(f)}`))
-  const outOfScope = scope && Array.isArray(scope.outOfScope) ? scope.outOfScope.filter((f) => !ownTest(f)) : null
 
   // Decisions the plan does not state (2026-11-09): the implementer's own list, and what code finds
   // in the diff. A major one is not committed: the card is held as needs-decision, its work kept on
@@ -366,15 +335,17 @@ async function runCard(card, { adhoc = false, fullNow = false } = {}) {
 
   // The commit check runs its confirmation, full-suite and memory parts here; the experts part is left to the one review
   // at the end of the run (card-commit says so: outcome deferred).
-  const commitCmd = cliCmd('card-commit', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE, ...(VERIFY && !fullNow ? ['--full-at-end'] : []), ...(buildSummary.testFiles.length ? ['--claimed', q(buildSummary.testFiles.join(','))] : []))
+  const commitCmd = cliCmd('card-commit', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE, ...(VERIFY ? ['--full-at-end'] : []), ...(buildSummary.testFiles.length ? ['--claimed', q(buildSummary.testFiles.join(','))] : []))
   const [committed] = await runSteps(`${card.name}:commit`, [commitCmd])
   if (!committed || committed.ok !== true) {
+    const printed = rawOutputs.get(commitCmd) || ''
     const why = `the commit was refused: ${(committed && (committed.reason || committed.gate)) || (rawOutputs.get(commitCmd) ? `card-commit printed no JSON line; it printed: ${rawOutputs.get(commitCmd).replace(/\s*\r?\n\s*/g, ' ')}` : 'card-commit printed nothing')}`
-    return parkCard(card, why, { build: buildSummary })
+    // A commit that printed git's own failure and no JSON line is a failed git step: the card is held for a decision.
+    return parkCard(card, why, { build: buildSummary, ...(committed || !/^(fatal|error): /m.test(printed) ? {} : { needsDecision: true, loop: { outcome: 'decision', rounds: buildSummary.rounds, failedStep: 'git' } }) })
   }
   status[card.name] = 'committed'
   lastParkKey = ''
-  const entry = { card: card.name, title: card.title, status: 'committed', commit: committed.commit, ...(Array.isArray(committed.repos) && committed.repos.length ? { repos: committed.repos } : {}), handoff: committed.handoff, missingClaims: committed.missingClaims || [], outOfScope, build: buildSummary, ...(rerun && rerun.heldBranch ? { superseded: rerun.heldBranch } : {}), ...(minorDecisions.length ? { decisions: { major: [], minor: minorDecisions } } : {}) }
+  const entry = { card: card.name, title: card.title, status: 'committed', commit: committed.commit, ...(Array.isArray(committed.repos) && committed.repos.length ? { repos: committed.repos } : {}), handoff: committed.handoff, missingClaims: committed.missingClaims || [], build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(rerun && rerun.heldBranch ? { superseded: rerun.heldBranch } : {}), ...(minorDecisions.length ? { decisions: { major: [], minor: minorDecisions } } : {}) }
   report.push(entry)
   await journal(card, 'committed', `rounds: ${buildSummary.rounds}; files: ${committed.files}`)
   return entry
@@ -432,43 +403,55 @@ if (blockedSteps.length) await runSteps('blocked:status', blockedSteps)
 // The stop text holds a park reason an agent wrote: it goes in a file, whole, never on the command line.
 if (stoppedBecause) await runSteps('stopped:notify', [cliCmd('notify', '--feature', FEATURE, '--kind', 'stopped', '--reason-file', q(`${RUN_DIR}/stop-reason.txt`), '--action', q('read the report, then /ultimate-workflow:feature --resume'))], [{ path: `${RUN_DIR}/stop-reason.txt`, text: stoppedBecause }])
 
-// ---- the review and its fix-up cards ----
+// ---- a fix in the loop (5.3.0) ----
+// A confirmed review finding and a failing full run are fixed by an agent in the loop of the run: `experts.js loop-step` judges
+// every round, and no card is added to the plan. A fix is committed on the card that owns its file, so that the commit gates see it.
 
-const MAX_FIXUP_CARDS = 4
-const adhocPaths = []
-async function adhocCard(name, title, items, experts, label = name, { fullNow = false, carriedExtra = '', paths = [] } = {}) {
-  // Agent text (a finding's file and words) goes in files the step writes, never on the command line.
-  const carriedFile = `${RUN_DIR}/${label}-carried.txt`
-  const titleFile = `${RUN_DIR}/${label}-title.txt`
-  const pathsFile = `${RUN_DIR}/${label}-paths.txt`
-  const files = [...new Set(items.map((f) => String(f.file || '').replace(/\\/g, '/')).filter(Boolean))]
-  // Only names the plan's line holds: card-add refuses any other, and a plan with no line takes no --experts.
-  const laneExperts = experts.filter((n) => PLAN_EXPERTS.includes(n))
-  const carriedText = items.map((f) => (f.file ? `${f.expert || f.lens} at ${f.file}:${f.line}: ${f.what}` : `${f.expert || f.lens}: ${f.what}`).replace(/;/g, ','))
-  // The name is free-chosen: every later step keys on the one card-add printed.
-  const addCmd = cliCmd('card-add', '--plan', q(PLAN), '--name', name, '--free-name', '--title-file', q(titleFile), '--paths-file', q(pathsFile), '--carried-file', q(carriedFile), ...(PLAN_EXPERTS.length > 0 ? ['--experts', laneExperts.length > 0 ? laneExperts.join(',') : 'none'] : []))
-  const [added] = await runSteps(`${label}:setup`, [addCmd], [{ path: titleFile, text: title }, { path: pathsFile, text: (paths.length ? paths : files).join(',') || '.' }, { path: carriedFile, text: carriedText.join('; ') }])
-  // A card that never reached the plan cannot be parked (park looks it up there), and nothing was
-  // built for it, so it is recorded as not started and the run goes on to the harvest.
-  if (!(added && added.ok)) {
-    status[label] = 'not started'
-    const entry = { card: label, title, status: 'not started', reason: `the ${label} card could not be added to the plan: ${(added && added.reason) || (rawOutputs.get(addCmd) ? `card-add printed no JSON line; it printed: ${rawOutputs.get(addCmd).replace(/\s*\r?\n\s*/g, ' ').slice(0, 300)}` : 'card-add printed nothing (see its error in the setup agent)')}`, items }
-    report.push(entry)
-    return entry
+const LOOP = { cli: CLI, feature: FEATURE, steps: runSteps }
+const fixCounts = {}
+const isTestFile = (f) => /(^|\/)(tests?|__tests__)\//.test(String(f).replace(/\\/g, '/')) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(String(f))
+const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${VERIFY ? `After each change run \`${VERIFY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} List in decisions every choice you made that the plan does not state, each with major true or false. Major: a new or changed dependency, a schema or migration, an external service or environment variable, security or permission configuration, a file outside the files of this run. A major one is not committed without the user. When not green, include the failure output verbatim.`
+
+/**
+ * Fix one thing in the loop of the card key `card`; `tag` starts the labels of its steps. `labelOf(n)` names the n-th fix agent, `promptOf(failure)` is what it is told (`failure` is the
+ * last round's failure, empty in the first). `{ ok: true, files }` when `loop-step` resolved it; `{ ok: false, reason | decisions, files }` when
+ * it did not: a decision (loop-step's, or a major choice the agent declared) or an agent that returned nothing.
+ */
+async function fixInLoop(tag, card, labelOf, promptOf) {
+  const files = []
+  let failure = ''
+  let rounds = 0
+  for (;;) {
+    fixCounts[card] = (fixCounts[card] || 0) + 1
+    const n = fixCounts[card]
+    const r = await ask(promptOf(failure), { agentType: agentName('uw-implementer'), label: labelOf(n), phase: currentPhase, schema: BUILT, ...modelOpt(IMPLEMENTER_MODEL) })
+    totals.rounds += 1
+    if (!r) return { ok: false, reason: 'the fix agent returned nothing', files }
+    files.push(...(r.filesChanged || []))
+    const major = (r.decisions || []).filter((d) => d && d.major === true)
+    if (major.length > 0) return { ok: false, decisions: major, files }
+    const step = await loopStepOf(LOOP, `${tag}:loop-${n}`, { card, round: n, kind: 'task', status: r.green === true ? 'green' : 'red', failure: r.failureOutput || '', files: r.filesChanged || [] })
+    if (step.outcome === 'resolved' || step.outcome === 'resolved-note') return { ok: true, files }
+    if (step.outcome !== 'continue') return { ok: false, reason: step.reason || 'the loop ended with a decision', files }
+    // loop-step stops a round past its cap itself; this cap stops a fix that goes on whatever it answers.
+    if (++rounds >= ROUND_CAP) return { ok: false, reason: `the fix is still red after ${rounds} rounds`, files }
+    failure = `${step.failure || r.failureOutput || ''}${step.cut ? `\n(cut: ${step.dropped} characters were dropped from the end)` : ''}`
   }
-  const cardName = (added.card && added.card.name) || name
-  const [packed] = await runSteps(`${cardName}:pack`, [cliCmd('pack', '--plan', q(PLAN), '--card', cardName, '--feature', FEATURE, '--adhoc')])
-  const cardPaths = (added.card && Array.isArray(added.card.paths) && added.card.paths) || files
-  adhocPaths.push(...cardPaths)
-  const card = { name: cardName, title, paths: cardPaths, carried: carriedExtra ? [`What the full run printed: ${carriedExtra}`] : [], depends: [], items, experts, briefs: PLAN_BRIEFS, reviewSkills: {}, preflight: packed && packed.ok ? { ok: true, contextFile: packed.contextFile } : { ok: false, reason: `the ${cardName} card could not be set up: ${(packed && packed.reason) || 'pack printed nothing'}` } }
-  return runCard(card, { adhoc: true, fullNow })
 }
 
+/** Commit what fixes changed, on the card that owns the first file (else the last card committed). */
+async function commitFix(label, owner) {
+  const cmd = cliCmd('card-commit', '--plan', q(PLAN), '--card', owner, '--feature', FEATURE, ...(VERIFY ? ['--full-at-end'] : []))
+  const [done] = await runSteps(label, [cmd])
+  return done && done.ok === true ? done : null
+}
+
+const lastCommittedCard = () => (report.filter((e) => e.status === 'committed').pop() || {}).card || ''
+
 // ---- the one full run (5.2.0) ----
-// A card is committed on its related tests. The full suite runs here: one time after the cards, and one time after the
-// review's fix-up cards. Until 5.1.0 every card ended with a full run, which on a suite of four minutes and ten cards
-// was forty minutes before any failure. A full run that fails gets one card of its own, which ends with a full run;
-// if that card cannot make the suite pass it parks, and the review and the harvest wait for it as for any card.
+// A card is committed on its related tests. The full suite runs here: one time, after the review and its fixes. Until 5.1.0
+// every card ended with a full run, which on a suite of four minutes and ten cards was forty minutes before any failure. A
+// full run that fails is fixed in the loop (fixInLoop), then it runs again; the same loop stops it after FULL_FIX_CAP rounds.
 const FULL_RUN = {
   type: 'object',
   required: ['passed', 'summary'],
@@ -479,6 +462,7 @@ const FULL_RUN = {
     summary: { type: 'string' },
   },
 }
+const FULL_FIX_CAP = 3
 const fullSuite = { runs: [] }
 async function fullSuiteCheck(tag) {
   if (!VERIFY) return null
@@ -488,7 +472,7 @@ async function fullSuiteCheck(tag) {
   const runWhat = elsewhere.length === 0
     ? `Run this one command and report what it says: \`${VERIFY} --full\`.`
     : `Run these ${elsewhere.length + 1} commands, one at a time, in this order, and report what they say: ${[`\`${VERIFY} --full\` (the main repository)`, ...elsewhere.map((x) => `\`${VERIFY} --repo ${x.name} --full\` (the repository ${x.name})`)].join(', then ')}. Run each one also when an earlier one failed. Report passed true only if every one exited 0, and put the name of the repository in front of each failing test of another repository (\`${elsewhere[0].name}: <test>\`).`
-  const r = await agent(
+  const r = await ask(
     `${AUTH}\n\n${runWhat} It runs the whole test suite of the project and can take many minutes: give the Bash call its longest timeout, and if the call is moved to the background, wait for it to end and read its output. Run it one time. Change no file, correct nothing, and do not stage or commit. Report passed true only if it exited 0. When it fails, list in failures the failing tests it names and put the lines it printed in output; \`.ultimate-workflow/verify.log\` holds the whole output.`,
     { agentType: agentName('uw-implementer'), label: `${tag}:run`, phase: currentPhase, schema: FULL_RUN, ...modelOpt(IMPLEMENTER_MODEL) }
   )
@@ -514,26 +498,37 @@ async function fullSuiteCheck(tag) {
     log(`full suite (${tag}): passed`)
     return entry
   }
-  log(`full suite (${tag}): failed, ${entry.failures.length} failing test(s) named; one card corrects them`)
+  log(`full suite (${tag}): failed, ${entry.failures.length} failing test(s) named; an agent fixes them in the loop`)
   const named = entry.failures.length > 0 ? entry.failures : ['the full run failed and named no test: read .ultimate-workflow/verify.log']
-  const items = named.slice(0, 30).map((n) => ({ lens: 'full suite', file: '', line: 0, what: `fails in the full run after the cards: ${n}` }))
-  // The card that corrects a failing full run of another repository may change what the cards changed there.
-  const elsewherePaths = failedIn.filter(Boolean).flatMap((name) => CARDS.flatMap((c) => (c.paths || []).filter((p) => repoOf(p) && repoOf(p).name === name)))
-  const mainPaths = failedIn.includes('') && elsewherePaths.length > 0 ? CARDS.flatMap((c) => (c.paths || []).filter((p) => !repoOf(p))) : []
-  const card = await adhocCard(tag, `the full suite fails after the cards${failedIn.filter(Boolean).length ? ` (${failedIn.map((n) => n || 'the main repository').join(', ')})` : ''}`, items, PLAN_EXPERTS, tag, { fullNow: true, carriedExtra: String(r.output || '').slice(0, 6000), paths: [...new Set([...mainPaths, ...elsewherePaths])] })
-  entry.card = card ? { card: card.card, status: card.status } : null
-  entry.passed = Boolean(card && card.status === 'committed')
-  return entry
+  if ((fixCounts['full-fix'] || 0) >= FULL_FIX_CAP) {
+    entry.reason = `the full run still fails after ${fixCounts['full-fix']} fix rounds`
+    return entry
+  }
+  const items = named.slice(0, 30).map((n) => `- fails in the full run after the cards: ${n}`).join('\n')
+  const fixed = await fixInLoop('full-suite', 'full-fix', (n) => `full-suite:fix-${n}`, (failure) => `${AUTH}\n\nThis is the plan ${PLAN}. The run built its cards and the review is done; the full run of the project fails:\n${items}\n\nWhat the full run printed:\n${String(r.output || '').slice(0, 6000)}\n\nFind the cause and fix it in the files of this run. ${FIX_RULES}${failure ? `\n\nThe last round failed:\n${failure}` : ''}`)
+  entry.fix = { ok: fixed.ok, files: fixed.files, ...(fixed.reason ? { reason: fixed.reason } : {}), ...(fixed.decisions ? { decisions: fixed.decisions } : {}) }
+  if (!fixed.ok) {
+    entry.reason = fixed.decisions ? `the fix needs a decision the plan does not state: ${fixed.decisions.map((d) => d.what).join('; ')}` : `the fix of the full run did not resolve: ${fixed.reason}`
+    if (fixed.decisions) stoppedBecause = stoppedBecause || entry.reason
+    return entry
+  }
+  const done = await commitFix(`${tag}:commit`, lastCommittedCard())
+  if (!done) {
+    entry.reason = 'the fix of the full run could not be committed'
+    stoppedBecause = stoppedBecause || entry.reason
+    return entry
+  }
+  fixesCommitted = true
+  if (fixed.files.some((f) => !isTestFile(f))) {
+    codeFixed = true
+    await checkFixes()
+  }
+  return fullSuiteCheck(`full-suite-${(fixCounts['full-fix'] || 1) + 1}`)
 }
 
-// The one full run after the cards: when this run committed a card and did not stop.
 const committedNow = () => report.filter((e) => e.status === 'committed').length
-if (committedNow() > 0 && !stoppedBecause) {
-  setPhase('Full suite')
-  await fullSuiteCheck('full-suite')
-}
 
-// The review, the fix-up cards and the harvest wait for every card to be settled.
+// The review, its fixes and the harvest wait for every card to be settled.
 const waitingFor = () => Object.keys(status).filter((n) => status[n] !== 'committed' && (names.has(n) || status[n] !== 'not started'))
 const waitingReason = (w) => `waiting for ${w.join(', ')}; they run once, on the resume that settles them. To run them by hand: /ultimate-workflow:review, then /ultimate-workflow:harvest`
 let waiting = waitingFor()
@@ -547,7 +542,7 @@ if (anyCommitted) {
   if (read && read.ok) state = read
   // A read that failed is not "nothing recorded": going on would review everything again.
   // The settle step stops, and the result and the report say why.
-  else stateError = `the run state could not be read (${(read && read.reason) || 'the run-state step returned nothing'}), so the review, the fix-up cards and the harvest did not run. Run /ultimate-workflow:feature --resume to try again`
+  else stateError = `the run state could not be read (${(read && read.reason) || 'the run-state step returned nothing'}), so the review, its fixes and the harvest did not run. Run /ultimate-workflow:feature --resume to try again`
 }
 
 waiting = waitingFor()
@@ -593,89 +588,111 @@ async function recordWhole(range, tag, lane) {
 }
 
 let review = { ran: false, reason: stateError ? stateError : waiting.length > 0 ? waitingReason(waiting) : !anyCommitted ? 'no card was committed, so there is nothing to review' : nothingNew ? 'no card was committed since the last review' : '' }
-let fixupCard = null
-// A fix-up card committed by this run's review is newer than the head read before it.
-let fixupCommitted = false
+// The head the review covered (every card was settled, so it is the head read before the review): the experts check of the
+// fixes reads what came after it.
+const reviewedHead = String(state.head || '')
 let fixupReview = null
+// A fix of the review or of the full run was committed; `codeFixed`: one of them changed a file that is not a test.
+let fixesCommitted = false
+// A fix of the review was committed: the branch gets one record that holds the review and the check of the fixes.
+let reviewFixed = false
+let codeFixed = false
 let fixedCount = 0
-const fixedGroups = []
+const fixedFindings = []
 let wholeRecorded = false
+let checks = 0
+
+/** After the fixes, ONE experts-only check of what they changed. Whatever it finds goes in the report: nothing is fixed from it. */
+async function checkFixes() {
+  checks += 1
+  fixupReview = reviewedHead
+    ? await reviewAndRecord(`${reviewedHead}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, { expertsOnly: true, recheck: false, planned: review.experts || planned })
+    : { ran: false, reason: 'the head the review covered could not be read, so the fixes were not checked' }
+}
+
 if (anyCommitted && !stoppedBecause && !stateError && waiting.length === 0 && !nothingNew) {
   review = await reviewAndRecord(RANGE, 'review', { planned })
   if (review.ran) {
     const confirmed = review.findings
-    // Decision 2 applied to the review (2026-11-09): a confirmed finding is fixed, not only reported.
-    // High and medium ones in a file some card of this run could change go to fix-up cards; low ones,
-    // and any outside the run's files, stay in the report. One card per plan card whose paths cover the
-    // file (the first in plan order), lane = the experts of every plan card covering the group's files;
-    // files no plan card covers make one more card with the plan's line. At most MAX_FIXUP_CARDS cards:
-    // the findings of the groups past that stay in the report.
-    const runCards = [...CARDS, { paths: adhocPaths }]
+    // A confirmed finding of high or medium confidence in a file of this run is fixed in the loop, one agent for each, and
+    // the fixes are committed together. A low one, and one outside the run's files, stay in the report.
     const runTests = report.flatMap((e) => (e.build && e.build.testFiles) || [])
-    const inRun = (f) => runCards.some((c) => inCard(c, f.file, runTests))
+    const inRun = (f) => CARDS.some((c) => inCard(c, f.file, runTests))
     const toFix = confirmed.filter((f) => (f.confidence === 'high' || f.confidence === 'medium') && inRun(f))
-    const owners = [...CARDS.map((c) => c.name), '']
-    const ownerOf = (f) => (CARDS.find((c) => inCard(c, f.file)) || { name: '' }).name
-    const groups = owners.map((owner) => toFix.filter((f) => ownerOf(f) === owner)).filter((g) => g.length > 0).slice(0, MAX_FIXUP_CARDS)
-    review.leftInReport = confirmed.length - groups.reduce((n, g) => n + g.length, 0)
-    // 5.2.1: which findings a committed fix-up card took, with the card and its commit. The value ledger counts
-    // those as confirmed; before, each stayed "open" until the user confirmed it by hand.
+    review.leftInReport = confirmed.length - toFix.length
+    // Which findings a committed fix took, and the decisions a fix needed: those stay open and are not committed.
     review.fixed = []
-    // The head the review covered (every card was settled, so it is the head read before the review): the experts check of the
-    // fix-up cards reads what came after it.
-    const reviewedHead = String(state.head || '')
-    for (const [i, group] of groups.entries()) {
-      const covering = CARDS.filter((c) => group.some((f) => inCard(c, f.file)))
-      const lane = covering.length > 0 ? [...new Set(covering.flatMap((c) => c.experts || []))] : PLAN_EXPERTS
-      const entry = await adhocCard('fixup', 'confirmed review findings', group, lane, i === 0 ? 'fixup' : `fixup-${i + 1}`)
-      if (i === 0) fixupCard = entry
-      if (entry && entry.status === 'committed') {
-        fixupCommitted = true
-        fixedCount += group.length
-        fixedGroups.push(group)
-        for (const f of group) review.fixed.push({ ...(f.expert ? { expert: f.expert } : {}), ...(f.lens ? { lens: f.lens } : {}), file: f.file, line: f.line, what: f.what, card: entry.card, commit: entry.commit })
-      }
+    review.decisions = []
+    const taken = []
+    const files = []
+    for (const f of toFix) {
+      const what = `${f.expert || f.lens} at ${f.file}:${f.line}: ${f.what}${f.howItFails ? ` (it fails like this: ${f.howItFails})` : ''}`
+      const done = await fixInLoop('review-fix', 'review-fix', (n) => `review-fix:${n}`, (failure) => `${AUTH}\n\nThis is the plan ${PLAN}. The review of the branch confirmed this finding:\n- ${what}\n\nFix this one finding, in the files of this run. ${FIX_RULES}${failure ? `\n\nThe last round failed:\n${failure}` : ''}`)
+      if (done.ok) {
+        taken.push(f)
+        files.push(...done.files)
+      } else if (done.decisions) {
+        review.decisions.push(...done.decisions.map((d) => ({ ...d, finding: `${f.file}:${f.line}` })))
+        stoppedBecause = stoppedBecause || `a fix of a review finding needs a decision the plan does not state: ${done.decisions.map((d) => d.what).join('; ')}. The change is in the working tree, not committed`
+      } else review.decisions.push({ what: `the fix of ${f.file}:${f.line} did not resolve: ${done.reason}`, major: false, finding: `${f.file}:${f.line}` })
       if (stoppedBecause) break
     }
-    // The fix-up cards were committed on their related tests: one full run covers them, before the experts check them.
-    if (fixupCommitted && !stoppedBecause) await fullSuiteCheck('full-suite-fixups')
-    // After the fix-up cards, ONE experts-only check of what they changed. Whatever it finds, or the review left, goes in the
-    // report: there is no second fix round.
-    if (fixupCommitted) {
-      fixupReview = reviewedHead
-        ? await reviewAndRecord(`${reviewedHead}..HEAD`, 'review-fixups', { expertsOnly: true, recheck: false, planned: review.experts || planned })
-        : { ran: false, reason: 'the head the review covered could not be read, so the fix-up cards were not checked' }
-      // One record for the whole branch, so `experts.js check --range <base>..<head>` is one command: the review's findings that no
-      // committed fix-up card took, and what the check of the fix-up cards found.
-      if (fixupReview.ran && fixupReview.recorded && (fixupReview.failedLenses || []).length === 0) {
-        const key = (x) => `${x.file}|${x.line}|${x.what}`
-        const fixedKeys = new Set(fixedGroups.flat().map(key))
-        const whole = { ...review.lane, ran: [...new Set([...(review.lane.ran || []), ...(fixupReview.lane.ran || [])])], findings: [...(review.lane.findings || []).filter((x) => !fixedKeys.has(key(x))), ...(fixupReview.lane.findings || [])] }
-        wholeRecorded = await recordWhole(RANGE, 'review-final', whole)
-      }
+    if (taken.length > 0 && !stoppedBecause) {
+      const owner = (CARDS.find((c) => inCard(c, taken[0].file)) || {}).name || lastCommittedCard()
+      const committed = await commitFix('review-fix:commit', owner)
+      if (committed) {
+        fixesCommitted = true
+        reviewFixed = true
+        codeFixed = files.some((f) => !isTestFile(f))
+        fixedCount += taken.length
+        fixedFindings.push(...taken)
+        for (const f of taken) review.fixed.push({ ...(f.expert ? { expert: f.expert } : {}), ...(f.lens ? { lens: f.lens } : {}), file: f.file, line: f.line, what: f.what, card: owner, commit: committed.commit })
+      } else stoppedBecause = 'the fixes of the review could not be committed, so the tree may still hold them'
     }
+    if (codeFixed) await checkFixes()
+  }
+}
+
+// The one full run, after the review and its fixes: when this run committed a card and did not stop.
+if (committedNow() > 0 && !stoppedBecause) {
+  setPhase('Full suite')
+  await fullSuiteCheck('full-suite')
+}
+
+// One record for the whole branch, so `experts.js check --range <base>..<head>` is one command: the review's findings that no
+// committed fix took, and what the check of the fixes found.
+if (review.ran && reviewFixed) {
+  const checkRan = !codeFixed || (fixupReview && fixupReview.ran && fixupReview.recorded && (fixupReview.failedLenses || []).length === 0)
+  if (checkRan) {
+    const key = (x) => `${x.file}|${x.line}|${x.what}`
+    const fixedKeys = new Set(fixedFindings.map(key))
+    const later = codeFixed ? fixupReview.lane : { ran: [], findings: [] }
+    const whole = { ...review.lane, ran: [...new Set([...(review.lane.ran || []), ...(later.ran || [])])], findings: [...(review.lane.findings || []).filter((x) => !fixedKeys.has(key(x))), ...(later.findings || [])] }
+    wholeRecorded = await recordWhole(RANGE, 'review-final', whole)
   }
 }
 
 // A review with a lens or an expert that returned nothing, also on the retry, did not cover the range: it is run again on the
-// resume. The same holds for the experts check of the fix-up cards.
-const fixupCheckFailed = fixupCommitted && (!fixupReview || !fixupReview.ran || (fixupReview.failedLenses || []).length > 0 || !fixupReview.recorded || !wholeRecorded)
-const reviewDone = Boolean(review.ran) && (review.failedLenses || []).length === 0 && review.recorded === true && !fixupCheckFailed
-// What is still open: the confirmed findings of the review that no committed fix-up card took, and what the check of the fix-up cards found.
+// resume. The same holds for the experts check of the fixes.
+const fixCheckFailed = fixesCommitted && ((reviewFixed && !wholeRecorded) || (codeFixed && (!fixupReview || !fixupReview.ran || (fixupReview.failedLenses || []).length > 0 || !fixupReview.recorded)))
+const reviewDone = Boolean(review.ran) && (review.failedLenses || []).length === 0 && review.recorded === true && !fixCheckFailed
+// What is still open: the confirmed findings of the review that no committed fix took, and what the check of the fixes found.
 // A finding the verifier returned no verdict for is open too: it was neither confirmed nor refuted.
 const openCount = reviewDone ? review.findings.length + (review.unverified || []).length - fixedCount + (fixupReview && fixupReview.ran ? fixupReview.findings.length + (fixupReview.unverified || []).length : 0) : 0
+// The confirmed findings of the security expert, at the top of the report, with whether a fix took each.
+const securityFindings = review.ran ? (review.findings || []).filter((f) => /security/i.test(`${f.expert || ''} ${f.lens || ''}`)).map((f) => ({ file: f.file, line: f.line, what: f.what, fixed: fixedFindings.includes(f) })) : []
 
 // ---- harvest to a branch ----
 
 waiting = waitingFor()
 setPhase('Harvest')
 // @shared harvest-proposals
-const harvested = covered(state.harvestedHead) && !fixupCommitted
+const harvested = covered(state.harvestedHead) && !fixesCommitted
 // Branch names from run.json, shown to an agent: only names of the right shape are passed on.
 const openHarvests = (state.openHarvests || []).filter((b) => /^uw\/harvest\/[A-Za-z0-9._-]+$/.test(b))
 let harvest = { ran: false, reason: stateError ? stateError : waiting.length > 0 ? waitingReason(waiting) : !anyCommitted ? 'nothing was committed' : harvested ? 'no card was committed since the last harvest' : '' }
 if (anyCommitted && !stateError && waiting.length === 0 && !harvested) {
-  const routed = await agent(
+  const routed = await ask(
     `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`${x.name}\` in ${x.dir}, \`git -C "${x.dir}" log --oneline -20\``).join('; ')}). The lessons are written in this repository only.` : ''}${openHarvests.length > 0 ? ` Earlier harvests of this feature are still open on ${openHarvests.join(', ')}: read what each holds (\`git log ${BASE}..<branch>\` and \`git show\`) and drop what they already hold.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of AGENTS.md (or CLAUDE.md), memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
 
 Route each lesson worth keeping: "Beware / Don't / Note that" is a Gotcha (path AGENTS.md, or CLAUDE.md when there is no AGENTS.md); "how X works / why we picked Y" extends or starts a memory/<topic>.md (a new topical needs description, paths and keywords, its header; never propose an edit to memory.md, its index is generated); one dated summary of the whole run is a progress.md entry. Discard what is already recorded, obvious from the code, a one-off slip, or not durable, and say why. For each kept one write the exact text to add, in the voice of the target file. ${NO_QUOTA}`,
@@ -703,8 +720,8 @@ const fullSuiteText = !VERIFY
   : !lastFull
     ? 'Full suite: not run (no card was committed in this run, or the run stopped)'
     : lastFull.passed
-      ? `Full suite: passed${lastFull.card ? ` after the card ${lastFull.card.card} corrected it` : ''}`
-      : `FULL SUITE NOT GREEN: ${lastFull.reason || `${lastFull.failures.length} failing test(s)${lastFull.card ? `, and the card ${lastFull.card.card} is ${lastFull.card.status}` : ''}`}`
+      ? `Full suite: passed${fullSuite.runs.length > 1 ? ` after ${fullSuite.runs.length - 1} fix round${fullSuite.runs.length === 2 ? '' : 's'}` : ''}`
+      : `FULL SUITE NOT GREEN: ${lastFull.reason || `${lastFull.failures.length} failing test(s)`}`
 // The tests the run corrected, said plainly: the user reads each one in the report.
 const correctedText = testCorrections.length > 0 ? ` TESTS CORRECTED BY THE RUN: ${testCorrections.map((c) => `card ${c.card} (${c.byCodeRound ? 'changed by the code round, verified by the tester: ' : ''}${c.corrected.map((t) => `${t.verdict === 'removed' ? 'removed ' : t.verdict === 'agrees with the plan' ? 'kept ' : ''}${t.test}${t.planReference ? `, plan: ${t.planReference}` : ''}`).join('; ') || 'see its decisions'}${(c.counted || []).length > 0 ? `; counted: ${c.counted.join(', ')}` : ''})`).join('; ')}. Read them before you merge.` : ''
 const leftOutText = leftOut.length > 0 ? ` LEFT OUT BY A CARD: ${leftOut.map((c) => `card ${c.card}: ${c.items.join(' | ')}`).join('; ')}. Decide on each before you merge.` : ''
@@ -713,15 +730,15 @@ const counts = report.reduce((n, r) => ({ ...n, [r.status]: (n[r.status] || 0) +
 // A run that waited, stopped or could not review never reads as ready to merge.
 const savedReview = nothingNew && state.reviewed && state.reviewed.head ? state.reviewed : null
 const finalHead = (recState && recState.ok && recState.reviewed && recState.reviewed.head) || ''
-// The concrete ranges a user can ask `experts.js check --range` about: the review's, and the fix-up cards' when there were any.
-// The review's range, or the whole branch when fix-up cards were made (that is the range of the one record made after them).
-const reviewedRanges = reviewDone ? [`${BASE}..${fixupCommitted ? finalHead || 'HEAD' : state.head || 'HEAD'}`] : []
+// The concrete ranges a user can ask `experts.js check --range` about: the review's, and the fixes when there were any.
+// The review's range, or the whole branch when fixes were committed (that is the range of the one record made after them).
+const reviewedRanges = reviewDone ? [`${BASE}..${fixesCommitted ? finalHead || 'HEAD' : state.head || 'HEAD'}`] : []
 const reviewed = reviewDone ? { head: finalHead, open: openCount, ranges: reviewedRanges } : savedReview ? { head: savedReview.head, open: Number(savedReview.open) || 0 } : null
 const notReviewedWhy = reviewed
   ? ''
   : review.ran
-    ? fixupCheckFailed
-      ? `the experts check of the fix-up cards did not run to the end or was not recorded (${(fixupReview && fixupReview.reason) || ((fixupReview && fixupReview.failedLenses) || []).join(', ') + ' returned nothing'})`
+    ? fixCheckFailed
+      ? `the experts check of the fixes did not run to the end or was not recorded (${(fixupReview && fixupReview.reason) || ((fixupReview && fixupReview.failedLenses) || []).join(', ') + ' returned nothing'})`
       : (review.failedLenses || []).length > 0
         ? `${review.failedLenses.join(', ')} returned nothing, also on the retry`
         : `the review was not recorded as evidence (${review.recordProblem || 'experts.js record printed nothing usable'}), so experts.js check --range cannot vouch for it`
@@ -752,7 +769,8 @@ return {
   review,
   reviewed,
   reviewedText,
-  fixupCard,
+  securityFindings,
+  totals,
   fixupReview,
   fullSuite: { ...fullSuite, text: fullSuiteText },
   testCorrections,

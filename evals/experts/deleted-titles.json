@@ -713,5 +713,77 @@
  [
   "evals/experts/autopilot.test.js",
   "decisions: an unplanned dependency, env var, external host, removed export and deleted outside file are major"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "a review finding confirmed and high runs one fix-up card through the same loop"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "only low review findings: no fix-up card"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "a fix-up card that could not be added is not started, is not parked, and the harvest still runs"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "a fix-up card for a missing test goes on when its tests pass against code that is already right, and says so"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "a fix-up card for a real defect whose tests pass first is still parked"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "20: adhocCard passes --experts only with names already in the plan\\"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "30: a refused card-add\\"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "31: every later step of a run-added card keys on the name card-add printed"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "32: findings in files of two plan cards make two fix-up cards, each with its own findings and its card\\"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "33: findings in a file no plan card covers, or with no file, make one more card with the plan\\"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "35: one fix-up card that parks does not stop the others"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "36: at most four fix-up cards per run; the findings of the rest stay in the report"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "49: agent text never reaches a card-add command line; it reaches the step through a file"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "21: a finding\\"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "42: a refused card-add for fixup-2 is recorded under fixup-2, not under fixup"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "47: a card that is blocked, needs a decision, was not started, or is a parked fix-up card holds the review or the harvest back"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "55: a review that ran is recorded even when its fix-up card parks and the harvest waits"
+ ],
+ [
+  "evals/experts/run-phase.test.js",
+  "58: a fix-up card committed by this run\\"
  ]
 ]

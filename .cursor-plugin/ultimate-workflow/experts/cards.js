@@ -92,6 +92,87 @@ function parseCards(planText) {
   return out;
 }
 
+/** The first `## <name>` section's line range, to the next heading of any level (the same rule as the Cards section). */
+function sectionRange(all, name) {
+  const at = all.findIndex((l) => {
+    const m = HEADING.exec(l);
+    return m && m[2].toLowerCase() === name;
+  });
+  if (at === -1) return null;
+  let end = all.length;
+  for (let i = at + 1; i < all.length; i++) {
+    if (HEADING.test(all[i])) {
+      end = i;
+      break;
+    }
+  }
+  return { start: at + 1, end };
+}
+
+const NEED_FIELD = /^[ \t]+(tasks|verify):\s*(.*)$/i;
+const SITUATIONS = ['new', 'change', 'bugfix'];
+
+/**
+ * The plan's `## Needs` and `## Situation` (PLAN-needs-driven-flow.md): each need is a bullet with a `tasks:` and a
+ * `verify:` line naming cards; the situation is the first line of its section, `word: reason`. No section gives no
+ * needs and no situation, which is how a plan in the old Cards format reads.
+ */
+function parseNeeds(planText) {
+  const all = lines(planText);
+  const needs = [];
+  const map = [];
+  const tasks = [];
+  const range = sectionRange(all, 'needs');
+  let cur = null;
+  for (let i = range ? range.start : 0; range && i < range.end; i++) {
+    const item = ITEM.exec(all[i]);
+    if (item) {
+      needs.push({ id: item[1], text: (item[2] || '').trim() });
+      cur = { need: item[1], tasks: [], verify: [] };
+      map.push(cur);
+      continue;
+    }
+    const field = cur && NEED_FIELD.exec(all[i]);
+    if (field) cur[field[1].toLowerCase()].push(...split(field[2], ','));
+  }
+  for (const m of map) for (const t of m.tasks) if (!tasks.includes(t)) tasks.push(t);
+  const sit = sectionRange(all, 'situation');
+  const first = sit && all.slice(sit.start, sit.end).find((l) => l.trim() !== '');
+  let situation = null;
+  if (first) {
+    const at = first.indexOf(':');
+    situation = { word: (at === -1 ? first : first.slice(0, at)).trim(), reason: at === -1 ? '' : first.slice(at + 1).trim() };
+  }
+  return { needs, map, tasks, situation };
+}
+
+/** Whether the needs, tasks and verify cards of the plan close: `{ ok, reasons }`. A plan with no needs and no situation is ok. */
+function checkMap(planText) {
+  const { needs, map, situation } = parseNeeds(planText);
+  const names = parseCards(planText).map((c) => c.name);
+  const reasons = [];
+  const seen = new Set();
+  for (const n of needs) {
+    if (seen.has(n.id)) reasons.push(`${n.id} is listed twice`);
+    seen.add(n.id);
+  }
+  const verifyNames = new Set(map.flatMap((m) => m.verify));
+  const delivered = new Set(map.flatMap((m) => m.tasks));
+  for (const m of map) {
+    if (m.tasks.length === 0) reasons.push(`${m.need} has no task`);
+    if (m.verify.length === 0) reasons.push(`${m.need} has no verify card`);
+    for (const name of [...m.tasks, ...m.verify]) if (!names.includes(name)) reasons.push(`${name} is not a card of the plan (need ${m.need})`);
+  }
+  if (needs.length > 0) {
+    for (const name of names) if (!delivered.has(name) && !verifyNames.has(name)) reasons.push(`task ${name} delivers no need`);
+  }
+  if (needs.length > 0 || situation) {
+    if (!situation || situation.word === '') reasons.push('the plan has no situation: write `## Situation` with one of new, change, bugfix');
+    else if (!SITUATIONS.includes(situation.word)) reasons.push(`situation "${situation.word}" is not one of ${SITUATIONS.join(', ')}`);
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
 /** The card with this whole name (case does not matter), or null. */
 function findCard(planText, name) {
   const want = String(name).trim().toLowerCase();
@@ -288,4 +369,4 @@ function outOfScope(files, paths, makeRegExp) {
   return files.map(cleanPath).filter((f) => !covers(paths, f, makeRegExp));
 }
 
-module.exports = { splitPath, cardsRange, parseCards, findCard, cardText, headingCardText, addCard, setField, outOfScope, covers, cleanPath, checkStatus, statusKind, NAME };
+module.exports = { splitPath, cardsRange, parseCards, parseNeeds, checkMap, findCard, cardText, headingCardText, addCard, setField, outOfScope, covers, cleanPath, checkStatus, statusKind, NAME };

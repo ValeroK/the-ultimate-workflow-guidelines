@@ -2115,6 +2115,22 @@ function main(argv) {
       }
       return;
     }
+    if (o.cmd === 'tests-check') {
+      // One JSON line, a refusal included, and exit 1 when not ok: an agent does not see the exit code.
+      const planText = fs.readFileSync(path.resolve(o.cwd, needPlan()), 'utf8');
+      const readFile = (rel) => {
+        try {
+          return fs.readFileSync(path.resolve(o.cwd, rel), 'utf8');
+        } catch (err) {
+          if (err.code === 'ENOENT') return null;
+          throw err;
+        }
+      };
+      const verdict = require('./needs.js').testsCheck(planText, { readFile, makeRegExp: globToRegExp });
+      out(verdict);
+      if (!verdict.ok) process.exitCode = 1;
+      return undefined;
+    }
     if (o.cmd === 'scope') {
       if (!o.plan || !o.card) fail('scope needs --plan and --card');
       const cardsLib = require('./cards.js');

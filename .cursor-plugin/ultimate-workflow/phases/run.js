@@ -409,6 +409,7 @@ if (stoppedBecause) await runSteps('stopped:notify', [cliCmd('notify', '--featur
 
 const LOOP = { cli: CLI, feature: FEATURE, steps: runSteps }
 const fixCounts = {}
+const fixEpisodes = {}
 const isTestFile = (f) => /(^|\/)(tests?|__tests__)\//.test(String(f).replace(/\\/g, '/')) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(String(f))
 const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${VERIFY ? `After each change run \`${VERIFY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} List in decisions every choice you made that the plan does not state, each with major true or false. Major: a new or changed dependency, a schema or migration, an external service or environment variable, security or permission configuration, a file outside the files of this run. A major one is not committed without the user. When not green, include the failure output verbatim.`
 
@@ -421,6 +422,9 @@ async function fixInLoop(tag, card, labelOf, promptOf) {
   const files = []
   let failure = ''
   let rounds = 0
+  // Each call is a loop of its own: its own card key and its rounds from 1. fixCounts still counts the agents of a key, for labels and caps.
+  fixEpisodes[card] = (fixEpisodes[card] || 0) + 1
+  const key = `${card}-${fixEpisodes[card]}`
   for (;;) {
     fixCounts[card] = (fixCounts[card] || 0) + 1
     const n = fixCounts[card]
@@ -430,7 +434,7 @@ async function fixInLoop(tag, card, labelOf, promptOf) {
     files.push(...(r.filesChanged || []))
     const major = (r.decisions || []).filter((d) => d && d.major === true)
     if (major.length > 0) return { ok: false, decisions: major, files }
-    const step = await loopStepOf(LOOP, `${tag}:loop-${n}`, { card, round: n, kind: 'task', status: r.green === true ? 'green' : 'red', failure: r.failureOutput || '', files: r.filesChanged || [] })
+    const step = await loopStepOf(LOOP, `${tag}:loop-${n}`, { card: key, round: rounds + 1, kind: 'task', status: r.green === true ? 'green' : 'red', failure: r.failureOutput || '', files: r.filesChanged || [] })
     if (step.outcome === 'resolved' || step.outcome === 'resolved-note') return { ok: true, files }
     if (step.outcome !== 'continue') return { ok: false, reason: step.reason || 'the loop ended with a decision', files }
     // loop-step stops a round past its cap itself; this cap stops a fix that goes on whatever it answers.

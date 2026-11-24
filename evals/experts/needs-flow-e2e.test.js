@@ -427,6 +427,19 @@ test('the report totals are the exact sums of rounds and tokens over every card'
   assert.ok(agents.tokens > 0);
 });
 
+test('end-to-end: two different failures in the same changed file are not the same failure', async () => {
+  const w = world({ cards: ['1'] });
+  const same = { 'src/add.js': '// try\n' };
+  const agents = fakeAgents(w, {
+    rounds: {
+      1: [{ green: false, files: same, failure: 'AssertionError: alpha broke' }, { green: false, files: same, failure: 'AssertionError: beta broke' }, { green: true, files: same }],
+    },
+  });
+  const { result } = await runPhase(w, undefined, agents);
+  assert.strictEqual(byCard(result, '1').status, 'committed', JSON.stringify(byCard(result, '1')));
+  assert.strictEqual(agents.seen.filter((c) => /:attempt-\d+$/.test(c.label)).length, 3);
+});
+
 // The scripts of the phases are the same ones a user runs: build.js has the loop too.
 test('build.js: a red round is judged by loop-step, and the build ends as a decision on the same failure twice', async () => {
   const w = world();

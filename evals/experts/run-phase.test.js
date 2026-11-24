@@ -990,6 +990,17 @@ test('run.js fixes confirmed findings in the same loop and creates no fix-up car
   assert.deepStrictEqual(result.review.fixed.map((x) => [x.file, x.line, x.what]), [['src/1/x.js', 3, 'off by one']]);
 });
 
+test('run.js numbers the rounds of each review fix from 1: the third finding is not in round 3', async () => {
+  const f = (n, what) => ({ file: `src/1/f${n}.js`, line: n, what, howItFails: 'x', confidence: 'high' });
+  const r = reviewRun({ reviewFindings: [f(1, 'first flaw'), f(2, 'second flaw'), f(3, 'third flaw')] });
+  await run(baseArgs([card('1')]), r);
+  const steps = r.calls.filter((c) => /^review-fix:loop-\d+$/.test(c.label));
+  assert.strictEqual(steps.length, 3, r.labels().join(' '));
+  for (const c of steps) assert.match(c.prompt, /--round 1 /, `the first attempt of a finding is round 1: ${c.prompt}`);
+  const cards = steps.map((c) => /--card (\S+)/.exec(c.prompt)[1]);
+  assert.strictEqual(new Set(cards).size, 3, `each finding has a loop of its own: ${cards}`);
+});
+
 test('run.js runs no second fix round and does not fix a fixed finding twice', async () => {
   const a = { file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' };
   const b = { file: 'src/1/y.js', line: 4, what: 'unchecked null', howItFails: 'x=null', confidence: 'medium' };

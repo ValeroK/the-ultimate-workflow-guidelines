@@ -244,7 +244,9 @@ const safeFile = (f) => /^[A-Za-z0-9._\/:@+-]+$/.test(String(f))
 async function loopStepOf(lp, label, { card, round, kind, status, failure = '', files = [], noted = false }) {
   const failureFile = `.ultimate-workflow/run/${lp.feature}/cards/${card}/failure-${round}.txt`
   const changed = files.filter(safeFile)
-  const command = `${lp.cli} loop-step --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --status ${status}${status === 'red' ? ` --failure-file "${failureFile}"${changed.length ? ` --files "${changed.join(',')}"` : ''}` : ''}${noted ? ' --noted' : ''}`
+  // The first line of the failure stands for the failing test: the same files with a different failure are not the same failure.
+  const test = plainArg(String(failure).trim().split('\n')[0])
+  const command = `${lp.cli} loop-step --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --status ${status}${status === 'red' ? ` --failure-file "${failureFile}"${changed.length ? ` --files "${changed.join(',')}"` : ''}${test ? ` --test "${test}"` : ''}` : ''}${noted ? ' --noted' : ''}`
   const [got] = await lp.steps(label, [command], status === 'red' ? [{ path: failureFile, text: String(failure).trim() || '(the round reported no failure output)' }] : [])
   if (!got || got.ok !== true || !LOOP_OUTCOMES.includes(got.outcome)) return { outcome: 'decision', failedStep: 'loop-step', reason: `loop-step gave no usable answer${got && got.reason ? `: ${got.reason}` : ''}` }
   return got
@@ -443,6 +445,8 @@ Compare each changed test with its earlier form and with the plan. A change that
         }
         history.push({ round, note: `the code round changed test files (${edited.join(', ')}); the tester verified them: ${correction.outcome}` })
         if (correction.outcome === 'corrected' && round < cap) {
+          // The round is played: loop-step records it, so the next round finds its state. Its answer does not end the card, the tests changed.
+          if (o.loop) await loopStepOf(o.loop, label(`loop-${round}`), { card: o.loop.card, round, kind: o.loop.kind, status: 'green' })
           // The tester changed tests after the code was written: the code round runs again, with the full account.
           diagnosis = {
             cause: 'The last code round changed test files. The tests are the tester\'s, so the tester verified them against the plan and changed some.',

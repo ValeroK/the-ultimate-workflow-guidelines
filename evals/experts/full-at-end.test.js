@@ -671,6 +671,17 @@ test('a code round that changed a test file, and the tester puts a test right: t
   assert.equal(result.testCorrections[0].outcome, 'corrected');
 });
 
+test('a round that ends in a corrected test is judged by loop-step before the next round', async () => {
+  const fixed = { changed: true, tests: [{ test: 'test/1.test.js::title', verdict: 'corrected', was: 'a', now: 'b', planReference: 'PLAN-f.md:322' }], summary: 'One test put right.' };
+  const r = codeRoundEdits(fixed);
+  await run(baseArgs([card('1')]), r);
+  const labels = r.labels();
+  const step = labels.indexOf('1:loop-1');
+  assert.ok(step > -1, `round 1 has a loop-step: ${labels.join(' ')}`);
+  assert.ok(step < labels.indexOf('1:attempt-2'), 'and it comes before round 2');
+  assert.match(r.prompt('1:loop-1'), /--round 1 /);
+});
+
 test('a tester that returns nothing after a code round changed tests: the card is parked, never committed on those tests', async () => {
   const r = codeRoundEdits(null);
   const { result } = await run(baseArgs([card('1')]), r);

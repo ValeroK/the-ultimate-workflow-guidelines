@@ -655,14 +655,14 @@ test('a code round that corrects a test with a plan line: loop-note checks the l
 test('a refused test edit (loop-note says no): the card is held for a decision with the reason', async () => {
   const r = codeRoundEdits([EDIT], (call, role) => (/^test-edit-/.test(role) ? steps({ ok: false, reason: 'a test correction must name a plan line that is in the plan' }) : undefined));
   const { result } = await run(baseArgs([card('1')]), r);
-  assert.notEqual(result.cards[0].status, 'committed');
+  assert.strictEqual(result.cards[0].status, 'needs-decision');
   assert.match(result.cards[0].reason, /The test edit of test\/1\.test\.js was refused: a test correction must name a plan line/);
 });
 
 test('a changed test file with no testEdits entry: the card is held for a decision, never committed on those tests', async () => {
   const r = codeRoundEdits([]);
   const { result } = await run(baseArgs([card('1')]), r);
-  assert.notEqual(result.cards[0].status, 'committed');
+  assert.strictEqual(result.cards[0].status, 'needs-decision');
   assert.match(result.cards[0].reason, /changed test files \(test\/1\.test\.js\) and named no plan line/);
 });
 
@@ -915,4 +915,99 @@ test('ledger-fixed 3: a low finding, and a finding outside the files of the run,
   ] });
   const { result } = await run(baseArgs([card('1')]), r);
   assert.deepStrictEqual(result.review.fixed.map((f) => f.what), ['off by one']);
+});
+
+// --- PLAN-needs-driven-flow.md, card 6: G10 is kept by the Tests stop of the run, the revert is real, an unsafe test file is refused ---
+
+const writes = (extra) => (call, who, role) => (role === 'write-tests' ? { filesWritten: ['test/1.test.js'], summary: 'written', ...extra } : undefined);
+const PASSING = { testsFailAsExpected: false, unexpectedlyPassing: ['test/1.test.js'] };
+const heldAtTests = (result, r) => {
+  assert.notEqual(result.cards[0].status, 'committed');
+  assert.match(result.cards[0].reason, /did not fail before implementation/);
+  assert.ok(!r.labels().includes('1:attempt-1'), 'no code round');
+};
+
+test('G10: a bugfix plan whose tests all pass before the code stops at Tests, even with a pinned list in the arguments', async () => {
+  const r = responder({ on: writes(PASSING) });
+  const { result } = await run(baseArgs([card('1')], { situation: 'bugfix', pinned: ['test/1.test.js'] }), r);
+  heldAtTests(result, r);
+});
+
+test('G10: a bugfix plan with one failing reproduction test goes on to the code round', async () => {
+  const r = responder({ on: writes({ testsFailAsExpected: true, unexpectedlyPassing: ['test/2.test.js'] }) });
+  const { result } = await run(baseArgs([card('1')], { situation: 'bugfix', pinned: ['test/2.test.js'] }), r);
+  assert.ok(r.labels().includes('1:attempt-1'), r.labels().join(' '));
+  assert.strictEqual(result.cards[0].status, 'committed');
+});
+
+test('G10: a change plan lets a pinned test pass before the code, and an unpinned one stops the card', async () => {
+  const pinned = responder({ on: writes(PASSING) });
+  const a = await run(baseArgs([card('1')], { situation: 'change', pinned: ['test/1.test.js'] }), pinned);
+  assert.ok(pinned.labels().includes('1:attempt-1'), pinned.labels().join(' '));
+  assert.strictEqual(a.result.cards[0].status, 'committed');
+  const unpinned = responder({ on: writes(PASSING) });
+  const b = await run(baseArgs([card('1')], { situation: 'change', pinned: ['test/other.test.js'] }), unpinned);
+  heldAtTests(b.result, unpinned);
+});
+
+test('G10: a new-feature plan has no pinned tests whatever the arguments say', async () => {
+  const r = responder({ on: writes(PASSING) });
+  const { result } = await run(baseArgs([card('1')], { situation: 'new', pinned: ['test/1.test.js'] }), r);
+  heldAtTests(result, r);
+});
+
+// G6: a test edit whose file name the shell could read as more than a path is refused, never sent without --file.
+for (const file of ['test/my test.test.js', 'test/a"b.test.js']) {
+  test(`G6: a test edit of ${JSON.stringify(file)} is refused in loop mode, not sent without --file`, async () => {
+    const r = codeRoundEdits([{ ...EDIT, file }], (call, role) => (role === 'attempt-1' ? { green: true, filesChanged: ['src/1/x.js', file], testEdits: [{ ...EDIT, file }], summary: 'done' } : role === 'tests-kept' ? steps({ ok: true, kept: true, problems: [], changed: [file], before: {} }) : undefined));
+    const { result } = await run(baseArgs([card('1')]), r);
+    assert.strictEqual(result.cards[0].status, 'needs-decision');
+    assert.match(result.cards[0].reason, new RegExp(`${file.replace(/[.*+?^${}()|[\]\\"]/g, '\\$&')}`));
+    assert.ok(!r.calls.some((c) => /loop-note/.test(c.prompt)), 'no loop-note command was sent');
+  });
+}
+
+// G5: the revert runs its real git script in a temp repository. Only the agent that runs a step is replaced by a shell.
+const revertRepo = () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-revert-')));
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@localhost');
+  git('config', 'user.name', 't');
+  fs.mkdirSync(path.join(dir, 'src', '1'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src', '1', 'x.js'), 'original\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  return { dir, git, head: git('rev-parse', 'HEAD').stdout.trim() };
+};
+const realRevert = (repo, green) => responder({
+  reviewFindings: [{ file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' }],
+  fix: () => {
+    fs.writeFileSync(path.join(repo.dir, 'src', '1', 'x.js'), 'edited by the fix\n');
+    fs.writeFileSync(path.join(repo.dir, 'src', '1', 'new.js'), 'added by the fix\n');
+    return { green, filesChanged: ['src/1/x.js', 'src/1/new.js'], ...(green ? {} : { failureOutput: 'still failing' }), summary: 'fix' };
+  },
+  on: (call) => {
+    if (call.label !== 'review-fix:revert') return undefined;
+    const outputs = call.prompt.split('\n').map((l) => /^\d+\. (node -e .+)$/.exec(l)).filter(Boolean).map((m) => {
+      const out = spawnSync('bash', ['-c', m[1]], { cwd: repo.dir, encoding: 'utf8' });
+      return { command: m[1], output: `${out.stdout || ''}${out.stderr || ''}`.trim().split('\n').filter((l) => l.startsWith('{')).pop() || '' };
+    });
+    return { outputs };
+  },
+});
+
+test('G5: revertFix undoes a failed fix and keeps a good one, with the real git script', async () => {
+  const bad = revertRepo();
+  await run(baseArgs([card('1')]), realRevert(bad, false));
+  assert.strictEqual(fs.readFileSync(path.join(bad.dir, 'src', '1', 'x.js'), 'utf8'), 'original\n', 'the tracked file is back');
+  assert.ok(!fs.existsSync(path.join(bad.dir, 'src', '1', 'new.js')), 'the new file is gone');
+  assert.strictEqual(bad.git('rev-parse', 'HEAD').stdout.trim(), bad.head, 'the commit before is intact');
+  assert.strictEqual(bad.git('status', '--porcelain').stdout, '', 'the tree is clean');
+
+  const good = revertRepo();
+  await run(baseArgs([card('1')]), realRevert(good, true));
+  assert.strictEqual(fs.readFileSync(path.join(good.dir, 'src', '1', 'x.js'), 'utf8'), 'edited by the fix\n', 'a fix that passed is not reverted');
+  assert.ok(fs.existsSync(path.join(good.dir, 'src', '1', 'new.js')));
 });

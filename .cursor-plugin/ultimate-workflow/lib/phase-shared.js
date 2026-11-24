@@ -415,6 +415,7 @@ When not green, include the failure output verbatim.`,
         return loopStop({ failedStep: 'test-edit', reason: `The code round changed test files (${unnamed.join(', ')}) and named no plan line for them. That needs a decision, not another attempt.` })
       }
       for (const [i, e] of edits.entries()) {
+        if (!safeFile(e.file)) return loopStop({ failedStep: 'test-edit', reason: `The test edit of ${e.file} was refused: the file name has a character the run does not pass to a command. Rename the file or decide.` })
         const noted = await loopNoteOf(o.loop, label(`test-edit-${round}-${i + 1}`), { card: o.loop.card, round, kind: 'test-correction', text: e.why || 'a test corrected to agree with the plan', plan: o.plan || '', planLine: e.planLine, file: e.file })
         if (!noted.ok) return loopStop({ failedStep: 'test-edit', reason: `The test edit of ${e.file} was refused: ${noted.reason}` })
       }

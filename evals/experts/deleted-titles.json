@@ -689,5 +689,29 @@
  [
   "evals/security-expert/provenance.test.js",
   "shipped experts/ stays under a byte budget that grows with each expert"
+ ],
+ [
+  "evals/experts/cards.test.js",
+  "scope names the changed files that are outside the card, from git"
+ ],
+ [
+  "evals/experts/cards.test.js",
+  "scope leaves out the plan, the plugin folder and the tests the build wrote, but not other tests"
+ ],
+ [
+  "evals/experts/cards.test.js",
+  "scope does not trust the agent: a file the build never reported is still found"
+ ],
+ [
+  "evals/experts/cards.test.js",
+  "scope refuses an unknown card and a card with no paths"
+ ],
+ [
+  "evals/experts/repos.test.js",
+  "repos-card 1: a file changed in another repository is in scope only under a path of the card with that name"
+ ],
+ [
+  "evals/experts/autopilot.test.js",
+  "decisions: an unplanned dependency, env var, external host, removed export and deleted outside file are major"
  ]
 ]

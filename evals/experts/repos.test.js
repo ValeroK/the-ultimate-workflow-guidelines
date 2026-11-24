@@ -371,15 +371,15 @@ function running() {
 }
 const commitCard = (main, card, ...extra) => json(cliGated(main, 'card-commit', '--plan', 'PLAN-two.md', '--card', card, '--feature', 'two', '--full-at-end', ...extra));
 
-test('repos-card 1: a file changed in another repository is in scope only under a path of the card with that name', () => {
+test('repos-card 1: scope names no file of any repository, whichever card asks', () => {
   const t = running();
   write(t.demo, 'src/lib/a.js', 'module.exports = 1;\n');
   write(t.demo, 'src/elsewhere.js', 'module.exports = 2;\n');
   write(t.main, 'src/main/x.js', 'module.exports = 3;\n');
   const other = json(cli(t.main, 'scope', '--plan', 'PLAN-two.md', '--card', 'other'));
-  assert.deepStrictEqual(other.outOfScope.sort(), ['demo:src/elsewhere.js', 'src/main/x.js']);
+  assert.deepStrictEqual(other.outOfScope, []);
   const main = json(cli(t.main, 'scope', '--plan', 'PLAN-two.md', '--card', 'main'));
-  assert.deepStrictEqual(main.outOfScope.sort(), ['demo:src/elsewhere.js', 'demo:src/lib/a.js']);
+  assert.deepStrictEqual(main.outOfScope, []);
 });
 
 test('repos-card 2: a new dependency in another repository is a decision, named with its repository', () => {
@@ -714,7 +714,7 @@ test('a repository the header declares and no card uses is never touched: its un
   assert.equal(read(t.demo, 'src/mine.js'), 'the work of the user, on the branch of the user\n');
   assert.equal(git(t.demo, 'branch', '--list', 'uw/parked/*'), '');
   const scope = json(cli(t.main, 'scope', '--plan', 'PLAN-two.md', '--card', 'main'));
-  assert.ok(!scope.outOfScope.some((f) => f.startsWith('demo:')), JSON.stringify(scope.outOfScope));
+  assert.deepStrictEqual(scope.outOfScope, []);
 });
 
 test('the commits the run makes in another repository hold no absolute path of this machine', () => {

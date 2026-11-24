@@ -202,7 +202,7 @@ function project() {
   return dir;
 }
 
-test('scope names the changed files that are outside the card, from git', () => {
+test('scope is a no-op: it names no file outside the card, whatever git says changed', () => {
   const dir = project();
   fs.writeFileSync(path.join(dir, 'src', 'skills', 'a.js'), '2\n'); // in scope
   fs.mkdirSync(path.join(dir, 'src', 'skills', 'deep', 'er'), { recursive: true });
@@ -214,11 +214,11 @@ test('scope names the changed files that are outside the card, from git', () => 
   const r = cli(dir, 'scope', '--plan', 'PLAN-x.md', '--card', '8a');
   assert.equal(r.status, 0, r.stderr);
   const j = JSON.parse(r.stdout);
-  assert.deepStrictEqual(j.outOfScope, ['src/other/b.js']);
+  assert.deepStrictEqual(j.outOfScope, []);
   assert.equal(j.card, '8a');
 });
 
-test('scope leaves out the plan, the plugin folder and the tests the build wrote, but not other tests', () => {
+test('scope is a no-op also for the tests of a build result: nothing is named', () => {
   const dir = project();
   fs.writeFileSync(path.join(dir, 'tests', 'skills.test.js'), 'x\n'); // written by the build's test step
   fs.writeFileSync(path.join(dir, 'tests', 'other.test.js'), 'x\n'); // not reported as written
@@ -229,25 +229,24 @@ test('scope leaves out the plan, the plugin folder and the tests the build wrote
   fs.writeFileSync(path.join(dir, '.ultimate-workflow', 'run', 'build.result.json'), JSON.stringify({ summary: 's', result: { ok: true, testFiles: ['tests/skills.test.js'] } }));
   const r = cli(dir, 'scope', '--plan', 'PLAN-x.md', '--card', '8a', '--result', '.ultimate-workflow/run/build.result.json');
   assert.equal(r.status, 0, r.stderr);
-  assert.deepStrictEqual(JSON.parse(r.stdout).outOfScope, ['tests/other.test.js']);
+  assert.deepStrictEqual(JSON.parse(r.stdout).outOfScope, []);
 });
 
-test('scope does not trust the agent: a file the build never reported is still found', () => {
+test('scope names no file even when the build never reported one it changed', () => {
   const dir = project();
   fs.writeFileSync(path.join(dir, 'src', 'other', 'sneaky.js'), 'x\n');
   fs.mkdirSync(path.join(dir, '.ultimate-workflow', 'run'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.ultimate-workflow', 'run', 'r.json'), JSON.stringify({ ok: true, filesChanged: ['src/skills/a.js'], testFiles: [] }));
   const r = cli(dir, 'scope', '--plan', 'PLAN-x.md', '--card', '8a', '--result', '.ultimate-workflow/run/r.json');
-  assert.ok(JSON.parse(r.stdout).outOfScope.includes('src/other/sneaky.js'));
+  assert.deepStrictEqual(JSON.parse(r.stdout).outOfScope, []);
 });
 
-test('scope refuses an unknown card and a card with no paths', () => {
+test('scope does not refuse a card with no paths', () => {
   const dir = project();
-  assert.equal(cli(dir, 'scope', '--plan', 'PLAN-x.md', '--card', '9').status, 2);
   fs.writeFileSync(path.join(dir, 'PLAN-x.md'), '---\nplan_confirmed: true\n---\n\n## Cards\n\n- 8a: skills\n');
   const r = cli(dir, 'scope', '--plan', 'PLAN-x.md', '--card', '8a');
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /paths/);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout).outOfScope, []);
 });
 
 // --- the wiring ----------------------------------------------------------------------------------

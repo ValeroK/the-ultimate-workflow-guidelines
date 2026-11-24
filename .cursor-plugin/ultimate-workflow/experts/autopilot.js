@@ -18,6 +18,10 @@
 //   experts.js harvest-branch --feature F --from FILE                 harvest proposals as commits on uw/harvest/F
 //   experts.js claims --plan P [--feature F]                          each card's pack size against the budget, and each `measure:` line of the plan measured
 //   experts.js ensure-ignored                                         add .ultimate-workflow/ to the project's .gitignore
+//   experts.js loop-step  --feature F --card C --round N [--kind task|verify] --status green|red [--failure-file P] [--files a,b] [--test T] [--noted]
+//                                                                     the outcome of one round of a card's loop: continue, resolved, resolved-note or decision
+//   experts.js loop-note  --feature F --card C --round N --kind fix|test-correction|wiring|env --text T [--plan P --plan-line L] [--file F]
+//                                                                     one entry of the log of decisions the agent made alone
 //   experts.js run-report --result R [--out P]                        the final report, written from the Workflow output file
 //   experts.js run-start --plan P --feature F [--resume | --resume-card C --resume-reason T]
 //                                                                     branch, ignore line, baseline and script, as one step
@@ -28,6 +32,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const cardsLib = require('./cards.js');
@@ -536,12 +541,13 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
   const expertsLib = require('./experts.js');
   const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Named in the plan as a whole word: `add` in `src/add.js` counts, `add` inside `adder` does not.
-  const planned = (s) => new RegExp(`(^|[^A-Za-z0-9_$-])${esc(s)}($|[^A-Za-z0-9_$-])`, 'i').test(planText);
+  // A `paths:` line says who owns a file, not that its schema, dependency or security change is approved.
+  const approvalText = planText.split(/\r?\n/).filter((l) => !/^\s*paths:/i.test(l)).join('\n');
+  const planned = (s) => new RegExp(`(^|[^A-Za-z0-9_$-])${esc(s)}($|[^A-Za-z0-9_$-])`, 'i').test(approvalText);
   // A name the plan mentions is part of what the user confirmed, so removing it is planned only
   // when the plan says to remove or rename it.
   const accepted = new RegExp(`^- Accepted during the run for card ${esc(card.name)}:`, 'mi').test(planText);
   const plannedRemoval = (s) => new RegExp(`\\b(remove|rename|drop|delete|replace)[^.\\n]{0,60}(^|[^A-Za-z0-9_$-])${esc(s)}($|[^A-Za-z0-9_$-])`, 'i').test(planText);
-  const inCard = (f) => cardsLib.outOfScope([f], card.paths, expertsLib.globToRegExp).length === 0;
   const major = [];
   const minor = [];
   const add = (isMajor, kind, what, item) => (isMajor && !planned(item) ? major : minor).push({ kind, what });
@@ -551,8 +557,14 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
     const status = git(where.dir, ['diff', '--name-status', 'HEAD', '--', '.', ...EXCLUDES]).stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));
     const untracked = git(where.dir, ['ls-files', '--others', '--exclude-standard', '--', '.', ...EXCLUDES]).stdout.split(/\r?\n/).filter(Boolean);
     const changed = [...status.filter((s) => s[0] !== 'D').map((s) => fwd(s[s.length - 1])), ...untracked.map(fwd)];
+    // A deleted or renamed file is a decision by its kind, whichever card owns it; an unrelated one is not.
     for (const s of status) {
-      if ((s[0] === 'D' || s[0][0] === 'R') && !inCard(N(fwd(s[1])))) add(true, 'file', `${s[0] === 'D' ? 'deleted' : 'renamed'} ${N(fwd(s[1]))}, outside the card's paths`, fwd(s[1]));
+      if (s[0] !== 'D' && s[0][0] !== 'R') continue;
+      const gone = fwd(s[1]);
+      const verb = s[0] === 'D' ? 'deleted' : 'renamed';
+      if (SCHEMA.test(gone)) add(true, 'schema', `${verb} the schema or migration ${N(gone)}`, gone);
+      else if (SECURITY.test(gone)) add(true, 'security', `${verb} the security or permission configuration ${N(gone)}`, gone);
+      else if (MANIFEST.test(gone)) add(true, 'dependency', `${verb} the dependency manifest ${N(gone)}`, gone);
     }
     let manifestPlanned = true;
     for (const f of changed) {
@@ -592,7 +604,7 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
           const host = m[1].toLowerCase();
           if (/^(localhost|127\.0\.0\.1|example\.(com|org|net))$/.test(host) || host.endsWith('.example.com')) continue;
           if (IDENTIFIER_HOSTS.test(host) || IDENTIFIER_LINE.test(line)) add(false, 'service', `names ${host} in ${N(f)} as an identifier (a schema dialect, an id or a namespace), not a call`, host);
-          else add(true, 'service', `calls the external host ${host} in ${N(f)}`, host);
+          else if (git(where.dir, ['grep', '-q', '-i', '-F', host, 'HEAD'], { allowFail: true }).status !== 0) add(true, 'service', `calls the external host ${host} in ${N(f)}`, host);
         }
       }
       if (old !== null) {
@@ -1194,6 +1206,7 @@ function runReport(cwd, { result: resultFile, out = '' }) {
   const row = (c) => `| ${c.card} | ${c.title || ''} | ${c.status} | ${[c.commit, ...(c.repos || []).map((x) => `${x.repo} ${x.commit}`)].filter(Boolean).join(', ') || c.branch || ''} | ${cell(c.pack && c.pack.tokens)} | ${cell(cost[c.card] && cost[c.card].tokens)} | ${cell(cost[c.card] && cost[c.card].cacheRead)} | ${String(c.reason || (c.build ? `${c.build.rounds} round(s)${c.superseded ? `; ran again within the plan, the held work on ${c.superseded} is superseded (kept for reference, delete it when done)` : ''}` : '')).replace(/\|/g, '/').replace(/\s*\r?\n\s*/g, ' ')} |`;
   const warningsFile = path.join(runDir(cwd, r.feature), 'memory-warnings.json');
   const memoryWarnings = fs.existsSync(warningsFile) ? JSON.parse(fs.readFileSync(warningsFile, 'utf8')) : [];
+  const agentDecisions = readLog(cwd, r.feature);
   const all = [...(r.cards || []), ...(r.fixupCard ? [r.fixupCard] : [])];
   const unique = all.filter((c, i) => all.findIndex((x) => x.card === c.card && x.status === c.status) === i);
   // 5.2.0: the other repositories the run committed in. The branch there is the user's to merge too, and the first
@@ -1218,10 +1231,15 @@ function runReport(cwd, { result: resultFile, out = '' }) {
     // What needs the user, with the command for each: a held card is never only a row in the table.
     ...(unique.some((c) => c.action) ? ['', '## Needs you', '', ...unique.filter((c) => c.action).flatMap((c) => [`- ${c.card} (${c.status}): ${String(c.reason || '').replace(/\r?\n/g, ' ')}`, `  Run: \`${c.action}\``])] : []),
     '',
-    '## Out of scope and claims',
+    '## Claims',
     '',
-    ...(unique.filter((c) => (c.outOfScope && c.outOfScope.length) || (c.missingClaims && c.missingClaims.length)).map((c) => `- ${c.card}: ${c.outOfScope && c.outOfScope.length ? `changed outside its paths: ${c.outOfScope.join(', ')}` : ''}${c.missingClaims && c.missingClaims.length ? ` claimed but not in the diff: ${c.missingClaims.join(', ')}` : ''}`)),
-    ...(unique.some((c) => (c.outOfScope && c.outOfScope.length) || (c.missingClaims && c.missingClaims.length)) ? [] : ['- none']),
+    ...(unique.filter((c) => c.missingClaims && c.missingClaims.length).map((c) => `- ${c.card}: claimed but not in the diff: ${c.missingClaims.join(', ')}`)),
+    ...(unique.some((c) => c.missingClaims && c.missingClaims.length) ? [] : ['- none']),
+    '',
+    '## Decisions made by the agent',
+    '',
+    // A note may hold a heading line: indent the continuation lines so it stays one entry of this section.
+    ...(agentDecisions.length ? agentDecisions.map((d) => `- card ${d.card}, round ${d.round}, ${d.kind}: ${d.text.replace(/\r?\n/g, '\n  ')}`) : ['- none']),
     '',
     '## Review',
     '',
@@ -1560,6 +1578,118 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
   return { ok: result.ok === true, ...(report ? { report: report.report, summary: report.summary, counts: report.counts, stopped: report.stopped } : { reason: result.error || 'the run result is not ok' }), ...(planStatus ? { planStatus } : {}), ledger: { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches } };
 }
 
+// ---- the loop of one card: rounds, repeats and the log of what the agent decided alone (5.3.0) ----
+
+const LOOP_ROUNDS = { task: 3, verify: 4 };
+const LOOP_KINDS = ['fix', 'test-correction', 'wiring', 'env'];
+const FAILURE_CUT = 4000;
+
+const logFile = (cwd, feature) => path.join(runDir(cwd, feature), 'agent-decisions.json');
+
+function readLog(cwd, feature) {
+  const file = logFile(cwd, feature);
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+}
+
+/** The failure with what changes between two runs of the same failure (paths, line numbers, timings) taken out. */
+function failureHash(text) {
+  const normal = text
+    .replace(/\r\n/g, '\n')
+    .replace(/[A-Za-z]:[\\/][^\s:()'"]*/g, '<path>')
+    .replace(/(^|[^\w<])\/[^\s:()'"]+/g, '$1<path>')
+    .replace(/:\d+(?::\d+)?/g, ':N')
+    .replace(/\d+(?:\.\d+)?\s?ms\b/g, '<t>ms')
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .join('\n')
+    .trim();
+  return crypto.createHash('sha256').update(normal).digest('hex').slice(0, 16);
+}
+
+/**
+ * The outcome of one round of a card's loop. Code decides, never the agent. Anything it cannot
+ * read or does not understand ends as `decision`, so a broken loop stops and never runs on.
+ */
+function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFile = '', files = '', test = '', noted = false }) {
+  const stop = (reason) => ({ ok: true, outcome: 'decision', reason });
+  const n = Number(round);
+  if (!Number.isInteger(n) || n < 1) return stop(`--round "${round}" is not a round number`);
+  if (!LOOP_ROUNDS[kind]) return stop(`--kind "${kind}" is not task or verify`);
+  if (status !== 'green' && status !== 'red') return stop(`--status "${status}" is not green or red`);
+  const file = path.join(cardDir(cwd, feature, card), 'loop.json');
+  let state = { kind, rounds: {} };
+  if (n > 1) {
+    if (!fs.existsSync(file)) return stop(`round ${n} has no state of round ${n - 1}`);
+    try {
+      state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (err) {
+      return stop(`the state of the loop is not readable (${err.message})`);
+    }
+    if (!state || typeof state.rounds !== 'object' || state.rounds === null || !state.rounds[n - 1]) return stop(`the state of the loop has no round ${n - 1}`);
+  }
+  const entry = { status };
+  const out = { ok: true, round: n, rounds: n };
+  let outcome;
+  let reason = '';
+  if (status === 'green') {
+    if (!noted) outcome = 'resolved';
+    else if (readLog(cwd, feature).some((d) => d.card === String(card) && d.round === n)) outcome = 'resolved-note';
+    else return stop(`round ${n} is green with a note, and the log has no loop-note of card ${card} for this round`);
+  } else {
+    const failure = failureFile ? fs.readFileSync(path.resolve(cwd, failureFile), 'utf8') : '';
+    if (!failure.trim()) return stop('a red round has no failure text');
+    const chars = Array.from(failure);
+    out.cut = chars.length > FAILURE_CUT;
+    out.failure = out.cut ? chars.slice(0, FAILURE_CUT).join('') : failure;
+    if (out.cut) out.dropped = chars.length - FAILURE_CUT;
+    entry.hash = failureHash(failure);
+    entry.files = files.split(',').map((f) => f.trim()).filter(Boolean).sort();
+    entry.test = test;
+    out.hash = entry.hash;
+    const earlier = Object.entries(state.rounds).filter(([r]) => Number(r) < n).map(([, e]) => e);
+    if (earlier.some((e) => e.hash === entry.hash)) reason = 'the same failure as an earlier round';
+    else if (entry.files.length && earlier.some((e) => e.files && e.files.join('\n') === entry.files.join('\n') && e.test === entry.test)) reason = 'the same changed files and the same failing test as an earlier round';
+    else if (n >= LOOP_ROUNDS[kind]) reason = `round ${n} is the last of ${LOOP_ROUNDS[kind]} for a ${kind} card`;
+    outcome = reason ? 'decision' : 'continue';
+  }
+  state.rounds[n] = entry;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(state));
+  return { ...out, outcome, ...(reason ? { reason } : {}) };
+}
+
+/** The assertion calls of a test text: a comment that says "assert" is not one. A call is `assert(`, `assert.x(` or `expect(`. */
+function assertionCalls(text) {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"\\])\/\/.*$/gm, '$1');
+  return (code.match(/\b(?:assert(?:\.[A-Za-z]+)*|expect)\s*\(/g) || []).length;
+}
+
+/** One entry of the log of decisions the agent made alone; a test correction is checked first. */
+function loopNote(cwd, { feature, card, round, kind, text, plan = '', planLine = '', file = '' }) {
+  const refuse = (reason) => ({ ok: false, reason });
+  const n = Number(round);
+  if (!LOOP_KINDS.includes(kind)) return refuse(`--kind "${kind}" is not one of ${LOOP_KINDS.join(', ')}`);
+  if (!String(text || '').trim()) return refuse('--text is empty');
+  if (!Number.isInteger(n) || n < 1) return refuse(`--round "${round}" is not a round number`);
+  cardDir(cwd, feature, card);
+  if (kind === 'test-correction') {
+    const normal = (t) => String(t).replace(/\r\n/g, '\n');
+    const line = normal(planLine).trim();
+    if (!plan || !line || !normal(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).includes(line)) return refuse('a test correction must name a plan line that is in the plan (--plan and --plan-line)');
+    if (file) {
+      const before = git(cwd, ['show', `HEAD:${fwd(file)}`], { allowFail: true });
+      const was = before.status === 0 ? assertionCalls(before.stdout) : 0;
+      const now = assertionCalls(fs.readFileSync(path.resolve(cwd, file), 'utf8'));
+      if (now < was) return refuse(`the correction removes ${was - now} assertion call(s) of ${file} with no replacement`);
+    }
+  }
+  const log = readLog(cwd, feature);
+  log.push({ card: String(card), round: n, kind, text: String(text), ...(planLine ? { planLine } : {}) });
+  fs.mkdirSync(runDir(cwd, feature), { recursive: true });
+  fs.writeFileSync(logFile(cwd, feature), JSON.stringify(log, null, 1));
+  return { ok: true, file: rel(cwd, logFile(cwd, feature)) };
+}
+
 /** `.ultimate-workflow/` in the project's .gitignore, so git-based scanners and `git add -A` skip it. */
 function ensureIgnored(cwd) {
   const file = path.join(cwd, '.gitignore');
@@ -1579,7 +1709,7 @@ function cli(argv, cwd, out, fail) {
   if (sub === 'journal') action = rest.shift();
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === '--resume' || a === '--adhoc' || a === '--accept' || a === '--take-over' || a === '--full-at-end' || a === '--needs-decision' || a === '--record' || a === '--review' || a === '--harvest') {
+    if (a === '--resume' || a === '--adhoc' || a === '--accept' || a === '--take-over' || a === '--full-at-end' || a === '--needs-decision' || a === '--noted' || a === '--record' || a === '--review' || a === '--harvest') {
       o[a.slice(2)] = true;
       continue;
     }
@@ -1615,6 +1745,17 @@ function cli(argv, cwd, out, fail) {
   if (sub === 'claims') return run(() => claimsCheck(cwd, { plan: o.plan, feature: o.feature }));
   if (sub === 'run-state') return run(() => runState(cwd, { feature: o.feature, record: Boolean(o.record), review: Boolean(o.review), harvest: Boolean(o.harvest), harvestBranch: o['harvest-branch'] || '', open: o.open }));
   if (sub === 'harvest-branch') return run(() => harvestBranch(cwd, { feature: o.feature, from: o.from }));
+  // A loop command that cannot answer ends the loop: the agent never sees an error it could read as "go on".
+  if (sub === 'loop-step') {
+    return run(() => {
+      try {
+        return loopStep(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, status: o.status, failureFile: o['failure-file'], files: o.files, test: o.test, noted: Boolean(o.noted) });
+      } catch (err) {
+        return { ok: true, outcome: 'decision', reason: err.message };
+      }
+    });
+  }
+  if (sub === 'loop-note') return run(() => loopNote(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, text: o.text, plan: o.plan, planLine: o['plan-line'], file: o.file }));
   if (sub === 'run-report') return run(() => runReport(cwd, { result: o.result, out: o.out || '' }));
   if (sub === 'run-start') {
     return run(() => {
@@ -1633,6 +1774,6 @@ function cli(argv, cwd, out, fail) {
   return fail(`unknown autopilot command ${sub}`);
 }
 
-const COMMANDS = ['pack', 'handoff', 'park', 'unpark', 'journal', 'card-commit', 'card-status', 'notify', 'decisions', 'run-branch', 'ensure-ignored', 'run-state', 'claims', 'full-record', 'harvest-branch', 'run-report', 'run-start', 'run-finish'];
+const COMMANDS = ['pack', 'handoff', 'park', 'unpark', 'journal', 'card-commit', 'card-status', 'notify', 'decisions', 'run-branch', 'ensure-ignored', 'run-state', 'claims', 'full-record', 'harvest-branch', 'loop-step', 'loop-note', 'run-report', 'run-start', 'run-finish'];
 
 module.exports = { otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, NOTIFY_KINDS, cardStatus, notify, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, runBranch, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

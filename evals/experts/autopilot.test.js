@@ -219,7 +219,7 @@ test('the run\'s own writes to the plan do not count as a change to what the use
 
 // --- decisions the plan does not state, and notices (2026-11-09) ------------------------------
 
-test('decisions: an unplanned dependency, env var, external host, removed export and deleted outside file are major', () => {
+test('decisions: an unplanned dependency, env var, external host and removed export are major; a deleted unrelated file is not', () => {
   const dir = repo();
   write(dir, 'package.json', JSON.stringify({ name: 'calc', dependencies: {} }, null, 2));
   write(dir, 'src/old.js', 'module.exports = 1;\n');
@@ -232,9 +232,9 @@ test('decisions: an unplanned dependency, env var, external host, removed export
   const r = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
   assert.equal(r.ok, true, JSON.stringify(r));
   const kinds = r.major.map((d) => d.kind).sort();
-  assert.deepStrictEqual(kinds, ['dependency', 'env', 'file', 'interface', 'interface', 'service'], JSON.stringify(r.major));
+  assert.deepStrictEqual(kinds, ['dependency', 'env', 'interface', 'interface', 'service'], JSON.stringify(r.major));
   assert.ok(r.major.some((d) => /left-pad@1\.3\.0/.test(d.what)));
-  assert.ok(r.major.some((d) => /deleted src\/old\.js/.test(d.what)));
+  assert.ok(![...r.major, ...r.minor].some((d) => /old\.js/.test(d.what)), 'a deleted file outside the card is no decision');
   assert.match(read(dir, r.file), /## Major \(need the user\)/);
 });
 
@@ -925,7 +925,7 @@ test('run-finish writes a Run status block into the plan and commits the plan on
 });
 
 // 2026-11-09, the final live run: the findings card is in `cards` and again as `findingsCard`, and
-// "Out of scope and claims" listed it twice.
+// the report listed it twice (its section is gone since 5.3.0; the row stays once).
 test('the report lists a findings card once, though the result holds it in cards and as findingsCard', () => {
   const dir = repo();
   const findings = { card: 'findings', title: 'non-blocking expert findings no card fixed', status: 'committed', commit: 'c9', build: { rounds: 1 }, outOfScope: ['test/parse.test.js'], missingClaims: [] };
@@ -933,7 +933,7 @@ test('the report lists a findings card once, though the result holds it in cards
   write(dir, 'out/wf_dup-1.output', JSON.stringify({ agentCount: 1, totalTokens: 1, result: JSON.stringify(result) }));
   const r = json(cli(dir, 'run-finish', '--output', 'out/wf_dup-1.output'));
   const text = read(dir, r.report);
-  assert.equal((text.match(/- findings: changed outside its paths/g) || []).length, 1);
+  assert.equal((text.match(/outside its paths/g) || []).length, 0, 'no out of scope line in the report');
   assert.equal((text.match(/^\| findings \|/gm) || []).length, 1);
 });
 

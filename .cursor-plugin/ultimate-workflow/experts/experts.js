@@ -21,7 +21,7 @@
 //                                                           with the skills each one selects for the plan
 //   node experts.js card-add --plan P --name N --title T --paths G[,G] [--carried X[;X] | --carried-file F] [--title-file F] [--paths-file F] [--free-name]   add a card to the plan's Cards section (--free-name: the next free N, N-2, ...)
 //   node experts.js brief   --plan P --card N               the briefs for one card of the plan (its Cards entry, or a "Card N" heading)
-//   node experts.js scope   --plan P --card N [--result R]  the changed files outside the card's paths, from git
+//   node experts.js scope   --plan P --card N [--result R]  a no-op since 5.3.0: prints an empty outOfScope
 //   node experts.js skills  --stage plan                    the skills each planning expert may be given, for the plan workflow to offer
 //   node experts.js skills  --stage tests --plan P          the skills chosen from the plan for each expert that joins the tests stage
 //   node experts.js read    --plan P                        the plan's experts
@@ -2131,35 +2131,8 @@ function main(argv) {
       if (!verdict.ok) process.exitCode = 1;
       return undefined;
     }
-    if (o.cmd === 'scope') {
-      if (!o.plan || !o.card) fail('scope needs --plan and --card');
-      const cardsLib = require('./cards.js');
-      const card = cardsLib.findCard(fs.readFileSync(path.resolve(o.cwd, o.plan), 'utf8'), o.card);
-      if (!card) fail(`no card "${o.card}" in ${o.plan}`);
-      if (card.paths.length === 0) fail(`card ${card.name} lists no paths, so there is nothing to compare the changes with`);
-      const fwd = (p) => String(p).replace(/\\/g, '/');
-      const rel = (p) => fwd(path.isAbsolute(p) ? path.relative(o.cwd, p) : p).replace(/^\.\//, '');
-      // Not scope: the plan the gates rewrite every turn, the plugin's own folder, and the tests the
-      // build's test step wrote (they sit wherever the project keeps tests, not under the card).
-      const skip = new Set([rel(path.resolve(o.cwd, o.plan))]);
-      let testFiles = [];
-      if (o.result) {
-        let parsed;
-        try {
-          parsed = require('./ledger.js').unwrapResult(JSON.parse(fs.readFileSync(path.resolve(o.cwd, o.result), 'utf8').replace(/^\uFEFF/, '')));
-        } catch (err) {
-          fail(`${o.result} is not a saved build result (${err.message})`);
-        }
-        testFiles = [...(parsed.testFiles || []), ...(parsed.filesWritten || [])].filter((f) => typeof f === 'string').map(rel);
-        for (const f of testFiles) skip.add(f);
-      }
-      const planText = fs.readFileSync(path.resolve(o.cwd, o.plan), 'utf8');
-      // 5.2.0: a file changed in another repository of the plan is named `demo:path`, and only a `demo:` path of the card covers it.
-      const elsewhere = require('./autopilot.js').otherWork(o.cwd, planText).flatMap((r) => r.named);
-      const changed = [...workingChanges(o.cwd).files.map(rel).filter((f) => !skip.has(f) && !f.startsWith('.ultimate-workflow/')), ...elsewhere.filter((f) => !skip.has(f))];
-      const outside = cardsLib.outOfScope(changed, card.paths, globToRegExp);
-      return out({ card: card.name, title: card.title, paths: card.paths, changed: changed.length, outOfScope: outside, testsExcluded: testFiles.length });
-    }
+    // A card is never held for a file outside its paths (5.3.0), so there is nothing to name; kept so an old script still runs.
+    if (o.cmd === 'scope') return out({ ok: true, card: o.card, outOfScope: [] });
     if (o.cmd === 'use') {
       if (!o.plan) return fail('use needs --plan <plan file>');
       if (!stateLib.setActivePlan(o.cwd, o.plan)) return fail(`${o.plan} is not a plan of this project: it must be a PLAN-*.md inside the project folder`);

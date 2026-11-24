@@ -1054,7 +1054,7 @@ for (const row of [
     assert.ok(!r.calls.some((c) => /card-add/.test(c.prompt)) && !labels.some((l) => /^full-suite[^:]*:(setup|write-tests)$/.test(l)), 'no card for the failing run');
     assert.strictEqual(fullRuns(labels).length, 2, `the suite runs again after the fix: ${labels.join(' ')}`);
     const firstFull = at(labels, /^full-suite[^:]*:run$/);
-    const checks = labels.slice(firstFull).filter((l) => /^review[^:]*:prepare$/.test(l));
+    const checks = labels.slice(firstFull).filter((l) => /^review-fixups:prepare$/.test(l));
     assert.strictEqual(checks.length, row.checkAgain ? 1 : 0, `${row.name}: ${labels.slice(firstFull).join(' ')}`);
     assert.strictEqual(result.fullSuite.runs.length, 2);
     assert.strictEqual(result.fullSuite.runs[1].passed, true);
@@ -1133,4 +1133,26 @@ test('a revert that did not succeed stops the run: the partial edits are still i
   });
   const { result } = await run(baseArgs([card('1')]), r);
   assert.match(String(result.stoppedBecause || JSON.stringify(result)), /could not be reverted/);
+});
+
+// --- PLAN-needs-driven-flow.md, fixup-5: confirmed review findings ------------------------------------------------------------
+
+const failsOnce = (output) => (who) => (who === 'full-suite' ? { passed: false, failures: ['t > broken'], output, summary: 'failed' } : { passed: true, failures: [], summary: 'full run passed' });
+
+test('a full-suite fix committed after a review that fixed nothing is recorded in the whole-branch review record', async () => {
+  const r = reviewRun({ fullRun: failsOnce('not ok t > broken'), fix: () => FIXED(['src/1/x.js']) });
+  const { result } = await run(baseArgs([card('1')]), r);
+  assert.strictEqual(r.fixCalls().length, 1, 'only the full-suite fix ran');
+  assert.ok(r.labels().includes('full-suite:commit'), r.labels().join(' '));
+  assert.ok(r.labels().includes('review-final:record'), `the committed fix is in a whole-branch record: ${r.labels().join(' ')}`);
+  assert.ok(result.reviewed && result.reviewed.ranges.length === 1, JSON.stringify(result.reviewed));
+});
+
+test('a cut of the full-suite failure output sent to the fix agent is stated, with the count of dropped characters', async () => {
+  const long = `${'x'.repeat(6000)}${'y'.repeat(1000)}`;
+  const r = reviewRun({ fullRun: failsOnce(long), fix: () => FIXED(['src/1/x.js']) });
+  await run(baseArgs([card('1')]), r);
+  const prompt = r.fixCalls()[0].prompt;
+  assert.ok(!prompt.includes('y'.repeat(50)), 'the tail past 6000 characters is not sent');
+  assert.match(prompt, /\(cut: 1000 characters were dropped from the end\)/);
 });

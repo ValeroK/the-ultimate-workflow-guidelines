@@ -524,7 +524,7 @@ async function fullSuiteCheck(tag) {
     return entry
   }
   const items = named.slice(0, 30).map((n) => `- fails in the full run after the cards: ${n}`).join('\n')
-  const fixed = await fixInLoop('full-suite', 'full-fix', (n) => `full-suite:fix-${n}`, (failure) => `${AUTH}\n\nThis is the plan ${PLAN}. The run built its cards and the review is done; the full run of the project fails:\n${items}\n\nWhat the full run printed:\n${String(r.output || '').slice(0, 6000)}\n\nFind the cause and fix it in the files of this run. ${FIX_RULES}${failure ? `\n\nThe last round failed:\n${failure}` : ''}`)
+  const fixed = await fixInLoop('full-suite', 'full-fix', (n) => `full-suite:fix-${n}`, (failure) => `${AUTH}\n\nThis is the plan ${PLAN}. The run built its cards and the review is done; the full run of the project fails:\n${items}\n\nWhat the full run printed:\n${String(r.output || '').slice(0, 6000)}${String(r.output || '').length > 6000 ? `\n(cut: ${String(r.output).length - 6000} characters were dropped from the end)` : ''}\n\nFind the cause and fix it in the files of this run. ${FIX_RULES}${failure ? `\n\nThe last round failed:\n${failure}` : ''}`)
   entry.fix = { ok: fixed.ok, files: fixed.files, ...(fixed.reason ? { reason: fixed.reason } : {}), ...(fixed.decisions ? { decisions: fixed.decisions } : {}) }
   if (!fixed.ok) {
     entry.reason = fixed.decisions ? `the fix needs a decision the plan does not state: ${fixed.decisions.map((d) => d.what).join('; ')}` : `the fix of the full run did not resolve: ${fixed.reason}`
@@ -611,10 +611,8 @@ let review = { ran: false, reason: stateError ? stateError : waiting.length > 0 
 // fixes reads what came after it.
 const reviewedHead = String(state.head || '')
 let fixupReview = null
-// A fix of the review or of the full run was committed; `codeFixed`: one of them changed a file that is not a test.
+// A fix of the review or of the full run was committed (the branch then gets one record that holds the review and the check of the fixes); `codeFixed`: one of them changed a file that is not a test.
 let fixesCommitted = false
-// A fix of the review was committed: the branch gets one record that holds the review and the check of the fixes.
-let reviewFixed = false
 let codeFixed = false
 let fixedCount = 0
 const fixedFindings = []
@@ -666,7 +664,6 @@ if (anyCommitted && !stoppedBecause && !stateError && waiting.length === 0 && !n
       const committed = await commitFix('review-fix:commit', owner)
       if (committed) {
         fixesCommitted = true
-        reviewFixed = true
         codeFixed = files.some((f) => !isTestFile(f))
         fixedCount += taken.length
         fixedFindings.push(...taken)
@@ -685,7 +682,7 @@ if (committedNow() > 0 && !stoppedBecause) {
 
 // One record for the whole branch, so `experts.js check --range <base>..<head>` is one command: the review's findings that no
 // committed fix took, and what the check of the fixes found.
-if (review.ran && reviewFixed) {
+if (review.ran && fixesCommitted) {
   const checkRan = !codeFixed || (fixupReview && fixupReview.ran && fixupReview.recorded && (fixupReview.failedLenses || []).length === 0)
   if (checkRan) {
     const key = (x) => `${x.file}|${x.line}|${x.what}`
@@ -698,7 +695,7 @@ if (review.ran && reviewFixed) {
 
 // A review with a lens or an expert that returned nothing, also on the retry, did not cover the range: it is run again on the
 // resume. The same holds for the experts check of the fixes.
-const fixCheckFailed = fixesCommitted && ((reviewFixed && !wholeRecorded) || (codeFixed && (!fixupReview || !fixupReview.ran || (fixupReview.failedLenses || []).length > 0 || !fixupReview.recorded)))
+const fixCheckFailed = fixesCommitted && (!wholeRecorded || (codeFixed && (!fixupReview || !fixupReview.ran || (fixupReview.failedLenses || []).length > 0 || !fixupReview.recorded)))
 const reviewDone = Boolean(review.ran) && (review.failedLenses || []).length === 0 && review.recorded === true && !fixCheckFailed
 // What is still open: the confirmed findings of the review that no committed fix took, and what the check of the fixes found.
 // A finding the verifier returned no verdict for is open too: it was neither confirmed nor refuted.

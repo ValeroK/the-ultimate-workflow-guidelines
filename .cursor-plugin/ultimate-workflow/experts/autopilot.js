@@ -778,7 +778,10 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   const planNow = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const withWork = otherWork(cwd, planNow);
   for (const r of otherRepos(cwd, planNow)) {
-    if (!withWork.some((w) => w.name === r.name)) git(r.dir, ['branch', '-q', '-D', branch], { allowFail: true });
+    if (withWork.some((w) => w.name === r.name)) continue;
+    // The branch of an earlier park of this card there is gone too: the main repository numbers a second branch, this one does not.
+    const earlier = git(r.dir, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${base}`, `refs/heads/${base}-*`], { allowFail: true }).stdout.split(/\r?\n/).filter((b) => b === base || /^\d+$/.test(b.slice(base.length + 1)));
+    for (const b of earlier) git(r.dir, ['branch', '-q', '-D', b], { allowFail: true });
   }
   const elsewhere = withWork.map((r) => ({ repo: r.name, files: r.all.length, commit: parkIn(r.dir, branch, `${needsDecision ? 'needs decision' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`).slice(0, 12) }));
   return { ok: true, card: card.name, branch, commit: commit.slice(0, 12), resetTo: head.slice(0, 12), files: [...new Set([...changed, ...untracked])].length, parked: rel(cwd, path.join(dir, 'parked.md')), planCommit, ...(elsewhere.length ? { repos: elsewhere } : {}) };

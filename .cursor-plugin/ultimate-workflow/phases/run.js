@@ -450,6 +450,21 @@ async function commitFix(label, owner) {
   return done && done.ok === true ? done : null
 }
 
+/**
+ * Put back the files an unresolved fix of a review finding changed: a file HEAD has goes back to HEAD, a new file is removed.
+ * A file that a fix which resolved also changed stays (`keep`), as does a name the shell could read as more than a path.
+ * `{ ok, left }`: `left` names what stays in the tree.
+ */
+async function revertFix(files, keep) {
+  const paths = [...new Set(files)]
+  const left = paths.filter((f) => keep.includes(f) || !/^[\w./@+-]+$/.test(f))
+  const undo = paths.filter((f) => !left.includes(f))
+  if (undo.length === 0) return { ok: true, left }
+  const script = "const c=require('child_process');for(const f of process.argv.slice(1)){const tracked=c.spawnSync('git',['ls-files','--error-unmatch','--',f],{stdio:'ignore'}).status===0;c.execFileSync('git',tracked?['checkout','HEAD','--',f]:['clean','-fq','--',f])}console.log(JSON.stringify({ok:true}))"
+  const [done] = await runSteps('review-fix:revert', [`node -e "${script}" ${undo.map(q).join(' ')}`])
+  return { ok: Boolean(done && done.ok === true), left }
+}
+
 const lastCommittedCard = () => (report.filter((e) => e.status === 'committed').pop() || {}).card || ''
 
 // ---- the one full run (5.2.0) ----
@@ -638,7 +653,12 @@ if (anyCommitted && !stoppedBecause && !stateError && waiting.length === 0 && !n
       } else if (done.decisions) {
         review.decisions.push(...done.decisions.map((d) => ({ ...d, finding: `${f.file}:${f.line}` })))
         stoppedBecause = stoppedBecause || `a fix of a review finding needs a decision the plan does not state: ${done.decisions.map((d) => d.what).join('; ')}. The change is in the working tree, not committed`
-      } else review.decisions.push({ what: `the fix of ${f.file}:${f.line} did not resolve: ${done.reason}`, major: false, finding: `${f.file}:${f.line}` })
+      } else {
+        // Its partial edits must not ride into the commit of a later fix.
+        const undone = await revertFix(done.files, files)
+        review.decisions.push({ what: `the fix of ${f.file}:${f.line} did not resolve: ${done.reason}${undone.left.length > 0 ? `. These files stay as the fixes left them: ${undone.left.join(', ')}` : ''}`, major: false, finding: `${f.file}:${f.line}` })
+        if (!undone.ok) stoppedBecause = stoppedBecause || `the partial edits of the fix of ${f.file}:${f.line} could not be reverted, so the tree still holds them`
+      }
       if (stoppedBecause) break
     }
     if (taken.length > 0 && !stoppedBecause) {

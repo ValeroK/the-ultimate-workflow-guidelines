@@ -1087,3 +1087,50 @@ test('a security-class fix that changes security settings is a decision, and the
   assert.match(result.review.decisions[0].what, /permission settings/);
   assert.strictEqual(result.reviewed.open, 1, 'the finding is open');
 });
+
+// --- PLAN-needs-driven-flow.md, fixup-4: a review-finding fix that does not resolve leaves nothing in the tree --------------
+
+const RED = (files) => ({ green: false, filesChanged: files, failureOutput: 'still failing', summary: 'red', tokens: 1 });
+const revertCalls = (r) => r.calls.filter((c) => c.label === 'review-fix:revert');
+const withRevert = (o) => reviewRun({ ...o, on: (c) => (c.label === 'review-fix:revert' ? steps({ ok: true }) : o.on ? o.on(c) : undefined) });
+
+test('a review-finding fix that stays red has its edits reverted before anything is committed', async () => {
+  const r = withRevert({ reviewFindings: [finding('src/1/x.js')], fix: () => RED(['src/1/x.js', 'src/1/new.js']) });
+  const { result } = await run(baseArgs([card('1')]), r);
+  assert.strictEqual(result.review.fixed.length, 0);
+  assert.strictEqual(revertCalls(r).length, 1, r.labels().join(' '));
+  assert.match(revertCalls(r)[0].prompt, /src\/1\/x\.js/);
+  assert.match(revertCalls(r)[0].prompt, /src\/1\/new\.js/);
+  assert.ok(!r.labels().includes('review-fix:commit'), 'nothing was fixed, so nothing is committed');
+});
+
+test('a review-finding fix that resolves is not reverted', async () => {
+  const r = withRevert({ reviewFindings: [finding('src/1/x.js')] });
+  await run(baseArgs([card('1')]), r);
+  assert.strictEqual(revertCalls(r).length, 0, r.labels().join(' '));
+  assert.ok(r.labels().includes('review-fix:commit'));
+});
+
+test('a failed fix is reverted before the next fix starts, and never reverts a file a fix that resolved changed', async () => {
+  const r = withRevert({
+    reviewFindings: [finding('src/1/x.js'), finding('src/1/y.js')],
+    fix: (c) => (/defect in src\/1\/x\.js/.test(c.prompt) ? FIXED(['src/1/x.js']) : RED(['src/1/x.js', 'src/1/y.js'])),
+  });
+  const { result } = await run(baseArgs([card('1')]), r);
+  assert.strictEqual(result.review.fixed.length, 1);
+  assert.strictEqual(revertCalls(r).length, 1, r.labels().join(' '));
+  assert.match(revertCalls(r)[0].prompt, /src\/1\/y\.js/);
+  assert.ok(!/src\/1\/x\.js/.test(revertCalls(r)[0].prompt.split('\n').filter((l) => /node -e/.test(l)).join('\n')), 'the file of the fix that resolved is kept');
+  const labels = r.labels();
+  assert.ok(labels.indexOf('review-fix:commit') > labels.indexOf('review-fix:revert'), 'the commit comes after the revert');
+});
+
+test('a revert that did not succeed stops the run: the partial edits are still in the tree', async () => {
+  const r = reviewRun({
+    reviewFindings: [finding('src/1/x.js')],
+    fix: () => RED(['src/1/x.js']),
+    on: (c) => (c.label === 'review-fix:revert' ? steps({ ok: false, reason: 'git failed' }) : undefined),
+  });
+  const { result } = await run(baseArgs([card('1')]), r);
+  assert.match(String(result.stoppedBecause || JSON.stringify(result)), /could not be reverted/);
+});

@@ -346,6 +346,13 @@ test('sessionBrief names the three types of work and what to do for each', () =>
   assert.ok(text.split(/\s+/).length <= 110, `the brief is paid for in every session, so it stays short (${text.split(/\s+/).length} words)`);
 });
 
+test('sessionBrief states diagnose-first, and not as a negated sentence', () => {
+  const text = gatesLib.sessionBrief(STATES.none);
+  assert.match(text, /Diagnose first/);
+  assert.doesNotMatch(text, /(?:do not|don't|never)\s+Diagnose first/i);
+  assert.ok(text.split(/\s+/).length <= 110, `the brief stays short (${text.split(/\s+/).length} words)`);
+});
+
 test('sessionBrief names the open plans by file name only when there are some, and never a stage or a reminder', () => {
   assert.doesNotMatch(gatesLib.sessionBrief(STATES.none), /PLAN-|Open plan/);
   const one = gatesLib.sessionBrief({ stage: 'feature', file: 'C:/proj/PLAN-x.md', data: { plan_confirmed: false } });

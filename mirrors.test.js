@@ -808,7 +808,7 @@ test('no shipped file points at a path that exists only outside the payload', ()
 
 // ---- PLAN-simplify, card baseline: guards that make "done" a test, not a rule a reviewer holds ----
 
-const WALK_SKIP = new Set(['.git', 'node_modules', '.claude']);
+const WALK_SKIP = new Set(['.git', 'node_modules', '.claude', '.ultimate-workflow']);
 function allTestFiles(dir = root, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) {
@@ -838,6 +838,22 @@ test('gate integrity: every test file is reached by the verify command', () => {
   assert.ok(files.includes('mirrors.test.js') && files.includes('evals/experts/commit-contract.test.js') && files.includes('.cursor-plugin/ultimate-workflow/hooks/lib/gates.test.js'));
   const stray = files.filter((f) => !reached(f));
   assert.deepStrictEqual(stray, [], `these test files are outside the verify globs and would never run: ${stray.join(', ')}`);
+});
+
+test('gate integrity: allTestFiles skips .ultimate-workflow but reports a stray test file elsewhere', () => {
+  // A run keeps copies of test files under .ultimate-workflow/ (gitignored, per machine): they are not tracked, so never stray.
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-walk-'));
+  try {
+    for (const rel of ['.ultimate-workflow/run/x/cards/1/tests-before.json.before/evals__a.test.js', '.ultimate-workflow/run/x/b.test.js', 'stray/c.test.js']) {
+      fs.mkdirSync(path.dirname(path.join(tree, rel)), { recursive: true });
+      fs.writeFileSync(path.join(tree, rel), '');
+    }
+    const found = allTestFiles(tree);
+    assert.strictEqual(found.length, 1, found.join(', '));
+    assert.ok(found[0].endsWith('/stray/c.test.js'), found[0]);
+  } finally {
+    fs.rmSync(tree, { recursive: true, force: true });
+  }
 });
 
 // Today's conditional skips: symlinks, bash missing, the Cursor recordings. A new one fails here.

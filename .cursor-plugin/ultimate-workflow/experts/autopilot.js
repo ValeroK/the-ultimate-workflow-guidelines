@@ -1167,7 +1167,7 @@ function claimsCheck(cwd, { plan, feature }) {
   const packProblems = packs.filter((p) => p.problem).map((p) => p.card);
   const notUnderstood = measures.filter((m) => !m.understood).length;
   const failing = measures.filter((m) => m.understood && !m.passing).length;
-  return { ok: true, plan: fwd(plan), packs, overBudget, packProblems, measures, notUnderstood, failing, stop: notUnderstood + failing + overBudget.length + packProblems.length > 0 };
+  return { ok: true, plan: fwd(plan), packs, overBudget, packProblems, measures, notUnderstood, failing, stop: notUnderstood + failing + packProblems.length > 0 };
 }
 
 /**

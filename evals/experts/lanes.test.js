@@ -143,7 +143,7 @@ test('plan: the expert lane only reads, so the plan result still says nothing wa
 // ---- tests --------------------------------------------------------------------
 
 const DRAFT = { testsMarkdown: '## Tests\n\n- the route works', testCommand: 'node --test', expectedTestNames: ['route works'] };
-const cases = (over = {}) => ({ summary: 'Abuse cases for the new route.', cases: [{ name: 'other user is refused', asserts: 'GET /orders/2 as user 1 returns 403', why: 'a missing ownership check' }], ...over });
+const cases = (over = {}) => ({ summary: 'Abuse cases for the new route.', cases: [{ name: 'other user is refused', asserts: 'GET /orders/2 as user 1 returns 403', why: 'a missing ownership check', proves: 'N1', risk: 'another user reads an order' }], ...over });
 const testsResponder = ({ consult = () => cases(), gaps = [] } = {}) => (call) => {
   if (call.label === 'draft') return DRAFT;
   if (call.label.startsWith('tests:')) return consult(call);
@@ -160,7 +160,7 @@ test('tests: the plan\'s experts add cases, appended under their names after the
   assert.ok(exp.prompt.includes('/plugin/experts/security/references/tests.md'));
   assert.ok(exp.prompt.includes('PLAN-x.md') && /Expert input/.test(exp.prompt), 'it is pointed at what it required at planning time');
   assert.ok(exp.prompt.includes('the route works'), 'it sees the draft');
-  assert.match(result.testsMarkdown, /### Expert test cases\n\n#### security\n\nAbuse cases for the new route\.\n\n- \*\*other user is refused\*\*: GET \/orders\/2 as user 1 returns 403 \(catches: a missing ownership check\)/);
+  assert.match(result.testsMarkdown, /### Expert test cases\n\n#### security\n\nAbuse cases for the new route\.\n\n- \*\*other user is refused\*\*: GET \/orders\/2 as user 1 returns 403 \(catches: a missing ownership check\)\n  proves: N1\n  risk: another user reads an order/);
   assert.deepStrictEqual(result.expertLane, { stage: 'tests', available: AVAILABLE.map((e) => e.name), selected: ['security'], ran: ['security'], failed: [], added: [], casesAdded: { security: 1 }, skillsLoaded: { security: [] } });
 });
 

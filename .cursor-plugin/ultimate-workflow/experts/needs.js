@@ -14,6 +14,7 @@ const cardsLib = require('./cards.js');
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const BULLET = /^[-*]\s+(.*)$/;
 const FIELD = /^[ \t]+(proves|risk|file):\s*(.*)$/i;
+const GOAL = /^\s*(?:[-*]\s+)?\**(G\d+)(?![A-Za-z0-9])/;
 const WAIVER = /^\s*waive-fake:\s*(.+?)\s*$/gim;
 const EXTENSIONS = ['', '.js', '.mjs', '.cjs', '.ts', '.json', '/index.js'];
 
@@ -148,8 +149,43 @@ function testsCheck(planText, { readFile, makeRegExp }) {
     if (!unit.has(n)) reasons.push(`${n} has no unit test`);
     if (!verify.has(n)) reasons.push(`${n} has no verify test`);
   }
+  // A goal of the plan is a line that starts with its id (G11): a goal no test cites is a gap, as a need with no test is.
+  for (const g of new Set(all.map((l) => GOAL.exec(l)).filter(Boolean).map((m) => m[1]))) {
+    if (!unit.has(g) && !verify.has(g)) reasons.push(`${g} is cited by no test`);
+  }
   const unique = [...new Set(reasons)];
   return { ok: unique.length === 0, counts, reasons: unique };
 }
 
-module.exports = { testsCheck };
+/** The values of a plan line `key: value` (an optional bullet before it), in order. */
+const lineValues = (planText, key) => [...String(planText || '').matchAll(new RegExp(`^\\s*(?:[-*]\\s+)?${key}:[ \\t]*(.+?)\\s*$`, 'gim'))].map((m) => m[1]);
+
+/**
+ * `{ ok, reasons }`: the red-first rule of the plan's situation, from what the tests did before the code. A test is
+ * `{ id, kind: 'unit' | 'verify' | 'reproduction', failedBeforeCode, failure }`. new: every test fails first, and no verify
+ * test comes before the harness task is green. change: a test that passes first needs a plan line `pinned: <test id>`.
+ * bugfix: a failing reproduction whose failure holds the plan line `symptom: <text>`.
+ */
+function redFirst(planText, { harnessGreen, tests }) {
+  const { situation } = cardsLib.parseNeeds(planText);
+  const word = situation && situation.word;
+  const reasons = [];
+  if (word === 'new') {
+    for (const t of tests) {
+      if (t.kind === 'verify' && !harnessGreen) reasons.push(`verify test ${t.id} comes before the harness task is green`);
+      if (!t.failedBeforeCode) reasons.push(`test ${t.id} passed before the code`);
+    }
+  } else if (word === 'change') {
+    const pinned = lineValues(planText, 'pinned').flatMap((v) => v.split(/[\s,;]+/));
+    for (const t of tests) if (!t.failedBeforeCode && !pinned.includes(t.id)) reasons.push(`test ${t.id} passed before the code and no plan line pins it`);
+  } else if (word === 'bugfix') {
+    const [symptom] = lineValues(planText, 'symptom');
+    const failing = tests.filter((t) => t.kind === 'reproduction' && t.failedBeforeCode);
+    if (!symptom) reasons.push('a bugfix plan names no symptom');
+    if (failing.length === 0) reasons.push('a bugfix plan has no failing reproduction test');
+    else if (symptom) for (const t of failing) if (!String(t.failure || '').includes(symptom)) reasons.push(`the failure of ${t.id} does not contain the symptom "${symptom}"`);
+  } else reasons.push('the plan has no situation: write `## Situation` with one of new, change, bugfix');
+  return { ok: reasons.length === 0, reasons };
+}
+
+module.exports = { testsCheck, redFirst };

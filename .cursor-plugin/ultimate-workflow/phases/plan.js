@@ -211,6 +211,17 @@ const CARDS_SHAPE = `- **Cards** -- ${WANT_CARDS ? 'required' : 'only when the w
 
   A name is short, with letters, digits, dot, dash and underscore only (\`1\`, \`2a\`, \`harness\`). Every file the plan changes is under the paths of one card. A card is small enough for one build and big enough to be proved by its own tests. Every card changes code or content that a test of its own can prove: a step that only checks, measures or reports (a pre-flight check, a note in a progress file) is not a card, because the run stops a card whose tests cannot fail first. Put such a step in the plan's text as a thing to do before or after the build. Put the detail of a card in the plan's other sections, not here.`
 
+// The needs, the situation and the map (PLAN-needs-driven-flow.md). The model reads the request and decides the situation,
+// as the type of work is decided: no word list on the request picks it. Code checks the sections (experts/cards.js).
+const NEEDS_SHAPE = `- **Needs** -- a section headed exactly \`## Needs\`, before \`## Cards\`: one list item for each thing a user can observe when the work is done, in exactly this form (the tasks are the cards that deliver it, the verify card is the card that proves it on the real pieces):
+
+  - N1: <one thing the user can observe>
+    tasks: <card names, comma-separated>
+    verify: <the name of one verify card>
+
+  Every need has at least one task and a verify card. Every task delivers at least one need. A verify card is an ordinary card in \`## Cards\`, named for its proof (\`v1\`), that depends on its tasks and may have no paths of its own.
+- **Situation** -- a section headed exactly \`## Situation\`: one word, then one line of reason. Choose it by reading the request. \`new\`: a new feature; its first card is a harness (a fake of each external service and a temporary store, with its own unit tests, green). \`change\`: a change to existing code; list the existing tests that cover the touched behaviour and mark each keep, extend or change, and changing one needs a plan line. \`bugfix\`: a bug report that describes a symptom of existing behaviour is never planned as a feature because it is called a bug. Diagnose first: does the symptom happen, where, and why. Write the diagnosis in the plan, naming the symptom text a failing reproduction test must show. The one test of a bugfix is that reproduction.`
+
 /** The cards of a plan's \`## Cards\` section, read as experts/cards.js reads them: name, title and paths. */
 function readCards(md) {
   const all = String(md || '').split(/\r?\n/)
@@ -253,6 +264,7 @@ Produce the complete plan document as markdown, following this shape:
 - **Existing-design review** -- the patterns, utilities, and conventions this touches, drawn from what the readers actually found. Prefer reuse and say what will be reused.
 - **Deviation justification** -- every place you propose departing from an existing pattern, with the current pattern, the alternative, and pros and cons for both. If there are none, write "None -- reuses existing patterns." Do not manufacture a deviation to look thorough; do not hide one to look tidy.
 - Open questions
+${NEEDS_SHAPE}
 ${CARDS_SHAPE}${REPOS_SHAPE}
 
 Two rules on content. Anchor every claim about the codebase in something a reader actually reported -- do not assert structure nobody observed. And leave the Tests section out entirely; it is written and confirmed separately, after this plan is.

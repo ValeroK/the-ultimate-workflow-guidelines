@@ -314,6 +314,7 @@ const BRIEF = [
   '- Small fix (a typo, one clear bug, a small change in a few files): do it. Do not speak about a plan.',
   '- Feature, or a change of requirements: before you read code or build anything, ask the user one time if they want a plan. On yes, run /ultimate-workflow:feature with the request. On no, do the work and do not ask again for that request.',
   '- New project: offer /ultimate-workflow:feature with the PRD or the idea.',
+  '- Bug report (a symptom): Diagnose first. Find where and why before you fix.',
 ];
 const MAX_PLANS_NAMED = 5;
 

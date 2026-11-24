@@ -45,14 +45,28 @@ const TESTS_INPUT = {
     summary: { type: 'string', description: 'One or two sentences: what this domain needs the tests to prove' },
     cases: {
       type: 'array',
-      description: 'At most eight. Each is a test someone could write from this description alone',
+      description: 'Each is a test someone could write from this description alone. There is no limit on their number',
       items: {
         type: 'object',
         required: ['name', 'asserts', 'why'],
-        properties: { name: { type: 'string' }, asserts: { type: 'string', description: 'The input and the exact outcome the test must check' }, why: { type: 'string', description: 'The failure in this domain it would catch' } },
+        properties: {
+          name: { type: 'string' },
+          asserts: { type: 'string', description: 'The input and the exact outcome the test must check' },
+          why: { type: 'string', description: 'The failure in this domain it would catch' },
+          proves: { type: 'string', description: 'The need, goal or plan line this case answers (N1, G2 or L<line number>). A case that cites nothing is dropped' },
+          risk: { type: 'string', description: 'The risk this case covers. A case with no risk is dropped' },
+        },
       },
     },
   },
+}
+
+// A gap only a human can decide. Code, not the agent, decides whether it stops the session: see STOP_KINDS.
+const STOP_KINDS = ['dependency', 'schema', 'external-service', 'security', 'contradiction']
+const DECISION_GAPS = {
+  type: 'array',
+  description: `Each thing the tests need that a human must decide. kind is one of ${STOP_KINDS.join(', ')} for a new dependency, a schema or migration, a new external service, security or permission settings, or a requirement that contradicts another; any other kind (a name, a style) does not stop the session`,
+  items: { type: 'object', required: ['gap', 'kind'], properties: { gap: { type: 'string' }, kind: { type: 'string' } } },
 }
 
 const DRAFT = {
@@ -66,6 +80,7 @@ const DRAFT = {
       items: { type: 'string' },
       description: 'The specific test names this plan says must exist and pass',
     },
+    decisionGaps: DECISION_GAPS,
   },
 }
 
@@ -99,6 +114,7 @@ const MERGED = {
     testsMarkdown: { type: 'string' },
     testCommand: { type: 'string' },
     expectedTestNames: { type: 'array', items: { type: 'string' } },
+    decisionGaps: DECISION_GAPS,
     changesMade: { type: 'array', items: { type: 'string' } },
     gapsDeclined: {
       type: 'array',
@@ -145,6 +161,16 @@ const cardNote = (md) => {
   return missing.length > 0 ? { missingCardSections: missing, cardSectionsNote: `No heading for ${missing.join(', ')}: the unattended run finds a card's tests by a heading that starts with the card's name, and parks a card without one. Add the headings (move the text, do not rewrite it) before the user confirms.` } : {}
 }
 
+// The plan's needs and situation decide what the tests are (PLAN-needs-driven-flow.md). `experts.js tests-check` reads the
+// result: a test with no `proves:` line is refused, and a need or goal with no test is refused.
+const NEEDS_RULE = `
+
+Write unit tests only here: the integration or end-to-end test of a need is written in its verify card, on the real pieces, after its tasks. Write each test as a list item with the lines \`proves: <N1, G2 or L<line number of the plan>>\` (the need, goal or plan line it proves) and, for a test in a verify card, \`file: <its test file>\`. A test that proves nothing in the plan is removed, so add the need to the plan instead. Each need has a unit test and a verify test, and each goal of the plan is cited by a test. Put the expert cases of a card under a subheading named "Expert cases", each with \`proves:\` and \`risk:\` lines; there is no limit on their number.
+
+Read the plan's \`## Situation\`. new: the harness task is green before any verify test, and tests of new behaviour must fail first. change: first list the existing tests that cover the touched behaviour, and mark each keep, extend or change; changing one needs a plan line. Write unit tests for new behaviour only and reuse the existing harness; a test that passes before the code exists is marked \`pinned\`, and a plan line names it. bugfix: write one failing reproduction test and little else; its failure text must contain the symptom named in the plan's diagnosis.
+
+Return in \`decisionGaps\` each thing a human must decide before these tests can be written (a new dependency, a schema or migration, a new external service, security or permission settings, a requirement that contradicts another), and nothing else: an empty list when there is none.`
+
 const locate = planFile
   ? `Read ${planFile}.`
   : 'Find the active PLAN-*.md in this repository -- the most recently modified one if there are several -- and read it.'
@@ -162,7 +188,7 @@ Name the specific tests that must exist and pass. That turns "is this done" from
 
 For each size or count a test relies on (a byte budget, a file that must stay under a limit), also write one list line in the section, exactly in this form, so code can measure it before the tests are confirmed: \`- measure: bytes <glob> <= <number>\` (the glob is relative to the project root; \`*\` stays in one folder, \`**\` crosses folders).
 
-If the plan splits the work into cards, put the cases that need the running system (a browser capture, an integration or end-to-end harness) in the first card's harness and list them before the source-level checks, so every later card is verified against them.${CARD_RULE}`,
+If the plan splits the work into cards, put the cases that need the running system (a browser capture, an integration or end-to-end harness) in the first card's harness and list them before the source-level checks, so every later card is verified against them.${NEEDS_RULE}${CARD_RULE}`,
   { agentType: agentName('uw-critic'), label: 'draft', phase: 'Draft', schema: DRAFT }
 )
 
@@ -226,7 +252,7 @@ ${planFile ? `The plan is at ${planFile}; read it, including its "Expert input" 
 THE DRAFT TESTS
 ${draft.testsMarkdown}
 
-Add only cases that the draft does not already cover and that your domain says must exist. Do not restate the draft.${skillBlock(e.name)}`,
+Add only cases that the draft does not already cover and that your domain says must exist. Do not restate the draft. There is no limit on the number of cases, but each must answer a real need: give it a \`proves:\` line naming the need, goal or plan line it answers (N1, G2 or L<line number>) and a \`risk:\` line. A case that cites nothing, or names no risk, is dropped.${skillBlock(e.name)}`,
         { agentType: agentName(e.agent), label: `tests:${e.name}`, phase: 'Experts', schema: TESTS_INPUT }
       )
     )
@@ -243,8 +269,10 @@ Add only cases that the draft does not already cover and that your domain says m
       return
     }
     ran.push(e.name)
-    casesAdded[e.name] = (r.cases || []).length
-    const rows = (r.cases || []).map((c) => `- **${c.name}**: ${c.asserts} (catches: ${c.why})`)
+    // The merge drops a case that cites nothing or names no risk (PLAN-needs-driven-flow.md, G12); there is no cap.
+    const kept = (r.cases || []).filter((c) => String(c.proves || '').trim() !== '' && String(c.risk || '').trim() !== '')
+    casesAdded[e.name] = kept.length
+    const rows = kept.map((c) => `- **${c.name}**: ${c.asserts} (catches: ${c.why})\n  proves: ${c.proves.trim()}\n  risk: ${c.risk.trim()}`)
     sections.push(`#### ${e.name}\n\n${r.summary}${rows.length ? '\n\n' + rows.join('\n') : ''}`)
   })
   if (sections.length > 0) expertCases = `\n\n### Expert test cases\n\n${sections.join('\n\n')}\n`
@@ -302,9 +330,16 @@ if (failedAngles.length === angles.length) {
   }
 }
 
+// A session stops to ask only for a gap in a stop class; a gap of any other kind is shown and does not stop it.
+const gapResult = (list) => {
+  const decisionGaps = Array.isArray(list) ? list : []
+  return { decisionGaps, askUser: decisionGaps.some((g) => g && STOP_KINDS.includes(g.kind)) }
+}
+
 if (gaps.length === 0) {
   return {
     ok: true,
+    ...gapResult(draft.decisionGaps),
     testsMarkdown: draft.testsMarkdown + expertCases,
     claims: claimsOf(draft.testsMarkdown + expertCases),
     ...cardNote(draft.testsMarkdown),
@@ -354,6 +389,7 @@ if (!merged) {
 
 return {
   ok: true,
+  ...gapResult(merged.decisionGaps || draft.decisionGaps),
   testsMarkdown: merged.testsMarkdown + expertCases,
   claims: claimsOf(merged.testsMarkdown + expertCases),
   ...cardNote(merged.testsMarkdown),

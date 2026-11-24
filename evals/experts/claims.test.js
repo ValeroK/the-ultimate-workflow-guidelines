@@ -90,7 +90,22 @@ test('65: claims prints each card\'s pack size against pack_budget, and lists a 
   put(tight, 'PLAN-x.md', plan([], 'pack_budget: 1000\n').replace('Small.', `Small. ${'word '.repeat(2000)}`));
   const over = runClaims(tight);
   assert.deepStrictEqual(over.overBudget, ['a', 'b']);
-  assert.equal(over.stop, true, 'a pack over its budget is put to the user');
+  assert.equal(over.stop, false, 'a pack over its budget is reported and never stops (PLAN-needs-driven-flow.md, G12)');
+});
+
+test('claims does not stop for a pack over budget; a line not understood and a failing claim still stop', () => {
+  // About 26,000 tokens of plan text against a budget of 15,000: every card's pack is over.
+  const big = (measures) => {
+    const dir = project(measures, 'pack_budget: 15000\n');
+    put(dir, 'PLAN-x.md', plan(measures, 'pack_budget: 15000\n').replace('Small.', `Small. ${'word '.repeat(21000)}`));
+    return dir;
+  };
+  const over = runClaims(big([]));
+  assert.deepStrictEqual(over.overBudget, ['a', 'b']);
+  for (const p of over.packs) assert.ok(p.tokens > 15000 && p.overBudget === true, `card ${p.card}: ${p.tokens} tokens`);
+  assert.strictEqual(over.stop, false);
+  assert.strictEqual(runClaims(big(['the pack is small'])).stop, true, 'a line not understood still stops');
+  assert.strictEqual(runClaims(big(['bytes src/a/** <= 10'])).stop, true, 'a failing claim still stops');
 });
 
 test('66: a measure: bytes line gives the size now, the room left and the cards under the glob', () => {

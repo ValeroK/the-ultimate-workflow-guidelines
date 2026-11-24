@@ -24,7 +24,10 @@ test('the feature command names the three tiers and runs the phases through thei
 
 test('the feature command keeps both confirmations as stops and never runs a script itself', () => {
   assert.equal((FEATURE.match(/Stop for the user's confirmation of the plan/g) || []).length, 2);
-  assert.equal((FEATURE.match(/Stop for the user's confirmation of the Tests section/g) || []).length, 2);
+  // G11: the tests are confirmed by code; the Tests section stops only when tests-check fails or a gap needs a human.
+  assert.equal((FEATURE.match(/Stop for the user's confirmation of the Tests section/g) || []).length, 1);
+  assert.match(FEATURE, /only when `tests-check` fails or a `decisionGaps` entry needs a human/);
+  assert.match(FEATURE, /tests confirmed by code/);
   assert.match(FEATURE, /never yours/);
   assert.doesNotMatch(FEATURE, /script --phase/);
 });

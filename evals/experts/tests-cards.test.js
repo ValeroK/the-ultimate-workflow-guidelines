@@ -135,7 +135,7 @@ test('the three commands say to write the confirm command for the shell of the u
 // case is a bullet with `proves:` and `risk:`. The tests of a verify card (a card a need names under `verify:`) are the
 // verify level; every other card is the unit level. A plan line `waive-fake: <module>` waives one named fake.
 
-const checkPlan = ({ tests, expert = {}, waive = '' }) => {
+const checkPlan = ({ tests, expert = {}, waive = '', goals = ['G1'] }) => {
   const section = (name, title) => {
     const own = tests[name] || [];
     const cases = expert[name] || [];
@@ -153,7 +153,7 @@ Goal text.
 
 ## Success criteria
 
-- G1. the sender sends the field.
+${goals.map((g) => `- ${g}. a goal of the plan.`).join('\n')}
 ${waive ? `\n${waive}\n` : ''}
 ## Needs
 
@@ -214,7 +214,7 @@ function testsCheck(planText, files) {
 const t = (title, proves, file) => ({ title, proves, file });
 /** A complete set: every need has a unit test and a verify test. */
 const GOOD = () => ({
-  1: [t('sends the field', 'N1')],
+  1: [t('sends the field', 'N1, G1')],
   2: [t('reads the field', 'N1')],
   3: [t('answers', 'N2, N10')],
   v1: [t('the button is shown', 'N1')],
@@ -309,7 +309,7 @@ test('tests-check fails when an expert case has no listed risk', () => {
 
 test('tests-check prints one JSON line with ok and the test count per card', () => {
   const tests = {
-    1: [t('a1', 'N1')],
+    1: [t('a1', 'N1, G1')],
     2: [t('b1', 'N1'), t('b2', 'N1')],
     3: [t('c1', 'N2, N10'), t('c2', 'N2'), t('c3', 'N10')],
     v1: [t('d1', 'N1'), t('d2', 'N1'), t('d3', 'N1'), t('d4', 'N1')],
@@ -384,4 +384,33 @@ test('tests-check waiver does not cover a second fake', () => {
   assert.strictEqual(r.ok, false);
   assert.match(why(r), /src\/ask/);
   assert.doesNotMatch(why(r), /src\/sender/);
+});
+
+// --- goals (G11) -------------------------------------------------------------------------------------------------------
+// After the tests phase the plan's goals are checked as the needs are: a goal of the plan that no test cites is a gap. A
+// goal id is matched as a whole token, so G1 does not stand for G10.
+
+test('tests-check reports a goal of the plan that no test cites', () => {
+  const tests = GOOD();
+  tests[2] = [t('reads the field', 'N1, G2')];
+  const r = testsCheck(checkPlan({ tests, goals: ['G1', 'G2', 'G3'] }));
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.status, 1);
+  assert.deepStrictEqual(r.reasons, ['G3 is cited by no test']);
+  // A goal id is a whole token: a test that cites only G1 does not satisfy G10, and one that cites only G10 does not satisfy G1.
+  const onlyG1 = testsCheck(checkPlan({ tests: GOOD(), goals: ['G1', 'G10'] }));
+  assert.deepStrictEqual(onlyG1.reasons, ['G10 is cited by no test']);
+  const onlyG10 = GOOD();
+  onlyG10[1] = [t('sends the field', 'N1, G10')];
+  assert.deepStrictEqual(testsCheck(checkPlan({ tests: onlyG10, goals: ['G1', 'G10'] })).reasons, ['G1 is cited by no test']);
+});
+
+test('tests-check passes only when every need and goal has a test and every test and expert case cites one', () => {
+  const tests = GOOD();
+  tests[2] = [t('reads the field', 'N1, G2')];
+  tests[3] = [t('answers', 'N2, N10, G3')];
+  const r = testsCheck(checkPlan({ tests, goals: ['G1', 'G2', 'G3'], expert: { 1: [{ title: 'case A', proves: 'G3', risk: 'a wrong value' }] } }));
+  const { status, ...line } = r;
+  assert.strictEqual(status, 0);
+  assert.deepStrictEqual(line, { ok: true, counts: { 1: 1, 2: 1, 3: 1, v1: 1, v2: 1 }, reasons: [] });
 });

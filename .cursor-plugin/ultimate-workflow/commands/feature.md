@@ -19,6 +19,8 @@ Decide from the request and the code it touches, then tell the user the tier in 
 
 When unsure between light and full, choose full.
 
+**Diagnose first.** A bug report (a symptom of existing behaviour) is not planned as a feature because it is called a bug. Find whether the symptom happens, where and why, and record the diagnosis. The plan then has `## Situation` `bugfix`, and its one test is a failing reproduction. The model reads the request and decides; no keyword picks the situation.
+
 **A PRD or a new project** is full, and is more than one plan. First follow the `project-bootstrap-guidelines` skill: it writes and reviews `PRD.md`, the design and `ROADMAP.md` with the user, and stops at each. Then run the full flow once per roadmap milestone, in order, each with its own `PLAN-<milestone>.md`; never one plan for the whole PRD. If `PRD.md` and `ROADMAP.md` already exist, skip the bootstrap and start at the next milestone that is not done.
 
 ## 2. Run the phases
@@ -31,7 +33,7 @@ At each stop for the user, follow what `plan.md` and `tests.md` say: the documen
 
 **Light**
 1. `plan.md`, with an empty expert list: pass `available` as `[]`, so no expert is consulted at plan. After the user confirms, record `experts: []` with `experts.js select --plan <plan file> --add ""`. **Stop for the user's confirmation of the plan.**
-2. `tests.md`. The critics and the experts that join the tests stage (quality always does) still run: on real cards this stage caught most of the defects. **Stop for the user's confirmation of the Tests section.**
+2. `tests.md`. The critics and the experts that join the tests stage (quality always does) still run: on real cards this stage caught most of the defects. **Stop for the user's confirmation of the Tests section only when `tests-check` fails or a `decisionGaps` entry needs a human; otherwise the tests are "tests confirmed by code".**
 3. `build.md`.
 4. `experts.md`, the check before a commit.
 
@@ -39,7 +41,7 @@ At each stop for the user, follow what `plan.md` and `tests.md` say: the documen
 
 **Full**
 1. `plan.md`, with `"cards": true` in its arguments: the plan the user confirms has the `## Cards` section. The first card is the harness that needs the running system, when there is one. **Stop for the user's confirmation of the plan.**
-2. `tests.md`. **Stop for the user's confirmation of the Tests section.**
+2. `tests.md`. The user confirms the plan only: when `tests-check` passes and the phase result's `decisionGaps` has no gap that needs a human, the session runs `present --confirm tests_confirmed` itself and reports "tests confirmed by code"; it stops and asks the user only when `askUser` is true.
 3. `build.md`, once per card, in order, with `brief --section "<card heading>"`.
 
 **The build is always the build phase.** When the user wants the cards built in one go with the tests at the end, or the unattended run cannot start, run `build.md` one time for the whole plan: its test writer and its implementer run on Sonnet by default, and it ends with one full run. Never give the build to a general-purpose agent, and never start an agent for it with no model named: such an agent runs on the session model, which on an Opus session is the most costly way to write the code. If you must call an agent directly for build work, it is `uw-implementer` with the model `sonnet`.

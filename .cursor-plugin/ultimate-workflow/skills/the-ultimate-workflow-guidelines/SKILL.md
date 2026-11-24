@@ -283,6 +283,7 @@ Length follows naturally from purpose: warnings are short ("don't do X"); explan
 - **Small fix** (a typo, one clear bug, a small change in a few files): do it. Do not speak about a plan.
 - **Feature, or a change of requirements:** before you read code or build anything, ask the user one time if they want a plan. On yes, run `/ultimate-workflow:feature` with the request. On no, do the work and do not ask again for that request.
 - **New project:** offer `/ultimate-workflow:feature` with the PRD or the idea.
+- **Bug report** (a symptom of existing behaviour): Diagnose first. Find whether it happens, where and why, and record the diagnosis, before you plan or fix it. The plan writes this as `## Situation` `bugfix`, and its one test is a failing reproduction.
 
 An open `PLAN-*.md` in the project matters only when the request is about it. On Claude Code the session start hook says this one time in each session and names the open plans; nothing is added to a prompt.
 

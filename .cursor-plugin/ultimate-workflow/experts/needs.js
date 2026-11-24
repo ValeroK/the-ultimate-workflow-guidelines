@@ -160,6 +160,9 @@ function testsCheck(planText, { readFile, makeRegExp }) {
 /** The values of a plan line `key: value` (an optional bullet before it), in order. */
 const lineValues = (planText, key) => [...String(planText || '').matchAll(new RegExp(`^\\s*(?:[-*]\\s+)?${key}:[ \\t]*(.+?)\\s*$`, 'gim'))].map((m) => m[1]);
 
+/** The test ids of the plan's `pinned:` lines. */
+const pinnedIds = (planText) => lineValues(planText, 'pinned').flatMap((v) => v.split(/[\s,;]+/));
+
 /**
  * `{ ok, reasons }`: the red-first rule of the plan's situation, from what the tests did before the code. A test is
  * `{ id, kind: 'unit' | 'verify' | 'reproduction', failedBeforeCode, failure }`. new: every test fails first, and no verify
@@ -176,7 +179,7 @@ function redFirst(planText, { harnessGreen, tests }) {
       if (!t.failedBeforeCode) reasons.push(`test ${t.id} passed before the code`);
     }
   } else if (word === 'change') {
-    const pinned = lineValues(planText, 'pinned').flatMap((v) => v.split(/[\s,;]+/));
+    const pinned = pinnedIds(planText);
     for (const t of tests) if (!t.failedBeforeCode && !pinned.includes(t.id)) reasons.push(`test ${t.id} passed before the code and no plan line pins it`);
   } else if (word === 'bugfix') {
     const [symptom] = lineValues(planText, 'symptom');
@@ -188,4 +191,4 @@ function redFirst(planText, { harnessGreen, tests }) {
   return { ok: reasons.length === 0, reasons };
 }
 
-module.exports = { testsCheck, redFirst };
+module.exports = { testsCheck, redFirst, pinnedIds };

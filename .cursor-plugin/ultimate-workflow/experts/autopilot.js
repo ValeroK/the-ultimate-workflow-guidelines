@@ -1339,6 +1339,9 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
   // until both are recorded and the plan is the one the user confirmed (2026-11-09).
   const confirmation = require('./experts.js').checkConfirmed(fs.readFileSync(path.resolve(cwd, plan), 'utf8'));
   if (!confirmation.ok) return { ok: false, needs: 'confirmation', missing: confirmation.missing, reason: confirmation.reason };
+  // A plan whose needs map is broken stops here, before any branch is made.
+  const map = cardsLib.checkMap(fs.readFileSync(path.resolve(cwd, plan), 'utf8'));
+  if (!map.ok) return { ok: false, needs: 'map', reason: map.reasons.join('; ') };
   if (pluginIsAnotherCheckout(cwd, path.resolve(__dirname, '..'))) return { ok: false, reason: 'the plugin that is running is another checkout of this repository, and the run builds in this one: an agent could edit the plugin\'s own files. Run it from the checkout the plugin was installed from.' };
   const other = takeOver ? null : otherRun(cwd, feature);
   if (other) return { ok: false, needs: 'other-run', other: other.feature, started: other.started, reason: `the run of "${other.feature}" (started ${other.started}) is not finished in this folder, and two runs at the same time in one folder are not supported: the second one moves the branch under the first. Wait until it ends. If it stopped and will not continue, ask the user, then run this command again with --take-over` };
@@ -1496,7 +1499,11 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
   }
   const argsFile = path.join(cwd, '.ultimate-workflow', 'run', 'run.args.json');
   fs.mkdirSync(path.dirname(argsFile), { recursive: true });
-  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
+  // 5.3.0: the plan's situation, its pinned tests and the cards that verify a need, which run.js reads.
+  const planNow = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
+  const { situation, map: needMap } = cardsLib.parseNeeds(planNow);
+  const situationArgs = situation ? { situation: situation.word, pinned: require('./needs.js').pinnedIds(planNow), verifyCards: [...new Set(needMap.flatMap((m) => m.verify))] } : {};
+  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, ...situationArgs, ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
   const memoryRoot = path.resolve(cwd, memoryLib.rootOfPlan(fs.readFileSync(path.resolve(cwd, plan), 'utf8')));
   let warnings = [];
   if (fs.existsSync(path.join(memoryRoot, 'memory.md'))) {

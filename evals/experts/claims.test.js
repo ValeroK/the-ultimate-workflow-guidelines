@@ -271,3 +271,14 @@ test('a measure: glob that matches no file is not understood, never passing with
   assert.equal(out.notUnderstood, 2);
   assert.equal(out.stop, true);
 });
+
+// Review finding (tests.md:49): claimsCheck no longer counts overBudget in stop (plan G12), so the
+// step must not tell the model that a pack over its budget makes `stop` true.
+test('commands/tests.md does not say a pack over its budget makes claims stop true', () => {
+  const md = fs.readFileSync(path.join(PLUGIN, 'commands', 'tests.md'), 'utf8').split(/\s+/).join(' ');
+  const at = md.indexOf('`stop` is true');
+  assert.ok(at > 0, 'step 2 names `stop`');
+  const clause = md.slice(at, md.indexOf(')', at) + 1);
+  assert.doesNotMatch(clause, /over (its|the) budget/i, clause);
+  assert.match(clause, /pack with a problem/);
+});

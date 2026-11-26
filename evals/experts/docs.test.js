@@ -212,10 +212,14 @@ test('run-md 81: run.md says review, fix-up and harvest wait for parked cards an
   assert.match(RUN_MD, /how to run the review and the harvest by hand/);
 });
 
-test('run-md 82: run.md says one desktop notification, at the end', () => {
-  assert.ok(RUN_MD.includes('**One desktop notification per run, at the end.**'));
-  assert.ok(!RUN_MD.includes('The user hears about every blocker when it happens'), 'the old wording is back');
-  assert.match(RUN_MD, /Only the last one, when the run finishes, is also fired as a desktop notification/);
+// PLAN-run-faults.md, card 10, reverses "one desktop notification per run, at the end".
+test('run-md 82: run.md says which notices reach the desktop, and when', () => {
+  assert.ok(RUN_MD.includes('**Desktop notices: a held decision and a stop when they happen, and one at the end.**'));
+  assert.ok(!RUN_MD.includes('One desktop notification per run'), 'the old wording is back');
+  assert.ok(!RUN_MD.includes('is therefore seen at the end, not when it happens'), 'the old wording is back');
+  assert.match(RUN_MD, /Only the kinds `needs-decision`, `stopped` and `finished` reach the desktop/);
+  assert.match(RUN_MD, /one per card and kind, and at most 10 beside the end notice/);
+  assert.ok(RUN_MD.includes(`at most ${require('../../.cursor-plugin/ultimate-workflow/experts/autopilot.js').NOTIFY_LIMIT} beside`), 'the number is the one in the code');
 });
 
 test('one-notice 64: run.md tells the session to send notify --kind finished with stopped when the run ended without one', () => {

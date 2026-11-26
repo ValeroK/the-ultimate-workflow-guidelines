@@ -215,8 +215,9 @@ function rewriteRepo(command, front = []) {
   git(dir, 'config', 'core.autocrlf', 'false');
   git(dir, 'config', 'user.email', 't@t');
   git(dir, 'config', 'user.name', 't');
-  fs.writeFileSync(path.join(dir, 'test_times.json'), '{}\n');
-  fs.writeFileSync(path.join(dir, 'rewrite.js'), "require('fs').writeFileSync('test_times.json', JSON.stringify({ t: process.hrtime.bigint().toString() }) + '\\n')\n");
+  // 5.3.0: the root test_times.json is volatile by default, so the file a run rewrites here has another name.
+  fs.writeFileSync(path.join(dir, 'timings.json'), '{}\n');
+  fs.writeFileSync(path.join(dir, 'rewrite.js'), "require('fs').writeFileSync('timings.json', JSON.stringify({ t: process.hrtime.bigint().toString() }) + '\\n')\n");
   fs.writeFileSync(path.join(dir, 'quiet.js'), 'process.exit(0)\n');
   fs.writeFileSync(path.join(dir, '.gitignore'), '.ultimate-workflow/\n');
   git(dir, 'add', '-A');
@@ -227,12 +228,12 @@ function rewriteRepo(command, front = []) {
 
 test('T8 a run that rewrote a tracked file names it and prints the line to add; a quiet run, or a file already volatile, prints nothing', () => {
   const noisy = runVerify(rewriteRepo('rewrite.js'));
-  assert.match(noisy.stdout, /test_times\.json/);
-  assert.match(noisy.stdout, /volatile_paths: test_times\.json/);
+  assert.match(noisy.stdout, /timings\.json/);
+  assert.match(noisy.stdout, /volatile_paths: timings\.json/);
   assert.doesNotMatch(runVerify(rewriteRepo('quiet.js')).stdout, /volatile_paths/);
-  assert.doesNotMatch(runVerify(rewriteRepo('rewrite.js', ['volatile_paths: test_times.json'])).stdout, /volatile_paths/);
+  assert.doesNotMatch(runVerify(rewriteRepo('rewrite.js', ['volatile_paths: timings.json'])).stdout, /volatile_paths/);
   const more = runVerify(rewriteRepo('rewrite.js', ['volatile_paths: data/*.db']));
-  assert.match(more.stdout, /volatile_paths: data\/\*\.db, test_times\.json/, 'the line to add keeps what is already listed');
+  assert.match(more.stdout, /volatile_paths: data\/\*\.db, timings\.json/, 'the line to add keeps what is already listed');
 });
 
 test('T9 the stale-evidence refusals carry the volatile_paths hint; the never-checked one does not', () => {

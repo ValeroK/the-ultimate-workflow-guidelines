@@ -8,6 +8,7 @@
 // (5.1.0). A prompt and the end of a turn get nothing from here. Hooks write nothing to the plan.
 
 const gates = require('./gates.js');
+const commitTarget = require('./commit-target.js');
 const { canBlockWrite } = require('./adapters.js');
 
 const VERIFY_SCRIPT = /hooks[\\/]verify\.js\b/;
@@ -50,7 +51,7 @@ function dispatch(ev, state, opts = {}) {
   // a turn get nothing: the model decides the type of each request from this brief.
   if (ev.event === 'sessionStart') return { kind: 'context', text: gates.sessionBrief(state) };
 
-  const isCommit = ev.event === 'preTool' && ev.tool === 'shell' && gates.isCommitCommand(ev.command);
+  const isCommit = ev.event === 'preTool' && ev.tool === 'shell' && commitTarget.isCommitCommand(ev.command);
   if (state.stage === 'none') {
     // No plan and no PRD: nothing to check. A commit says so, and the stamp records it.
     if (!isCommit) return allow;

@@ -806,19 +806,20 @@ test('card-commit checks the run branch of every other repository before it comm
   assert.equal(r.partial, undefined);
 });
 
-test('a parked branch an earlier park left in another repository is removed when the new park has no work there, so unpark brings back only this park', () => {
+test('a parked branch an earlier park left in another repository stays when the new park has no work there, and unpark brings back only this park', () => {
   const t = running();
   write(t.main, 'src/both/a.js', 'module.exports = 1;\n');
   write(t.demo, 'src/both/old.js', 'the first try\n');
   const park = () => json(cli(t.main, 'park', '--plan', 'PLAN-two.md', '--card', 'both', '--feature', 'two', '--reason', 'not green: red'));
   assert.equal(park().ok, true);
   assert.notEqual(git(t.demo, 'branch', '--list', 'uw/parked/two/both'), '');
+  const first = git(t.demo, 'rev-parse', 'uw/parked/two/both');
   // The card runs again from its tests (no parked work is brought back) and this time changes the main repository only.
   write(t.main, 'src/both/a.js', 'module.exports = 2;\n');
   const second = park();
   assert.equal(second.ok, true, JSON.stringify(second));
   assert.equal(second.repos, undefined);
-  assert.equal(git(t.demo, 'branch', '--list', 'uw/parked/two/both'), '', 'the branch of the first park is gone there');
+  assert.equal(git(t.demo, 'rev-parse', 'uw/parked/two/both'), first, 'the branch of the first park stays there');
   const u = json(cli(t.main, 'unpark', '--plan', 'PLAN-two.md', '--card', 'both', '--feature', 'two'));
   assert.equal(u.ok, true, JSON.stringify(u));
   assert.equal(fs.existsSync(path.join(t.demo, 'src/both/old.js')), false, 'the work of the first try did not come back');
@@ -889,7 +890,9 @@ test('the repositories run-start hands to the run script have the shape the scri
   const script = read(t.main, '.ultimate-workflow/run/run.js');
   const embedded = JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(script)[1]);
   assert.equal(embedded.repos.length, 1);
-  assert.deepStrictEqual(Object.keys(embedded.repos[0]).sort(), ['dir', 'name']);
+  assert.deepStrictEqual(Object.keys(embedded.repos[0]).sort(), ['dir', 'name', 'related']);
+  // Whether this repository has its own command for related tests; this plan gives it none.
+  assert.equal(embedded.repos[0].related, false);
   assert.equal(embedded.repos[0].name, 'demo');
   assert.equal(typeof embedded.repos[0].dir, 'string');
   assert.equal(fs.realpathSync(embedded.repos[0].dir), fs.realpathSync(t.demo));

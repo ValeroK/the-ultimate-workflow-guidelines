@@ -146,11 +146,53 @@ function parseNeeds(planText) {
   return { needs, map, tasks, situation };
 }
 
-/** Whether the needs, tasks and verify cards of the plan close: `{ ok, reasons }`. A plan with no needs and no situation is ok. */
+/**
+ * What the run cannot build: two cards with one name (case does not matter, as `findCard` reads a name), a `depends` that
+ * is not a card's name as written (the run matches it exactly), and a cycle of `depends`.
+ */
+function dependsReasons(cards) {
+  const reasons = [];
+  const byLower = new Map();
+  for (const { name } of cards) {
+    const first = byLower.get(name.toLowerCase());
+    if (first === undefined) byLower.set(name.toLowerCase(), name);
+    else reasons.push(`two cards are named ${first} and ${name}: give each card its own name`);
+  }
+  const dependsOf = new Map(cards.map((c) => [c.name, c.depends || []]));
+  for (const c of cards) {
+    for (const d of c.depends || []) {
+      if (dependsOf.has(d)) continue;
+      const near = byLower.get(d.toLowerCase());
+      reasons.push(`card ${c.name} depends on ${d}, which is not a card of the plan${near ? ` (the card is "${near}": write the name as the card has it)` : ''}`);
+    }
+  }
+  const done = new Set();
+  const trail = [];
+  const visit = (name) => {
+    const at = trail.indexOf(name);
+    if (at !== -1) {
+      reasons.push(`the depends lines make a cycle: ${[...trail.slice(at), name].join(' -> ')}`);
+      return;
+    }
+    if (done.has(name)) return;
+    trail.push(name);
+    for (const d of dependsOf.get(name)) if (dependsOf.has(d)) visit(d);
+    trail.pop();
+    done.add(name);
+  };
+  for (const name of dependsOf.keys()) visit(name);
+  return reasons;
+}
+
+/**
+ * The one check of a plan the run cannot start, asked by run-start and by the confirmation of the plan: the needs, tasks
+ * and verify cards close, and the `depends` lines can be built. `{ ok, reasons }`.
+ */
 function checkMap(planText) {
   const { needs, map, situation } = parseNeeds(planText);
-  const names = parseCards(planText).map((c) => c.name);
-  const reasons = [];
+  const cards = parseCards(planText);
+  const names = cards.map((c) => c.name);
+  const reasons = dependsReasons(cards);
   const seen = new Set();
   for (const n of needs) {
     if (seen.has(n.id)) reasons.push(`${n.id} is listed twice`);
@@ -171,6 +213,57 @@ function checkMap(planText) {
     else if (!SITUATIONS.includes(situation.word)) reasons.push(`situation "${situation.word}" is not one of ${SITUATIONS.join(', ')}`);
   }
   return { ok: reasons.length === 0, reasons };
+}
+
+// A folder whose entries are migrations, and the entry in it: `db/migrations/001_x.sql`, `prisma/migrations/<n>_x/...`.
+const MIGRATION = /^((?:.*\/)?(?:(?:migrations?|alembic)(?:\/versions)?|db\/migrate)\/)([^/]+)/i;
+const numberOf = (entry) => {
+  const m = /^v?(\d+(?:[-.]\d+)*)(?=[_.-])/i.exec(entry);
+  return m ? m[1].split(/[-.]/).map((part) => part.replace(/^0+(?=\d)/, '')).join('.') : null;
+};
+// The up and the down file of one migration are one migration.
+const stemOf = (entry) => entry.replace(/\.(up|down)(?=\.[^.]+$)/i, '');
+
+/**
+ * What the confirmation of a plan says about its cards and does not stop for: a card with no path; a migration file a
+ * card lists whose number or name is taken, in the repository or by another card; a test file a card lists that a later
+ * card lists too. Only a path written whole is a file here: a glob names none. `listDir(folder)` returns the names in a
+ * folder of the plan (`demo:db/migrations/` is in another repository), and none when there is no such folder.
+ */
+function cardReports(planText, { listDir, isTestPath }) {
+  const cards = parseCards(planText);
+  const reports = [];
+  const whole = (card) => [...new Set(card.paths.map(cleanPath))].filter((p) => !/[*?{]/.test(p) && !p.endsWith('/'));
+  const claims = [];
+  for (const [i, card] of cards.entries()) {
+    if (card.paths.length === 0) reports.push(`card ${card.name} has no path`);
+    for (const file of whole(card)) {
+      if (isTestPath(splitPath(file).path)) {
+        for (const later of cards.slice(i + 1)) {
+          if (whole(later).includes(file)) reports.push(`cards ${card.name} and ${later.name} both list the test file ${file}: ${later.name} comes later and can change a test of ${card.name}`);
+        }
+      }
+      const { repo, path: own } = splitPath(file);
+      const m = MIGRATION.exec(own);
+      const number = m && numberOf(m[2]);
+      if (!number) continue;
+      const folder = `${repo ? `${repo}:` : ''}${m[1]}`;
+      const entry = m[2];
+      const other = claims.find((c) => c.card !== card.name && c.folder === folder && c.number === number && !(stemOf(c.entry) === stemOf(entry) && c.entry !== entry));
+      if (other) reports.push(`cards ${other.card} and ${card.name} both claim migration number ${number} in ${folder}: ${other.entry} and ${entry}`);
+      claims.push({ card: card.name, folder, number, entry });
+      // A committed card made its own file.
+      if (card.committed || statusKind(card.status) === 'committed') continue;
+      const there = listDir(folder);
+      if (there.includes(entry)) {
+        reports.push(`card ${card.name} lists the migration ${folder}${entry}, which is already there`);
+        continue;
+      }
+      const taken = there.filter((name) => numberOf(name) === number && stemOf(name) !== stemOf(entry));
+      if (taken.length > 0) reports.push(`card ${card.name} lists the migration ${folder}${entry}, and number ${number} is taken by ${taken.join(', ')}`);
+    }
+  }
+  return reports;
 }
 
 /** The card with this whole name (case does not matter), or null. */
@@ -286,18 +379,40 @@ const SETTABLE = ['parked', 'committed', 'carried', 'depends', 'status', 'decisi
  * (`card-status`, `card-commit`, `park`, `unpark`, `run-start`), never by an agent:
  *   pending | running | running (resumed) | resumed | committed <sha> | fixed-in-round <sha>
  *   | parked <branch>; <reason> | needs-decision <branch>; <decision> | blocked by <card>
+ *   | dropped; <what was held>   (drop-card: no run builds the card, or a card that depends on it)
  * A run that dies inside a card leaves it at `running`, which `run-start --resume` reports.
  * `needs-decision` is a card held for a major decision the plan does not state; its `decision:`
  * line says which, and its work is on the branch.
  */
-const STATUS = /^(pending|running(?: \(resumed\))?|resumed|committed(?: [0-9a-f]{7,40})?|fixed-in-round(?: [0-9a-f]{7,40})?|parked \S+(?:; .*)?|needs-decision \S+(?:; .*)?|blocked by [A-Za-z0-9][A-Za-z0-9._-]*)$/;
+const STATUS = /^(pending|running(?: \(resumed\))?|resumed|committed(?: [0-9a-f]{7,40})?|fixed-in-round(?: [0-9a-f]{7,40})?|parked \S+(?:; .*)?|needs-decision \S+(?:; .*)?|blocked by [A-Za-z0-9][A-Za-z0-9._-]*|dropped(?:; .*)?)$/;
 function checkStatus(value) {
   const v = String(value || '').replace(/\s+/g, ' ').trim();
-  if (!STATUS.test(v)) throw new Error(`card status "${v}" is not one of: pending, running, running (resumed), resumed, committed <sha>, fixed-in-round <sha>, parked <branch>; <reason>, needs-decision <branch>; <decision>, blocked by <card>`);
+  if (!STATUS.test(v)) throw new Error(`card status "${v}" is not one of: pending, running, running (resumed), resumed, committed <sha>, fixed-in-round <sha>, parked <branch>; <reason>, needs-decision <branch>; <decision>, blocked by <card>, dropped; <what was held>`);
   return v;
 }
 /** The status's first word, for counting: `parked`, `committed`, `blocked`, ... */
 const statusKind = (value) => String(value || '').trim().split(/[ ;]/)[0] || 'none';
+
+/**
+ * The cards no run builds: each dropped card, and each card that depends on one of them, over any number of steps.
+ * `Map(name, { on, root })`: `on` is the dependency that blocks the card ('' for a dropped one), `root` the dropped card
+ * behind it. A committed card is never in it.
+ */
+function goneCards(cards) {
+  const open = cards.filter((c) => !c.committed && statusKind(c.status) !== 'committed');
+  const gone = new Map(open.filter((c) => statusKind(c.status) === 'dropped').map((c) => [c.name, { on: '', root: c.name }]));
+  for (let more = true; more; ) {
+    more = false;
+    for (const c of open) {
+      const on = !gone.has(c.name) && (c.depends || []).find((d) => gone.has(d));
+      if (!on) continue;
+      gone.set(c.name, { on, root: gone.get(on).root });
+      more = true;
+    }
+  }
+  return gone;
+}
+
 function setField(planText, name, key, value) {
   if (!SETTABLE.includes(key)) throw new Error(`a card field set by the run is one of ${SETTABLE.join(', ')}, not "${key}"`);
   const all = lines(planText);
@@ -369,4 +484,4 @@ function outOfScope(files, paths, makeRegExp) {
   return files.map(cleanPath).filter((f) => !covers(paths, f, makeRegExp));
 }
 
-module.exports = { splitPath, cardsRange, parseCards, parseNeeds, checkMap, findCard, cardText, headingCardText, addCard, setField, outOfScope, covers, cleanPath, checkStatus, statusKind, NAME };
+module.exports = { splitPath, cardsRange, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, outOfScope, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };

@@ -383,14 +383,14 @@ test('notify appends the notice to the run folder and reports the desktop result
   const r = spawnSync(process.execPath, [CLI, 'notify', '--feature', 'calc', '--kind', 'needs-decision', '--card', '1', '--reason', 'added left-pad', '--action', '/ultimate-workflow:feature --resume 1 --accept'], { cwd: dir, encoding: 'utf8', env: { ...env, ULTIMATE_WORKFLOW_NOTIFY: 'off' } });
   const out = JSON.parse(r.stdout.trim().split('\n').pop());
   assert.equal(out.ok, true);
-  // PLAN-run-fixes.md, card one-notice: only the finished notice reaches the desktop; this kind is file-only.
-  assert.equal(out.desktop, 'file-only');
+  // PLAN-run-faults.md, card 10: a held decision reaches the desktop when it happens; here notifications are off.
+  assert.equal(out.desktop, 'off');
   assert.match(read(dir, '.ultimate-workflow/run/calc/notifications.md'), /\*\*needs-decision\*\* card 1: added left-pad Next: `\/ultimate-workflow:feature --resume 1 --accept`/);
   const bad = spawnSync(process.execPath, [CLI, 'notify', '--feature', 'calc', '--kind', 'oops'], { cwd: dir, encoding: 'utf8', env });
   assert.match(bad.stdout, /notify --kind is one of/);
   // The desktop result is kept with the notice (a live run's step outputs are not in its result).
   const rec = JSON.parse(read(dir, '.ultimate-workflow/run/calc/notifications.jsonl').trim().split('\n').pop());
-  assert.equal(rec.desktop, 'file-only');
+  assert.equal(rec.desktop, 'off');
   assert.equal(rec.card, '1');
 });
 
@@ -590,7 +590,7 @@ test('park commits the card\'s work, failing tests and new files included, to it
   assert.equal(git(dir, 'status', '--porcelain', '--', 'src', 'test'), '');
 });
 
-test('park needs a reason; unpark brings the work back onto the tip and clears the field', () => {
+test('park needs a reason; unpark brings the work back onto the tip and keeps the parked field', () => {
   const dir = repo();
   write(dir, 'src/add.js', 'module.exports = (a, b) => a - b;\n');
   write(dir, 'test/sub.test.js', "require('node:test')('sub', () => {});\n");
@@ -605,8 +605,17 @@ test('park needs a reason; unpark brings the work back onto the tip and clears t
   assert.deepStrictEqual(r.testFiles, ['test/sub.test.js']);
   assert.equal(read(dir, 'src/add.js'), 'module.exports = (a, b) => a - b;\n');
   assert.ok(fs.existsSync(path.join(dir, 'README.md')));
-  assert.equal(cards.findCard(read(dir, 'PLAN-calc.md'), '1').parked, undefined);
+  assert.equal(cards.findCard(read(dir, 'PLAN-calc.md'), '1').parked.branch, 'uw/parked/calc/1', 'the line stays until card-commit or a new park');
   assert.equal(git(dir, 'diff', '--cached', '--name-only'), '', 'nothing is staged');
+});
+
+test('unpark gives back the verify tests that passed on their first run, from the card record', () => {
+  const dir = repo();
+  write(dir, 'test/sub.test.js', "require('node:test')('sub', () => {});\n");
+  assert.equal(json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason', 'the commit was refused')).ok, true);
+  write(dir, '.ultimate-workflow/run/calc/cards/1/verify-first.json', JSON.stringify(['test/sub.test.js::sub']));
+  const r = json(cli(dir, 'unpark', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
+  assert.deepStrictEqual(r.verifyPassedFirst, ['test/sub.test.js::sub'], JSON.stringify(r));
 });
 
 test('unpark refuses a dirty tree and a work that no longer applies, and leaves the tree as it was', () => {
@@ -877,7 +886,18 @@ test('run-start --resume-card checks the run branch out again and brings the par
   write(dir, 'test/sub.test.js', "require('node:test')('sub', () => {});\n");
   json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason', 'red three times'));
   git(dir, 'switch', '-q', 'main');
-  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1', '--resume-reason', 'try again'));
+  const resume = () => json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1', '--resume-reason', 'try again'));
+  // PLAN-run-faults.md, card 6: while the run is active, a resume on another branch stops and switches nothing.
+  const wrong = resume();
+  assert.deepStrictEqual([wrong.ok, wrong.needs, wrong.expected, wrong.actual], [false, 'run-folder', 'uw/run/calc', 'main'], JSON.stringify(wrong));
+  assert.equal(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  // The run ends. With no active run the resume checks the run branch out itself.
+  git(dir, 'switch', '-q', 'uw/run/calc');
+  write(dir, '.ultimate-workflow/run/ended.output', JSON.stringify({ ok: false, feature: 'calc', error: 'ended for the test' }));
+  cli(dir, 'run-finish', '--output', '.ultimate-workflow/run/ended.output');
+  assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow/run/active.json')));
+  git(dir, 'switch', '-q', 'main');
+  const r = resume();
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/calc');
   assert.ok(fs.existsSync(path.join(dir, 'test/sub.test.js')));
@@ -1038,6 +1058,8 @@ test('run-start on a project with healthy memory returns no warnings', () => {
 test('run-start with a malformed memory.md still starts and reports the failure as a warning', () => {
   const dir = memoryRepo();
   write(dir, 'memory.md', '# Memory\n\n<!-- uw:memory-index:start -->\n- [A](memory/a.md)\n');
+  // A first start refuses uncommitted changes, so the broken file is committed.
+  git(dir, 'commit', '-q', '-m', 'a broken memory index', '--', 'memory.md');
   const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc'));
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.match((r.warnings || []).join('\n'), /memory check failed.*no "<!-- uw:memory-index:end -->"/);

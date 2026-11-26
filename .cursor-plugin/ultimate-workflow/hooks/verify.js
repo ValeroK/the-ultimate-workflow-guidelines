@@ -17,12 +17,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const stateLib = require('./lib/state.js');
 const { select, isTest, ALWAYS_FULL } = require('./lib/selection.js');
 const { isDocPath } = require('./lib/gates.js');
 const experts = require('../experts/experts.js');
+const heldEdits = require('../lib/held-edits.js');
 
 const RECORD = path.join('.ultimate-workflow', 'verify.json');
 // The last run of the related tests (5.2.0). Its own file: a related run never replaces the record of a full run.
@@ -36,6 +38,122 @@ function snapshot(cwd) {
   } catch {
     return null;
   }
+}
+
+// What test runs left in this checkout, each file with the hash of the content the run left:
+// `.ultimate-workflow/test-artifacts.json`, `{ "files": {...}, "other": {...} }`.
+//   files  made new by a test run of this start of the run. The run's commit and park delete such a file only while its
+//          content is still that (autopilot.js leftOutOfCommit).
+//   other  a tracked file a test run changed, and what an earlier start recorded. Nothing here is ever deleted.
+// Both lists say what is not the user's or an agent's change (autopilot.js dirtyFiles, and --baseline). A record in
+// another form, or an entry with no hash, says nothing. A real run committed a report its own test suite wrote (2026-11-25).
+const ARTIFACTS = path.join('.ultimate-workflow', 'test-artifacts.json');
+function readRecordedFiles(cwd) {
+  const out = { files: new Map(), other: new Map() };
+  try {
+    const saved = JSON.parse(fs.readFileSync(path.join(cwd, ARTIFACTS), 'utf8'));
+    for (const key of Object.keys(out)) {
+      for (const [file, hash] of Object.entries((saved && saved[key]) || {})) if (typeof hash === 'string' && hash) out[key].set(file, hash);
+    }
+  } catch {}
+  return out;
+}
+
+/** The files the run may delete while they are unchanged. */
+const readArtifacts = (cwd) => readRecordedFiles(cwd).files;
+
+/** Every file of the record that still has the content a test run left. */
+function unchangedTestFiles(cwd) {
+  const { files, other } = readRecordedFiles(cwd);
+  return new Set([...other, ...files].filter(([file, hash]) => fileHash(cwd, file) === hash).map(([file]) => file));
+}
+
+function writeArtifacts(cwd, { files, other }) {
+  try {
+    fs.mkdirSync(path.join(cwd, '.ultimate-workflow'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ARTIFACTS), JSON.stringify({ files: Object.fromEntries(files), other: Object.fromEntries(other) }));
+  } catch {
+    // A record that cannot be written must not stay as it was: it could name a file whose content changed since.
+    try {
+      fs.rmSync(path.join(cwd, ARTIFACTS), { force: true });
+    } catch {}
+  }
+}
+
+/** A new start of a run: what an earlier one recorded deletes nothing any more, and still counts as left by a test run. */
+function startRecord(cwd) {
+  const { files, other } = readRecordedFiles(cwd);
+  if (files.size + other.size === 0) fs.rmSync(path.join(cwd, ARTIFACTS), { force: true });
+  else writeArtifacts(cwd, { files: new Map(), other: new Map([...other, ...files]) });
+}
+
+/** The hash of the exact bytes of a regular file inside `cwd`, reached through no link; null for anything else. */
+function fileHash(cwd, file) {
+  try {
+    const full = path.join(cwd, file);
+    if (!fs.lstatSync(full).isFile()) return null;
+    if (fs.realpathSync(full) !== path.join(fs.realpathSync(cwd), file)) return null;
+    return crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/** `names`: the files HEAD does not have that git does not ignore. `changed`: the tracked files that differ from HEAD. Null when git cannot say. */
+function treeFiles(cwd) {
+  const where = ['--', '.', ':(exclude).ultimate-workflow'];
+  const list = (...commands) => {
+    const out = new Set();
+    for (const args of commands) {
+      const r = spawnSync('git', [...args, ...where], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+      if (r.status !== 0) return null;
+      for (const f of r.stdout.split('\0')) if (f) out.add(f);
+    }
+    return out;
+  };
+  const diff = (filter) => ['diff', '--name-only', '-z', '--relative', '--no-renames', `--diff-filter=${filter}`, 'HEAD'];
+  const names = list(['ls-files', '-z', '--others', '--exclude-standard'], diff('A'));
+  const changed = list(diff('M'));
+  return names && changed ? { names, changed } : null;
+}
+
+/**
+ * Before a test run: the new and the changed files there are now, and the recorded files that still have their recorded
+ * content. Only those can keep a place in the record. An edited one is dropped here, before the run, so that no later run
+ * can bring it back by writing the old bytes again.
+ */
+function beforeTests(cwd) {
+  const recorded = readRecordedFiles(cwd);
+  const unchanged = {};
+  let dropped = false;
+  for (const [key, map] of Object.entries(recorded)) {
+    const kept = [...map].filter(([file, hash]) => fileHash(cwd, file) === hash);
+    unchanged[key] = kept.map(([file]) => file);
+    if (kept.length !== map.size) {
+      recorded[key] = new Map(kept);
+      dropped = true;
+    }
+  }
+  if (dropped) writeArtifacts(cwd, recorded);
+  return { tree: treeFiles(cwd), unchanged };
+}
+
+/** After a test run: an unchanged recorded file takes the hash the run left, and each file the run made or changed is added. */
+function noteArtifacts(cwd, before) {
+  const after = treeFiles(cwd);
+  if (!before.tree || !after) return;
+  const fresh = {
+    files: [...after.names].filter((f) => !before.tree.names.has(f)),
+    other: [...after.changed].filter((f) => !before.tree.changed.has(f) && !before.tree.names.has(f)),
+  };
+  const record = { files: new Map(), other: new Map() };
+  for (const key of Object.keys(record)) {
+    for (const file of [...before.unchanged[key], ...fresh[key]]) {
+      const hash = fileHash(cwd, file);
+      if (hash) record[key].set(file, hash);
+    }
+  }
+  if (record.files.size + record.other.size > 0 || before.unchanged.files.length + before.unchanged.other.length > 0) writeArtifacts(cwd, record);
 }
 
 /**
@@ -252,17 +370,23 @@ function runShell(command, data, opts) {
  */
 const HOST_LOCAL = /^\.claude\/(launch\.json$|[^/]+\.local\.[^/]+$|worktrees\/)/;
 
-/** Source changes (documents, the plan and the host app's local files do not count): a baseline must be taken before any. */
-function sourceChanges(cwd) {
+/**
+ * Source changes (documents, the plan and the host app's local files do not count): a baseline must be taken before any.
+ * Nor do the files of `volatile_paths` and what a test run left unchanged: a resume takes a baseline with them there.
+ * The same holds for the edits of a fix that the run could not commit, which must not stop a resume.
+ */
+function sourceChanges(cwd, data) {
   const changes = experts.workingChanges(cwd);
-  return changes.files.filter((f) => !HOST_LOCAL.test(f) && !(isDocPath(f) && !ALWAYS_FULL.some((re) => re.test(f))));
+  const isVolatile = experts.volatileMatcher(data.volatile_paths);
+  const left = new Set([...unchangedTestFiles(cwd), ...heldEdits.fixEdits(cwd)]);
+  return changes.files.filter((f) => !HOST_LOCAL.test(f) && !left.has(f) && !isVolatile(f) && !(isDocPath(f) && !ALWAYS_FULL.some((re) => re.test(f))));
 }
 
 /** --baseline: run the full suite on the tree as it is, before any test or code is written. */
-function captureBaseline(cwd, data) {
+function captureBaseline(cwd, data, planName = '') {
   let source;
   try {
-    source = sourceChanges(cwd);
+    source = sourceChanges(cwd, data);
   } catch {
     console.error('verify: --baseline could not read the changes from git, so it cannot tell whether the tree is still untouched.');
     return 2;
@@ -278,11 +402,13 @@ function captureBaseline(cwd, data) {
   let output;
   let abnormal = false;
   try {
+    const artifacts = beforeTests(cwd);
     const r = runShell(command, data, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
     code = r.status === null ? 1 : r.status;
     // Killed by a signal, timed out, out of buffer: the output is partial, so no list can be trusted.
     abnormal = r.status === null || Boolean(r.error);
     output = `${r.stdout || ''}${r.stderr || ''}`;
+    noteArtifacts(cwd, artifacts);
   } finally {
     release();
   }
@@ -290,7 +416,9 @@ function captureBaseline(cwd, data) {
   fs.writeFileSync(path.join(cwd, LOG), output);
   const found = extractFailures(output, code);
   if (abnormal) found.recognised = false;
-  const rec = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: found.recognised, accepted: code === 0, at: new Date().toISOString() };
+  // A green list is accepted as it is. With the plan recorded it counts along the line of work, as an accepted list does:
+  // it excuses nothing, and a resume after the cards must not take their failures as failures that were there before.
+  const rec = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: found.recognised, accepted: code === 0, at: new Date().toISOString(), ...(code === 0 && planName ? { plan: planName } : {}) };
   fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
   console.log(`verify: baseline: ${command}`);
   if (code === 0) {
@@ -479,7 +607,8 @@ function relatedTests(cwd, changes) {
 }
 
 function parseArgs(argv) {
-  const out = { full: false, ifStale: false, plan: '', baseline: false, acceptBaseline: false, failuresFile: '', repo: '' };
+  // targetedFile: null when the flag is not there; '' when it is there with no path, which is refused.
+  const out = { full: false, ifStale: false, plan: '', baseline: false, acceptBaseline: false, failuresFile: '', repo: '', targetedFile: null, json: false };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--baseline') out.baseline = true;
     else if (argv[i] === '--accept-baseline') out.acceptBaseline = true;
@@ -488,11 +617,19 @@ function parseArgs(argv) {
     else if (argv[i] === '--if-stale') out.ifStale = true;
     else if (argv[i] === '--plan') out.plan = argv[++i] || '';
     else if (argv[i] === '--repo') out.repo = argv[++i] || '';
+    else if (argv[i] === '--targeted-file') out.targetedFile = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : '';
+    else if (argv[i] === '--json') out.json = true;
   }
   return out;
 }
 
 function main(argv, startDir = process.cwd()) {
+  if (argv.includes('--json')) {
+    // One JSON line after the usual output, for a step of the run that reads it.
+    const code = main(argv.filter((a) => a !== '--json'), startDir);
+    console.log(JSON.stringify({ ok: code === 0 }));
+    return code;
+  }
   const opts = parseArgs(argv);
   // The plan, the record and the test command all belong to the project root: G7 reads the record
   // there, so a run started from a subfolder would otherwise leave one where nothing looks.
@@ -541,12 +678,33 @@ function main(argv, startDir = process.cwd()) {
     console.error('verify: --baseline and --accept-baseline are two steps; run --baseline, show the user the list, then --accept-baseline.');
     return 2;
   }
-  if (opts.baseline) return captureBaseline(cwd, data);
+  if (opts.baseline) return captureBaseline(cwd, data, opts.plan ? path.basename(opts.plan) : '');
   if (opts.acceptBaseline) return acceptBaseline(cwd, opts);
 
   if (opts.ifStale && !opts.full) {
     console.error('verify: --if-stale only goes with --full.');
     return 2;
+  }
+  // Some tests only, named by whoever calls. A relative path is read from the folder the command starts in, not from
+  // the folder --repo moves to: that is where the caller wrote the file. Refused here, before --if-stale can answer.
+  const targetedRefusal = 'verify: --targeted-file holds one command line, and does not go with --full.';
+  let targeted = '';
+  if (opts.targetedFile !== null) {
+    if (!opts.targetedFile || opts.full) {
+      console.error(targetedRefusal);
+      return 2;
+    }
+    const file = path.resolve(startDir, opts.targetedFile);
+    try {
+      targeted = fs.readFileSync(file, 'utf8').trim();
+    } catch (err) {
+      console.error(`verify: cannot read the targeted file ${file} (${err.code || err.message}). A relative path is read from the folder the command starts in.`);
+      return 2;
+    }
+    if (!targeted || /[\r\n]/.test(targeted)) {
+      console.error(targetedRefusal);
+      return 2;
+    }
   }
   // --full --if-stale: a repeat of a run that already passed is not worth a second suite. Only a
   // passing full run of this same command, made on exactly the current changes, counts; a skipped
@@ -565,7 +723,11 @@ function main(argv, startDir = process.cwd()) {
   }
 
   let choice;
-  if (opts.full) {
+  if (targeted) {
+    // Recorded as a related run, which counts for a card of the unattended run alone. It is never a full run, so it
+    // never covers a commit by hand or the end of a run.
+    choice = { mode: 'related', reason: 'the tests of this change were named', command: targeted };
+  } else if (opts.full) {
     choice = { mode: 'full', reason: '--full was asked for', command: String(data.test_command).trim() };
   } else {
     let changes;
@@ -575,7 +737,7 @@ function main(argv, startDir = process.cwd()) {
       changes = null;
     }
     choice = changes
-      ? select({ changed: changes.files, relatedTests: /\{tests\}/.test(String(data.test_related_command || '')) ? relatedTests(cwd, changes) : [], data })
+      ? select({ changed: changes.files, relatedTests: /\{tests\}/.test(String(data.test_related_command || '')) ? relatedTests(cwd, changes) : [], data, platform: process.platform })
       : { mode: 'full', reason: 'the changed files could not be read from git', command: String(data.test_command).trim() };
   }
 
@@ -592,6 +754,7 @@ function main(argv, startDir = process.cwd()) {
   let fullOutput = '';
   let abnormal = false;
   try {
+    const artifacts = beforeTests(cwd);
     if (process.env.ULTIMATE_WORKFLOW_VERIFY_FULL_OUTPUT === '1') {
       const r = runShell(choice.command, data, { cwd, stdio: 'inherit' });
       code = r.status === null ? 1 : r.status;
@@ -614,6 +777,7 @@ function main(argv, startDir = process.cwd()) {
         console.log('verify: the full output could not be saved');
       }
     }
+    noteArtifacts(cwd, artifacts);
   } finally {
     release();
   }
@@ -672,4 +836,4 @@ function main(argv, startDir = process.cwd()) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, BASELINE };
+module.exports = { readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, BASELINE };

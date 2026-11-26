@@ -143,7 +143,7 @@ function resumeObject({ flag, held = null, back = null, feature = '' }) {
   if (held && held.decision && !flag.accept) {
     return { card: held.name, rerun: true, reason: flag.reason, avoid: held.decision, heldBranch: (held.parked && held.parked.branch) || `uw/parked/${feature}/${held.name}` };
   }
-  return { card: flag.card, reason: flag.reason, testFiles: (back && back.testFiles) || [], ...(held && held.decision ? { accepted: held.decision } : {}) };
+  return { card: flag.card, reason: flag.reason, testFiles: (back && back.testFiles) || [], ...(back && back.verifyPassedFirst ? { verifyPassedFirst: back.verifyPassedFirst } : {}), ...(held && held.decision ? { accepted: held.decision } : {}) };
 }
 
 module.exports = { resumeObject, RUN_ADDED, narrowedExperts, freeName, reusableCard, REASON_KEEP, shortReason, CONFLICT_TAIL, conflictOf, cardTokens };

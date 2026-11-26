@@ -42,8 +42,14 @@ const CARDS = '## Cards\n\n- 1: the part\n  paths: src/**\n- flow: the flow\n  p
 const NEEDS = '## Needs\n\n- N1: a user sees the part\n  tasks: 1\n  verify: flow\n\n';
 const TESTS = '## Tests\n\n### 1: the part\n\n- it works (proves: N1)\n\n### flow: the flow\n\n- the flow works (proves: N1)\n';
 
-/** A repository with a plan, confirmed the way a user confirms it, committed on main. */
-function project(planText) {
+/** The confirmation lines written into a plan by hand: the confirm step refuses a broken map, and run start must too. */
+function stamped(text) {
+  const on = text.replace('plan_confirmed: false', 'plan_confirmed: true').replace('tests_confirmed: false', 'tests_confirmed: true');
+  return on.replace('phase: build\n', `phase: build\nconfirmed_hash: ${require(CLI).confirmHash(on)}\n`);
+}
+
+/** A repository with a plan, confirmed the way a user confirms it (or, with `byHand`, stamped), committed on main. */
+function project(planText, { byHand = false } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-wiring-')));
   made.push(dir);
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-wiring-home-'));
@@ -60,8 +66,11 @@ function project(planText) {
   write(dir, 'PLAN-f.md', planText);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
-  node('present', '--confirm', 'plan_confirmed', '--plan', 'PLAN-f.md');
-  node('present', '--confirm', 'tests_confirmed', '--plan', 'PLAN-f.md');
+  if (byHand) write(dir, 'PLAN-f.md', stamped(planText));
+  else {
+    node('present', '--confirm', 'plan_confirmed', '--plan', 'PLAN-f.md');
+    node('present', '--confirm', 'tests_confirmed', '--plan', 'PLAN-f.md');
+  }
   git(dir, 'commit', '-q', '-am', 'confirmed');
   const start = () => {
     const r = node('run-start', '--plan', 'PLAN-f.md', '--feature', 'f');
@@ -94,7 +103,7 @@ test('run-start stops on a plan whose needs map is broken, with the reason', () 
     ['an unknown situation word', `${FRONT}${NEEDS}## Situation\n\nrebuild: r\n\n${CARDS}\n${TESTS}`, /rebuild/],
   ];
   for (const [name, text, reason] of rows) {
-    const p = project(text);
+    const p = project(text, { byHand: true });
     const r = p.start();
     assert.strictEqual(r.ok, false, `${name}: ${JSON.stringify(r)}`);
     assert.match(r.reason, reason, name);

@@ -785,5 +785,21 @@
  [
   "evals/experts/run-phase.test.js",
   "58: a fix-up card committed by this run\\"
+ ],
+ [
+  "evals/experts/autopilot-fixes.test.js",
+  "one-notice 61a: with notifications off, every kind except finished is file-only and finished is off"
+ ],
+ [
+  "evals/experts/autopilot-fixes.test.js",
+  "one-notice 61b: with notifications on, the desktop notifier is called once across every kind, for finished"
+ ],
+ [
+  "evals/experts/docs.test.js",
+  "run-md 82: run.md says one desktop notification, at the end"
+ ],
+ [
+  "evals/experts/autopilot.test.js",
+  "park needs a reason; unpark brings the work back onto the tip and clears the field"
  ]
 ]

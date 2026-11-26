@@ -555,7 +555,6 @@ test('a schema or migration change raises a decision whichever card owns it', ()
 test('a dependency change raises a decision whichever card owns it', () => {
   const rows = [
     ['package.json', { 'package.json': JSON.stringify({ name: 'x', dependencies: {} }, null, 2) }, (w) => write(w.dir, 'package.json', JSON.stringify({ name: 'x', dependencies: { 'left-pad': '1.3.0' } }, null, 2))],
-    ['package-lock.json', { 'package-lock.json': '{"lockfileVersion":3}\n' }, (w) => write(w.dir, 'package-lock.json', '{"lockfileVersion":3,"packages":{"node_modules/left-pad":{}}}\n')],
     ['go.mod', { 'go.mod': 'module x\n\ngo 1.22\n' }, (w) => write(w.dir, 'go.mod', 'module x\n\ngo 1.22\n\nrequire github.com/a/b v1.0.0\n')],
     ['pyproject.toml', { 'pyproject.toml': '[project]\nname = "x"\n' }, (w) => write(w.dir, 'pyproject.toml', '[project]\nname = "x"\ndependencies = ["requests"]\n')],
   ];
@@ -567,6 +566,12 @@ test('a dependency change raises a decision whichever card owns it', () => {
       assert.ok(r.major.some((d) => d.kind === 'dependency'), `${file}, owned ${owner}: ${JSON.stringify(r)}`);
     }
   }
+  // 5.3.0 (PLAN-run-faults.md, card 8): a lockfile with no manifest change is a listed note, not a decision.
+  const w = world({ files: { 'package-lock.json': '{"lockfileVersion":3}\n' } });
+  write(w.dir, 'package-lock.json', '{"lockfileVersion":3,"packages":{"node_modules/left-pad":{}}}\n');
+  const alone = decisionsOf(w, '1');
+  assert.deepStrictEqual(alone.major, [], JSON.stringify(alone));
+  assert.deepStrictEqual(alone.ignored.map((x) => x.file), ['package-lock.json']);
 });
 
 test('a new external host raises a decision whichever card owns it', () => {

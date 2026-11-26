@@ -78,6 +78,14 @@ test('T9 paths come out forward-slashed and quoted once, spaces kept', () => {
   assert.equal(r.command, 'npx vitest related --run "src/my dir/a.ts" "src/b.ts"');
 });
 
+test('on Windows a $ in a file name is escaped only for a POSIX shell: test_shell, or a bash -c command', () => {
+  const changed = ['routes/$id.tsx'];
+  const command = (data) => select({ changed, data, platform: 'win32' }).command;
+  assert.equal(command(VITEST), 'npx vitest related --run "routes/$id.tsx"', 'cmd.exe keeps the name as it is');
+  assert.equal(command({ ...VITEST, test_shell: 'bash' }), 'npx vitest related --run "routes/\\$id.tsx"');
+  assert.equal(command({ ...VITEST, test_related_command: "bash -c 'npx vitest related --run {files}'" }), 'bash -c \'npx vitest related --run "routes/\\$id.tsx"\'');
+});
+
 // ---- 5.1.0: a related test must be in a language the test command runs ----
 // In a repository with a Python backend and a TypeScript UI, a UI test was found as a "user" of a changed
 // Python file and went to pytest, which collected nothing and exited 4. Every card then ran its tests by hand.

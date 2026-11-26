@@ -109,6 +109,7 @@ const WROTE = {
       description: 'Tests that passed before the implementation existed',
     },
     testCommand: { type: 'string' },
+    targetedCommand: { type: 'string', description: 'One command line that runs only the tests you wrote or changed, with the project runner' },
     notWritten: {
       type: 'array',
       description: 'Tests the section names that you did not write, each with the reason; empty when you wrote them all',
@@ -118,9 +119,18 @@ const WROTE = {
   },
 }
 
+// A setup fault is the user's to fix: the third real run (2026-11-25) linked a worktree to the live folders to get green.
+// A plan with no command for related tests: `verify` alone would run the whole suite, so the agent names the tests.
+const targetedRule = (verify) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`.ultimate-workflow/run/targeted.txt\`, then run \`${verify} --targeted-file .ultimate-workflow/run/targeted.txt\`. Report green when that passed after your last change.`
+
+const ENVIRONMENT_RULE = 'When the tests cannot run because of this machine or checkout (a dependency, a tool or a file that git ignores is not there, a service is down, a permission is refused), do not fix that: install nothing, download nothing, and create no link or copy of anything outside this working folder. Report green false and say exactly what is missing.'
+
 const TESTS_NOT_YOURS = 'The tests are not yours. Never edit, add or delete a test file, not even to correct a test that is wrong: a test that the code round changes proves nothing about the code. Never make a test pass by special-casing its input. If a test does not agree with the plan, leave it failing, report green false, and say in your summary which test and which line of the plan: the tests then go back to the tester, and you get them again, corrected.'
 // The unattended run (5.3.0): the agent resolves a wrong test itself, and the run checks the plan line it cites.
 const TESTS_IN_LOOP = 'A test that does not agree with the plan is yours to correct, in any test file, including a test file that is not part of this card. Do it when a plan line contradicts the test, and only then: list the file in testEdits with that plan line copied word for word. The run refuses an edit with no plan line that is in the plan, and one that removes assertions with no replacement. Never correct a test because the code fails it and the plan is silent. Never add a skip or an expected-failure mark. Never make a test pass by special-casing its input. If the plan does not settle which of the test and the code is right, leave the test, report green false and say so: that is a decision for the user.'
+
+// What of a build's own choices is never major because of where a file is, and the one deletion that is.
+const NOT_MAJOR_FILES = "A file outside the paths of the card is not major, and neither is a deletion or a rename that the work needs. The one exception, which is major: deleting or renaming a schema or migration, a security or permission configuration or a dependency manifest with no plan line that says to remove, rename, drop, delete or replace that file."
 
 const BUILT = {
   type: 'object',
@@ -133,7 +143,7 @@ const BUILT = {
     decisions: {
       type: 'array',
       description: 'Every choice you made that the plan does not state; empty when there was none',
-      items: { type: 'object', required: ['what', 'major'], properties: { what: { type: 'string' }, why: { type: 'string' }, major: { type: 'boolean', description: 'True for a dependency, a schema or migration, an external service or environment variable, a changed public interface, security or permission configuration, or a file outside the card' } } },
+      items: { type: 'object', required: ['what', 'major'], properties: { what: { type: 'string' }, why: { type: 'string' }, major: { type: 'boolean', description: `True for a dependency, a schema or migration, an external service or environment variable, a changed public interface, or security or permission configuration. ${NOT_MAJOR_FILES}` } } },
     },
     failureOutput: { type: 'string', description: 'Verbatim, when not green' },
     fullSuiteGreen: { type: 'boolean', description: 'True only if the full run (verify --full) was run after the last change and passed' },
@@ -245,6 +255,12 @@ const LOOP_OUTCOMES = ['continue', 'resolved', 'resolved-note', 'decision']
 // Text an agent wrote goes on a command line only after this: no quote, no substitution, no line break.
 const plainArg = (s) => String(s || '').replace(/[^A-Za-z0-9 .,:;_()\/'-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400)
 const safeFile = (f) => /^[A-Za-z0-9._\/:@+-]+$/.test(String(f))
+// One argument of a command line. A name from git or the plan can hold `$(...)`, backticks or quotes: such a text goes in
+// single quotes, where the shell reads nothing.
+const shellArg = (s) => {
+  const text = String(s).replace(/\s*[\r\n]+\s*/g, ' ')
+  return /[$`"\\]/.test(text) ? `'${text.replace(/'/g, `'\\''`)}'` : `"${text}"`
+}
 
 /**
  * One `loop-step` command for round `round` of `card`. `lp` is `{ cli, feature, steps }`: `steps(label, commands, files)` runs
@@ -252,18 +268,22 @@ const safeFile = (f) => /^[A-Za-z0-9._\/:@+-]+$/.test(String(f))
  */
 async function loopStepOf(lp, label, { card, round, kind, status, failure = '', files = [], noted = false }) {
   const failureFile = `.ultimate-workflow/run/${lp.feature}/cards/${card}/failure-${round}.txt`
-  const changed = files.filter(safeFile)
+  // A list with a name that does not go on a command line goes through a file, whole.
+  const listFile = `.ultimate-workflow/run/${lp.feature}/cards/${card}/files-${round}.json`
+  const asFile = status === 'red' && !files.every(safeFile)
+  const filesArg = asFile ? ` --files-file "${listFile}"` : files.length ? ` --files "${files.join(',')}"` : ''
   // The first line of the failure stands for the failing test: the same files with a different failure are not the same failure.
   const test = plainArg(String(failure).trim().split('\n')[0])
-  const command = `${lp.cli} loop-step --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --status ${status}${status === 'red' ? ` --failure-file "${failureFile}"${changed.length ? ` --files "${changed.join(',')}"` : ''}${test ? ` --test "${test}"` : ''}` : ''}${noted ? ' --noted' : ''}`
-  const [got] = await lp.steps(label, [command], status === 'red' ? [{ path: failureFile, text: String(failure).trim() || '(the round reported no failure output)' }] : [])
+  const command = `${lp.cli} loop-step --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --status ${status}${status === 'red' ? ` --failure-file "${failureFile}"${filesArg}${test ? ` --test "${test}"` : ''}` : ''}${noted ? ' --noted' : ''}`
+  const written = status === 'red' ? [{ path: failureFile, text: String(failure).trim() || '(the round reported no failure output)' }, ...(asFile ? [{ path: listFile, text: JSON.stringify(files.map(String)) }] : [])] : []
+  const [got] = await lp.steps(label, [command], written)
   if (!got || got.ok !== true || !LOOP_OUTCOMES.includes(got.outcome)) return { outcome: 'decision', failedStep: 'loop-step', reason: `loop-step gave no usable answer${got && got.reason ? `: ${got.reason}` : ''}` }
   return got
 }
 
 /** One `loop-note` command: a choice the agent made alone, written to the log of the run. True when the command said ok. */
 async function loopNoteOf(lp, label, { card, round, kind, text, plan = '', planLine = '', file = '' }) {
-  const extra = kind === 'test-correction' ? ` --plan "${plainArg(plan)}" --plan-line "${plainArg(planLine)}"${safeFile(file) ? ` --file "${file}"` : ''}` : ''
+  const extra = kind === 'test-correction' ? ` --plan ${shellArg(plan)} --plan-line "${plainArg(planLine)}"${safeFile(file) ? ` --file "${file}"` : ''}` : ''
   const [got] = await lp.steps(label, [`${lp.cli} loop-note --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --text "${plainArg(text) || 'no reason given'}"${extra}`])
   return got && got.ok === true ? { ok: true } : { ok: false, reason: (got && got.reason) || 'loop-note gave no usable answer' }
 }
@@ -279,13 +299,15 @@ async function buildLoop(o) {
 
 Write the tests from ${testsWhere}: the tests it names, and no others. Only the tests. Do not write the implementation yet. ${o.testsCommitRule || TESTS_COMMIT_RULE}
 
+${ENVIRONMENT_RULE}
+
 Then RUN them and confirm they FAIL.
 
 A new test that passes before the implementation exists is testing nothing, and it is invisible afterwards -- a green suite looks the same whether its tests constrain the behaviour or merely coexist with it. If any new test passes now, list it in unexpectedlyPassing and say so plainly. That is a finding, not a convenience.
 
 If the section names a test you cannot write as it is (it contradicts the plan, or another test of the section), do not write it and do not write a changed form of it: list it in notWritten with the reason. The user confirmed that section, so a test left out without a word is a fault.
 
-Report the project's real verification command as testCommand.`,
+Report the project's real verification command as testCommand, and as targetedCommand one command line that runs only the tests you wrote.${o.targetedOnly ? ' Run only those: do not run the whole suite.' : ''}`,
     { agentType: agentName('uw-implementer'), label: label('write-tests'), phase: ph.tests, schema: WROTE, ...modelOpt(o.implementerModel) }
   )
 
@@ -302,7 +324,20 @@ Report the project's real verification command as testCommand.`,
   // A plan that changes behaviour pins the tests that pass before the code (they hold the old behaviour): each one is on record.
   const allPinned = !tests.testsFailAsExpected && passing.length > 0 && passing.every(pinnedFile)
 
-  if (!tests.testsFailAsExpected && !allPinned) {
+  // A verify card comes after the tasks of its need, so its test can pass the first time it runs: the tasks already did the work.
+  // That is not a stop. The tests are committed, and the result says that nothing proved they can fail.
+  const isVerify = Boolean(o.loop && o.loop.kind === 'verify')
+  // The tests of a verify card that passed before its code, pinned ones apart: all of them, or some beside tests that failed.
+  const passedNow = isVerify && (tests.filesWritten || []).length > 0 ? passing.filter((t) => !pinnedFile(String(t).split('::')[0])) : []
+  // A resumed card does not write its tests again: what the first build saw comes back with the resume.
+  const unproven = o.resume ? o.resume.verifyPassedFirst || [] : passedNow
+  const verifyPassedFirst = unproven.length > 0
+  // Said at once, so that a card this build cannot finish keeps it with its parked work.
+  // An empty list is said too: it clears the record of an earlier build of this card.
+  if (isVerify && o.onVerifyPassedFirst) o.onVerifyPassedFirst(unproven)
+  if (verifyPassedFirst) log(`The verify tests passed on their first run, so nothing proved that they can fail: ${unproven.join(', ')}`)
+
+  if (!tests.testsFailAsExpected && !allPinned && !verifyPassedFirst) {
     // Stop here deliberately. Implementing against tests that already pass means
     // the loop below would go green on the first run and prove nothing at all.
     return {
@@ -312,6 +347,29 @@ Report the project's real verification command as testCommand.`,
       unexpectedlyPassing: tests.unexpectedlyPassing || [],
       filesWritten: tests.filesWritten,
       hint: 'Either the behaviour already exists, or those tests have no real oracle. Both are worth knowing before writing code.',
+    }
+  }
+
+  // Every test of the card passed before any code: there is no code to write. One command, made by the run, confirms it
+  // and leaves the record the commit asks for; when it does not, the code round goes on as always.
+  if (verifyPassedFirst && !tests.testsFailAsExpected && !o.resume && o.confirmPassed && tests.targetedCommand && (await o.confirmPassed(tests.targetedCommand))) {
+    log('The tests pass and nothing is left to write: no code round')
+    return {
+      ok: true,
+      green: true,
+      rounds: 0,
+      ...(o.loop ? { loop: { outcome: 'resolved', rounds: 0 } } : {}),
+      testFiles: tests.filesWritten,
+      verifyPassedFirst: unproven,
+      briefsLoaded: o.briefsLoaded || [],
+      skillsLoaded: o.skillsLoaded || [],
+      filesChanged: tests.filesWritten,
+      notDone: [],
+      noticed: [],
+      decisions: [],
+      testsNotWritten: tests.notWritten || [],
+      history: [],
+      summary: tests.summary,
     }
   }
 
@@ -347,6 +405,8 @@ Report the project's real verification command as testCommand.`,
   const guarded = Boolean(o.correctTests && testFiles.length > 0 && (await o.correctTests.snapshot(testFiles)))
   const TESTER_RULES = `Verify every one of these tests against the plan, all in this one pass. The plan is what the user confirmed, so it decides. A test that does not agree with the plan: correct it so that it asserts what the plan says. A test the change does not need (the plan does not ask for what it checks, or it repeats another test): remove it. A test that agrees with the plan: leave it, and say so. While you are in these files, verify their other tests in the same way, so that the code is written one time against tests that are right. The aim is that these files hold the tests this change needs, and only those.
 
+${ENVIRONMENT_RULE}
+
 The plan decides, never the code: do not change or remove a test because the code fails it. Do not add a skip or an expected-failure mark: a test is right, corrected or removed. Do not touch any file that is not a test file: the implementation is not yours. ${o.testsCommitRule || TESTS_COMMIT_RULE}
 
 Report one entry for each test you were sent, with its verdict, and one for each other test you changed or removed. For each of those give what it asserted, what it asserts now (nothing, when removed), the line of the plan and why. The agent that writes the code next, and the user, read your report and nothing else about this, so make it complete.`
@@ -366,7 +426,9 @@ Report one entry for each test you were sent, with its verdict, and one for each
 
 Write the minimal implementation that makes the tests pass. ${
   o.verify
-    ? o.fullAtEnd
+    ? o.targetedOnly
+      ? targetedRule(o.verify)
+      : o.fullAtEnd
       ? `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Never add --full and never run the full suite by hand: the run makes one full run after all the cards, and a full run here is time spent twice. Report green when that command passed after your last change; run it one more time if you changed anything after it passed.`
       : `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Do not run the full suite by hand while iterating. When it passes, run \`${o.verify} --full\` once. Report green only if that full run passed after your last change, and set fullSuiteGreen to say so. ${FAILED_FIRST}`
     : `Run \`${testCommand}\` and report whether it is green.`
@@ -379,9 +441,11 @@ ${
 
 ${o.implementCommitRule || IMPLEMENT_COMMIT_RULE}
 
+${ENVIRONMENT_RULE}
+
 Smallest change that works. Nothing beyond the plan. Do not improve adjacent code, reformat untouched lines, or rename anything not in scope -- every changed line must trace to a plan item. The plugin's own folder (the one that holds experts/, phases/ and hooks/) is read-only: never create or edit a file in it.
 
-List in decisions every choice you made that the plan does not state, each with major true or false. Major: a new or changed dependency, a schema or migration, an external service or environment variable, a removed or renamed exported name, security or permission configuration, a file outside this change's scope. Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.
+List in decisions every choice you made that the plan does not state, each with major true or false. Major: a new or changed dependency, a schema or migration, an external service or environment variable, a removed or renamed exported name, security or permission configuration. ${NOT_MAJOR_FILES} Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.
 
 ${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}
 
@@ -518,6 +582,7 @@ Compare each changed test with its earlier form and with the plan. A change that
         rounds: round,
         ...(step ? loopOf(step.outcome) : {}),
         testFiles: tests.filesWritten,
+        ...(verifyPassedFirst ? { verifyPassedFirst: unproven } : {}),
         ...resumed,
         briefsLoaded: o.briefsLoaded || [],
         skillsLoaded: o.skillsLoaded || [],
@@ -561,9 +626,27 @@ ${o.plan || 'the active PLAN-*.md of this project, the most recently modified on
 
 Read the relevant code and tests. Say what is actually wrong -- not what might be. Give the failure a short stable signature so a repeat can be recognised as no progress.
 
-If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.${o.loop ? '\n\nGive the diagnosis a kind. wiring: every piece works alone and nothing connects them, so the connection is to be written; that is a choice the run records. fix: the code is wrong. test-correction: the test is wrong. env: the environment is wrong, not the code.' : ''}`,
+If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.${o.loop ? '\n\nGive the diagnosis a kind. wiring: every piece works alone and nothing connects them, so the connection is to be written; that is a choice the run records. fix: the code is wrong. test-correction: the test is wrong. env: the failure comes from the machine or the checkout (something missing, down or refused), and no change of the code or the tests would be the right fix. Use env only for that; say in cause what is missing and in suggestedFix how the user provides it. The run stops on env.' : ''}`,
       { agentType: agentName('uw-reviewer'), label: label(`diagnose-${round}`), phase: ph.verify, schema: DIAGNOSIS, ...modelOpt(o.diagnoserModel) }
     )
+
+    // The environment is not the agent's to repair: another round would fail the same way, or "fix" it with something
+    // the user never agreed to. The card stops here and names what is missing, and the run stops with it.
+    if (o.loop && next && next.kind === 'env') {
+      const why = `the environment is not ready: ${next.cause} Fix: ${next.suggestedFix}`
+      return {
+        ...(correction ? { testCorrection: correction } : {}),
+        ok: false,
+        green: false,
+        stoppedAt: `round ${round}`,
+        reason: why,
+        environment: why,
+        diagnosis: next,
+        history,
+        testFiles: tests.filesWritten,
+        escalation: why,
+      }
+    }
 
     const priorSignature = diagnosis && diagnosis.signature
     diagnosis = next
@@ -944,7 +1027,7 @@ async function reviewRange(o) {
   const reviewingNames = reviewing.map((e) => e.name)
   const agentFor = Object.fromEntries(reviewing.map((e) => [e.name, e.agent]))
   const lenses = [
-    ...(expertsOnly ? [] : CORE),
+    ...(expertsOnly ? [] : o.coreLenses || CORE),
     ...(expertsOnly ? [] : extraLenses.filter((l) => !CORE.includes(l) && !reviewingNames.includes(l))),
     ...reviewingNames,
   ]

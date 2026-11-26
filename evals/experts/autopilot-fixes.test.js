@@ -676,19 +676,22 @@ test('reasons 59: unpark on a real 3-way conflict names the file in conflict', (
 const autopilotLib = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
 const noticesOf = (g) => fs.readFileSync(path.join(g.dir, '.ultimate-workflow', 'run', 'f', 'notifications.jsonl'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
 
-test('one-notice 61a: with notifications off, every kind except finished is file-only and finished is off', () => {
+// PLAN-run-faults.md, card 10: a held decision and a stop reach the desktop too, beside the end notice.
+const ON_DESKTOP = ['needs-decision', 'stopped', 'finished'];
+
+test('one-notice 61a: with notifications off, the kinds of the desktop are off and every other kind is file-only', () => {
   const g = gateRepo();
   assert.ok(Array.isArray(autopilotLib.NOTIFY_KINDS) && autopilotLib.NOTIFY_KINDS.includes('finished'), 'NOTIFY_KINDS is exported');
   for (const kind of autopilotLib.NOTIFY_KINDS) {
     const r = lastJson(gateCli(g, 'notify', '--feature', 'f', '--kind', kind, '--reason', `a ${kind} notice`));
     assert.equal(r.ok, true, JSON.stringify(r));
-    assert.equal(r.desktop, kind === 'finished' ? 'off' : 'file-only', kind);
+    assert.equal(r.desktop, ON_DESKTOP.includes(kind) ? 'off' : 'file-only', kind);
   }
   const byKind = Object.fromEntries(noticesOf(g).map((n) => [n.kind, n.desktop]));
-  for (const kind of autopilotLib.NOTIFY_KINDS) assert.equal(byKind[kind], kind === 'finished' ? 'off' : 'file-only', kind);
+  for (const kind of autopilotLib.NOTIFY_KINDS) assert.equal(byKind[kind], ON_DESKTOP.includes(kind) ? 'off' : 'file-only', kind);
 });
 
-test('one-notice 61b: with notifications on, the desktop notifier is called once across every kind, for finished', () => {
+test('one-notice 61b: with notifications on, the desktop notifier is called once each for a held decision, a stop and the end', () => {
   const g = gateRepo();
   const saved = process.env.ULTIMATE_WORKFLOW_NOTIFY;
   delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
@@ -698,14 +701,14 @@ test('one-notice 61b: with notifications on, the desktop notifier is called once
   try {
     for (const kind of autopilotLib.NOTIFY_KINDS) {
       const r = autopilotLib.notify(g.dir, { feature: 'f', kind, reason: `a ${kind} notice`, desktop: counter });
-      assert.equal(r.desktop, kind === 'finished' ? 'sent' : 'file-only', kind);
+      assert.equal(r.desktop, ON_DESKTOP.includes(kind) ? 'sent' : 'file-only', kind);
     }
   } finally {
     if (saved === undefined) delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
     else process.env.ULTIMATE_WORKFLOW_NOTIFY = saved;
   }
-  assert.equal(seen.length, 1, JSON.stringify(seen));
-  assert.match(seen[0].title, /run finished/);
+  assert.equal(seen.length, 3, JSON.stringify(seen));
+  assert.deepEqual(seen.map((s) => s.title), ['ultimate-workflow f: needs-decision', 'ultimate-workflow f: stopped', 'ultimate-workflow f: run finished']);
 });
 
 test('one-notice 62: notifications.md and notifications.jsonl still hold every notice', () => {

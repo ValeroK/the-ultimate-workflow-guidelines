@@ -18,7 +18,8 @@ volatile_paths: ""
 > `full_suite_paths` (optional, comma-separated globs) always runs the full suite.
 > `volatile_paths` (optional, comma-separated globs): files that tools rewrite on every
 > run (a test-timing file, a live database). They do not count as changes, so they
-> never make the experts' review or the full test run look out of date.
+> never make the experts' review or the full test run look out of date. `test_times.json`
+> at the repository root is one of them by default; the entry `!test_times.json` turns that off.
 > When the feature's commit has landed, set `phase: done`: the gates then ignore this
 > file and read the next plan. Never before the commit.
 > Gates do nothing at all if this file is absent, so trivial work is unaffected.

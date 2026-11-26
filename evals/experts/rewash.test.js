@@ -56,8 +56,9 @@ test('V1 a volatile_paths file is left out of the changes and the fingerprint', 
   assert.notEqual(experts.fingerprint(dir), before, 'any other file still does');
 });
 
+// 5.3.0: the root test_times.json is volatile by default, so "not volatile" is said with the entry that turns that off.
 test('V1b without volatile_paths the same file counts, as before', () => {
-  const dir = repo();
+  const dir = repo(['volatile_paths: !test_times.json']);
   const before = experts.fingerprint(dir);
   fs.writeFileSync(path.join(dir, 'test_times.json'), '{"t": 5}\n');
   assert.notEqual(experts.fingerprint(dir), before);

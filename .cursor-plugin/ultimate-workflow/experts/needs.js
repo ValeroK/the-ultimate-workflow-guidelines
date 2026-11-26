@@ -67,6 +67,12 @@ function cardTests(all, tests, name) {
   return out;
 }
 
+/** The numbered lines of the goal section, as the ids a test may cite: `3.` there is G3. */
+function numberedGoals(planText) {
+  const section = /^##\s+Goal[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(String(planText || ''));
+  return section ? [...section[1].matchAll(/^(\d+)\.\s/gm)].map((m) => `G${m[1]}`) : [];
+}
+
 /** Why a citation list is not good: the ids that are no need, goal or line of the plan, or that nothing is cited. */
 function badCitations(proves, { needIds, planLines, planText }) {
   const ids = String(proves || '').split(/[\s,;]+/).filter(Boolean);
@@ -75,7 +81,9 @@ function badCitations(proves, { needIds, planLines, planText }) {
     if (needIds.includes(id)) return false;
     const n = /^L(\d+)$/.exec(id);
     if (n) return Number(n[1]) < 1 || Number(n[1]) > planLines;
-    return !(/^G\d+$/.test(id) && new RegExp(`^\\s*(?:[-*]\\s+)?\\**${id}(?![A-Za-z0-9])`, 'm').test(planText));
+    if (!/^G\d+$/.test(id)) return true;
+    if (new RegExp(`^\\s*(?:[-*]\\s+)?\\**${id}(?![A-Za-z0-9])`, 'm').test(planText)) return false;
+    return !numberedGoals(planText).includes(id);
   });
 }
 

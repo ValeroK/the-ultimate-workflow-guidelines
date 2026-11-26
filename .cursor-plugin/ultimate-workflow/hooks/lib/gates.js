@@ -212,6 +212,9 @@ function expertsGate(ev) {
  *   experts:      the domain experts reviewed exactly these changes, no open high finding (G6).
  *   memory:       this commit does not leave memory newly broken. Judged even for a documentation-only
  *                 commit.
+ *
+ * `planOnly` (the commit-plan command): the commit holds the plan file alone, so the confirmation and the memory are
+ * judged, and no test run and no review is asked.
  */
 function commitGate(ev) {
   if (ev && ev.couldNotCheck) return { allow: true, outcome: 'could-not-check', why: ev.couldNotCheck };
@@ -230,8 +233,8 @@ function commitGate(ev) {
   if (tests) missing.push(tests);
   // The unattended run reviews once, at its end: the card commit on the run branch leaves the experts part to that review.
   const deferExperts = Boolean(ev && ev.expertsDeferred && !exemptAll);
-  if (deferExperts) {
-    // nothing: reported as the deferred outcome below
+  if (deferExperts || (ev && ev.planOnly)) {
+    // nothing: deferred is reported as the outcome below, and a commit of the plan alone has nothing for the experts
   } else if (ev && ev.expertsError && !ev.skip) missing.push({ kind: 'experts', text: `Gate G6: ${ev.expertsError}. Run /ultimate-workflow:experts, then commit again.`, fix: '/ultimate-workflow:experts' });
   else {
     const verdict = expertsGate(ev);

@@ -138,7 +138,7 @@ function zipSize(root) {
   let raw = 0;
   let deflated = 0;
   for (const f of walk(root)) {
-    if (ZIP_EXCLUDED.includes(path.relative(root, f).split(path.sep)[0])) continue;
+    if (isTest(f) || ZIP_EXCLUDED.includes(path.relative(root, f).split(path.sep)[0])) continue;
     const buf = fs.readFileSync(f);
     raw += buf.length;
     deflated += zlib.deflateRawSync(buf).length + 100;

@@ -517,7 +517,7 @@ function confirmHash(text) {
  * `experts` is named only when a confirmed expert was taken away (the review may add to the line).
  */
 const SETTING_KEYS = ['test_command', 'volatile_paths', 'known_failures', 'full_suite_paths'];
-const PER_REPO_KEY = /^(test_command|test_related_command|volatile_paths|known_failures|full_suite_paths)@[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const PER_REPO_KEY = /^(setup|test_command|test_related_command|volatile_paths|known_failures|full_suite_paths)@[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const sha8 = (value) => crypto.createHash('sha256').update(String(value === undefined || value === null ? '' : value).trim()).digest('hex').slice(0, 8);
 
 /** The settings as they stand now, in the form `confirmed_settings:` records them. */
@@ -530,6 +530,8 @@ function settingsNow(text) {
   out.cards = cardsNow(text);
   // 5.2.0: the repositories of the plan and the commands of each (lib/repos.js). Recorded only when the plan has
   // them, so a plan of one repository has the record it always had.
+  // 5.3.0: the command that makes a fresh checkout able to run the tests. Recorded only when the plan has one.
+  if (String(data.setup || '').trim()) out.setup = sha8(data.setup);
   const perRepo = {};
   for (const k of Object.keys(data)) if (k === 'repos' || PER_REPO_KEY.test(k)) perRepo[k] = sha8(data[k]);
   if (Object.keys(perRepo).length > 0) out.perRepo = perRepo;
@@ -575,6 +577,7 @@ function settingsChanged(text) {
   if (!was || typeof was !== 'object') return [];
   const now = settingsNow(text);
   const changed = SETTING_KEYS.filter((k) => k in was && was[k] !== now[k]);
+  if (was.setup !== now.setup) changed.push('setup');
   const before = String(was.experts || '').split(',').filter(Boolean);
   const after = now.experts.split(',').filter(Boolean);
   if (before.some((n) => !after.includes(n))) changed.push('experts');
@@ -609,16 +612,92 @@ function checkConfirmed(text, { atCommit = false } = {}) {
   return { ok: true, hash: have, settingsChanged: settingsChanged(text) };
 }
 
+/**
+ * Whether a setting of the plan (`setup`, `volatile_paths`, or one with `@<name>`) is the one the record of the
+ * confirmation holds. A plan with no record, or a record with no such key, was never confirmed with it: no. It is asked
+ * for a setup command, which runs on the user's machine, and for `volatile_paths`, which the decisions check obeys.
+ */
+function settingConfirmed(text, key) {
+  const data = stateLib.parseFrontMatter(text).data || {};
+  try {
+    const was = JSON.parse(String(data.confirmed_settings || ''));
+    const record = key.includes('@') ? was.perRepo : was;
+    return Boolean(record) && record[key] === sha8(data[key]);
+  } catch {
+    return false;
+  }
+}
+
+/** `record` with the `setup@<name>` hashes of `from` (a per-repository map) in the place of its own. */
+function withRepoSetups(record, from) {
+  const isSetup = (k) => k.startsWith('setup@');
+  const perRepo = Object.fromEntries([...Object.entries(record.perRepo || {}).filter(([k]) => !isSetup(k)), ...Object.entries(from || {}).filter(([k]) => isSetup(k))]);
+  const next = { ...record, perRepo };
+  if (Object.keys(perRepo).length === 0) delete next.perRepo;
+  return next;
+}
+
 /** Turn the plan's `plan_confirmed: false` into true. Throws when the front matter has no such key. */
 function setConfirmed(text, key) {
   const fm = stateLib.splitFrontMatter(text);
   const line = new RegExp(`^${key}[ \\t]*:[ \\t]*(true|false)[ \\t]*$`, 'm');
   if (!fm || !line.test(fm.block)) throw new Error(`the document has no \`${key}:\` line in its front matter to confirm`);
   const next = fm.bom + fm.open + fm.block.replace(line, `${key}: true`) + fm.after;
+  const data = stateLib.parseFrontMatter(next).data || {};
+  let was = null;
+  try {
+    was = JSON.parse(String(data.confirmed_settings || ''));
+  } catch {}
+  if (!was || typeof was !== 'object') was = null;
+  // `setup:` and each `setup@<name>:` run on the user's machine, so their hashes are recorded only when the user
+  // confirms the plan. The tests confirmation can be run by code, and it keeps those hashes as they are.
+  if (key === 'plan_confirmed') {
+    const command = String(data.setup || '').trim();
+    const repoSetups = settingsNow(next).perRepo;
+    const names = (map) => Object.keys(map || {}).some((k) => k.startsWith('setup@'));
+    if (!command && !(was && was.setup) && !names(repoSetups) && !names(was && was.perRepo)) return next;
+    const record = withRepoSetups(was || {}, repoSetups);
+    if (command) record.setup = sha8(command);
+    else delete record.setup;
+    return setFrontLine(next, 'confirmed_settings', JSON.stringify(record));
+  }
   // The test plan is the second and last confirmation: what the user saw then is what the run builds.
   // The settings the hash leaves out are recorded with it, so a later change to one is shown.
   if (key !== 'tests_confirmed') return next;
-  return setFrontLine(setFrontLine(next, 'confirmed_hash', confirmHash(next)), 'confirmed_settings', JSON.stringify(settingsNow(next)));
+  const record = withRepoSetups(settingsNow(next), was && was.perRepo);
+  delete record.setup;
+  if (was && was.setup) record.setup = was.setup;
+  return setFrontLine(setFrontLine(next, 'confirmed_hash', confirmHash(next)), 'confirmed_settings', JSON.stringify(record));
+}
+
+/**
+ * The checks of a plan the user is about to confirm. It throws, with `refusal`, only for what run-start refuses
+ * (`checkMap`). It returns what is only reported. A plan with no needs and no cards has nothing for a run to build (the
+ * light tier), so neither applies to it.
+ */
+function checkBeforeConfirm(cwd, planText) {
+  const cardsLib = require('./cards.js');
+  if (cardsLib.parseCards(planText).length === 0 && cardsLib.parseNeeds(planText).needs.length === 0) return [];
+  const map = cardsLib.checkMap(planText);
+  if (!map.ok) {
+    const reason = map.reasons.join('; ');
+    throw Object.assign(new Error(`the plan is not confirmed, and nothing was written: run-start would refuse it. ${reason}`), { refusal: { ok: false, needs: 'map', reason } });
+  }
+  const reposLib = require('../lib/repos.js');
+  const { repos } = reposLib.resolve(cwd, planText);
+  const unread = [];
+  const listDir = (folder) => {
+    const dir = reposLib.fileOf(repos, folder);
+    if (dir === null) return [];
+    try {
+      return fs.readdirSync(dir);
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') unread.push(`the migrations in ${folder} were not checked: ${err.message}`);
+      return [];
+    }
+  };
+  const reports = cardsLib.cardReports(planText, { listDir, isTestPath: gates.isTestPath });
+  return [...reports, ...new Set(unread)];
 }
 
 /**
@@ -696,6 +775,8 @@ function present(opts) {
     text = require('../lib/plan-state.js').replaceSection(existing, replaceSection, text);
   }
   if (confirm) text = setConfirmed(text, confirm);
+  // Before anything is written: a refused plan leaves the file as it was.
+  const planReports = confirm === 'plan_confirmed' ? checkBeforeConfirm(cwd, text) : [];
   // A write over a plan must not lose a section the plan has (5.1.0): the Tests and Cards of a confirmed plan
   // went this way. --append and confirm in place cannot lose one; --replace says the smaller text is meant.
   if (!inPlace && !append && !replace && !replaceSection && /^PLAN-.+\.md$/i.test(path.basename(outFile)) && fs.existsSync(at(outFile))) {
@@ -724,7 +805,7 @@ function present(opts) {
       packWarnings = [];
     }
   }
-  return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...(packWarnings.length ? { packWarnings } : {}) };
+  return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...(packWarnings.length ? { packWarnings } : {}), ...(planReports.length ? { planReports } : {}) };
 }
 
 /** Add to a plan's experts. Returns what changed; a human's entries are always kept. */
@@ -814,7 +895,7 @@ function git(cwd, args) {
 const BASE_EXCLUDES = [':(exclude).ultimate-workflow', ':(exclude,glob)**/PLAN-*.md'];
 // The same diff text whatever the user's git config says (diff.noprefix, diff.mnemonicPrefix,
 // color.diff=always, an external diff tool): skill selection reads the a/ and b/ paths.
-const DIFF_FORMAT = ['--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'];
+const DIFF_FORMAT = ['--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
 const ignored = (p) => p.startsWith('.ultimate-workflow/') || /(^|\/)PLAN-[^/]*\.md$/.test(p);
 
 function hasHead(cwd) {
@@ -833,16 +914,100 @@ function hasHead(cwd) {
  * G7), reach no expert and pick no test. Comma-separated globs, `**` across folders.
  */
 function volatileExcludes(cwd, planFile = '') {
+  // The plan the caller was given, not whichever plan the pointer names: the evidence and the decision must judge one plan.
+  const { list, byDefault } = volatileEntries(volatileValue(cwd, planFile));
+  // With `[n]` git cannot read the default as the name of a folder too, so it leaves out the one file and nothing under it.
+  return [...list, ...(byDefault ? [`${DEFAULT_VOLATILE.slice(0, -1)}[${DEFAULT_VOLATILE.slice(-1)}]`] : [])].map((g) => `:(exclude,glob)${g}`);
+}
+
+/** The `volatile_paths` value of the plan the caller was given, or of the plan the pointer names. */
+function volatileValue(cwd, planFile = '') {
   let value = '';
   try {
-    // The plan the caller was given, not whichever plan the pointer names: the evidence and the decision must judge one plan.
     value = (planFile ? stateLib.parseFrontMatter(fs.readFileSync(path.resolve(cwd, planFile), 'utf8')).data : stateLib.readState(cwd).data).volatile_paths || '';
-  } catch {}
-  return String(value)
+  } catch {
+    return '';
+  }
+  return !planFile && defaultOffForRepo(cwd) ? [value, `!${DEFAULT_VOLATILE}`].join(',') : value;
+}
+
+/**
+ * Whether `cwd` is another repository of an active run whose plan turns the default off for it (`volatile_paths@<name>`).
+ * Its own folder holds no plan: the mark that run-start wrote there names the plan of the main repository.
+ */
+function defaultOffForRepo(cwd) {
+  let mark;
+  try {
+    mark = JSON.parse(fs.readFileSync(require('../lib/run-folder.js').activeFile(cwd), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!mark || !mark.main || !mark.plan) return false;
+  try {
+    const text = fs.readFileSync(mark.plan, 'utf8');
+    const here = fs.realpathSync(cwd);
+    const repo = require('../lib/repos.js').resolve(mark.main, text).repos.find((r) => r.name && r.dir === here);
+    return Boolean(repo) && !volatileEntries(stateLib.parseFrontMatter(text).data[`volatile_paths@${repo.name}`]).byDefault;
+  } catch {
+    // The plan of the mark cannot be read: the default stays, as in a folder with no run.
+    return false;
+  }
+}
+
+/** The one file that is volatile with no entry in the plan: the timing file at the top of a repository. */
+const DEFAULT_VOLATILE = 'test_times.json';
+
+/** The entries of a `volatile_paths` value. The entry `!test_times.json` turns the default off. */
+function volatileEntries(value) {
+  const all = String(value || '')
     .split(',')
-    .map((g) => g.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
-    .filter(Boolean)
-    .map((g) => `:(exclude,glob)${g}`);
+    .map((g) => g.trim().replace(/\\/g, '/').replace(/^(!?)\.\//, '$1'))
+    .filter(Boolean);
+  return { list: all.filter((g) => g !== `!${DEFAULT_VOLATILE}`), byDefault: !all.includes(`!${DEFAULT_VOLATILE}`) };
+}
+
+/**
+ * One `:(glob)` pattern of git as a regular expression: `**` crosses folders only when slashes or an end bound it. Git
+ * compares the text before the first wildcard as it is and matches only the rest, so a `**` there counts as at the start.
+ */
+function gitGlobRegExp(glob) {
+  let out = '';
+  const rest = glob.search(/[*?[\\]/);
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*') {
+      let end = i;
+      while (glob[end + 1] === '*') end++;
+      const bounded = end > i && (i === rest || glob[i - 1] === '/') && (end === glob.length - 1 || glob[end + 1] === '/');
+      if (bounded && end === glob.length - 1) out += '.*';
+      else if (bounded) {
+        out += '(?:.*/)?';
+        end++;
+      } else out += '[^/]*';
+      i = end;
+    } else if (c === '?') out += '[^/]';
+    else {
+      const set = c === '[' ? /^\[([!^]?)(\]?[^\]]*)\]/.exec(glob.slice(i)) : null;
+      if (set) {
+        out += `(?!/)[${set[1] ? '^' : ''}${set[2].replace(/[\\\]^]/g, '\\$&')}]`;
+        i += set[0].length - 1;
+      } else {
+        const literal = c === '\\' && i + 1 < glob.length ? glob[++i] : c;
+        out += literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      }
+    }
+  }
+  return new RegExp(`^${out}$`);
+}
+
+/**
+ * The one matcher of a `volatile_paths` value, for code that has a file name and does not ask git. It agrees with the
+ * `:(exclude,glob)` pathspec that volatileExcludes gives git: an entry also names, as written, a file or a whole folder.
+ */
+function volatileMatcher(value) {
+  const { list, byDefault } = volatileEntries(value);
+  const entries = list.map((g) => ({ g, re: gitGlobRegExp(g), folder: g.endsWith('/') ? g : `${g}/` }));
+  return (file) => (byDefault && file === DEFAULT_VOLATILE) || entries.some((e) => file === e.g || file.startsWith(e.folder) || e.re.test(file));
 }
 
 /**
@@ -868,14 +1033,14 @@ function mergeInfo(cwd, planFile = '') {
   try {
     const ex = [...BASE_EXCLUDES, ...volatileExcludes(cwd, planFile)];
     if (git(cwd, ['diff', '--name-only', '--diff-filter=U']).trim()) return null;
-    const unstaged = spawnSync('git', ['diff', '--quiet', '--', '.', ...ex], { cwd });
+    const unstaged = spawnSync('git', ['diff', '--quiet', '--no-ext-diff', '--no-textconv', '--', '.', ...ex], { cwd });
     if (unstaged.status !== 0) return null;
     const tree = git(cwd, ['write-tree']).trim();
     const headTree = git(cwd, ['rev-parse', 'HEAD^{tree}']).trim();
     const who = { GIT_AUTHOR_NAME: 'ultimate-workflow', GIT_AUTHOR_EMAIL: 'uw@localhost', GIT_COMMITTER_NAME: 'ultimate-workflow', GIT_COMMITTER_EMAIL: 'uw@localhost' };
     const probe = spawnSync('git', ['commit-tree', tree, '-p', 'HEAD', '-p', 'MERGE_HEAD', '-m', 'ultimate-workflow merge probe'], { cwd, encoding: 'utf8', env: { ...process.env, ...who } });
     if (probe.status !== 0) return null;
-    const shown = spawnSync('git', ['show', '--cc', '--format=', '--no-color', '--no-ext-diff', probe.stdout.trim(), '--', '.', ...ex], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    const shown = spawnSync('git', ['show', '--cc', '--format=', '--no-color', '--no-ext-diff', '--no-textconv', probe.stdout.trim(), '--', '.', ...ex], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
     if (shown.status !== 0) return null;
     const files = [...new Set([...shown.stdout.matchAll(/^diff --(?:cc|combined) (.+)$/gm)].map((m) => m[1]))];
     const vsHead = git(cwd, ['diff', '--name-only', '--cached', 'HEAD', '--', '.', ...ex]).split(/\r?\n/).filter(Boolean);
@@ -907,7 +1072,10 @@ function workingChanges(cwd, planFile = '') {
   // The names of files are read with -z and quotePath off: git otherwise writes a name with a non-ASCII byte, a quote
   // or a backslash in quotes with escapes, the file is then not found, and its content is read as "(unreadable)".
   const names0 = ([cmd, ...rest]) => git(cwd, ['-c', 'core.quotePath=false', cmd, '-z', ...rest]).split('\0').filter(Boolean);
-  const untracked = names0(['ls-files', '--others', '--exclude-standard', '--', '.', ...EXCLUDES]).filter((p) => !ignored(p));
+  // The unknown files are matched here: for them git also leaves out a whole folder that a glob such as `a/*` names,
+  // which it does not do for the files it knows.
+  const isVolatile = volatileMatcher(volatileValue(cwd, planFile));
+  const untracked = names0(['ls-files', '--others', '--exclude-standard', '--', '.', ...BASE_EXCLUDES]).filter((p) => !ignored(p) && !isVolatile(p));
   // New against HEAD and known to git: added to the index, or added with `git add -N`. One that was staged and then
   // deleted from the working tree is not listed (the diff is of the working tree).
   const added = heads ? names0(['diff', '--name-only', '--no-renames', '--diff-filter=A', 'HEAD', '--', '.', ...EXCLUDES]).filter((p) => !ignored(p)) : [];
@@ -1237,6 +1405,19 @@ function protocolText(pluginRoot = PLUGIN_ROOT) {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : '';
 }
 
+/** The added and removed lines of a diff. A changed line can look like a file header (`++ x`), so only the place says which it is. */
+function countChangedLines(diff) {
+  let inBody = false;
+  let count = 0;
+  for (const line of String(diff).split('\n')) {
+    if (line.startsWith('diff --git ')) inBody = false;
+    // The `+++` header ends the head of a file; a new file in the working tree has no `@@` line after it.
+    else if (!inBody) inBody = line.startsWith('+++ ');
+    else if (line.startsWith('+') || line.startsWith('-')) count += 1;
+  }
+  return count;
+}
+
 function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = false, feature = '', fromHeads = {} } = {}) {
   const changes = workingChanges(cwd);
   let diff = range === 'working' ? changes.diff : git(cwd, ['diff', ...DIFF_FORMAT, range]);
@@ -1292,7 +1473,9 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
     if (sel.skills.length > 0 || sel.dropped.length > 0) skills[e.name] = { skills: sel.skills, dropped: sel.dropped };
   }
   // The shared rules ride with the skills, because the workflow cannot read files (see protocolText).
+  const changedLines = countChangedLines(range === 'working' ? changes.diff : diff);
   return {
+    changedLines,
     // The files of the diff that was saved: for a range, the range's files, not whatever the working tree holds (fault 20).
     hash, range, diffFile, files: range === 'working' ? changes.files : change.files, available, skills: { ...skills, _protocol: protocolText(pluginRoot) },
     ...(skillProblems.length > 0 ? { skillProblems } : {}),
@@ -1618,6 +1801,20 @@ function commitEvidence(cwd, planFile, pluginRoot = PLUGIN_ROOT, options = {}) {
   }
 }
 
+/**
+ * What the commit decision needs for a commit that holds the plan file alone (`commit-plan`): the confirmation and the
+ * memory. The other changes of the folder are not in that commit, so no test run and no review is asked for them.
+ */
+function planCommitEvidence(cwd, planFile) {
+  try {
+    const rel = path.relative(cwd, path.resolve(cwd, planFile)).split(path.sep).join('/');
+    const memory = memoryEvidence(cwd, planFile, [rel]);
+    return { planOnly: true, confirmation: confirmationPart(cwd, planFile, { stage: 'feature' }), ...(memory ? { memory } : {}) };
+  } catch (err) {
+    return { couldNotCheck: `the commit evidence could not be gathered (${err.message})` };
+  }
+}
+
 // ---- phase scripts with their arguments built in ----
 
 /**
@@ -1813,6 +2010,7 @@ function runArgs(pluginRoot, cwd, args) {
   // A card run again within the plan (--resume without --accept on a held card) starts from its
   // tests, so it gets a plain pack, not one that needs a parked diagnosis.
   const resumeCard = args.resume && typeof args.resume.card === 'string' && !args.resume.rerun ? args.resume.card : '';
+  const gone = cardsLib.goneCards(all);
   const cards = all.map((c) => {
     const ownSection = autopilot.sections(planText).find((h) => /^card\s/i.test(h.title) && new RegExp(`^card\\s+${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'i').test(h.title));
     const tests = autopilot.testSection(planText, c.name, all.length);
@@ -1828,6 +2026,7 @@ function runArgs(pluginRoot, cwd, args) {
     }
     let preflight;
     if (c.committed) preflight = { ok: true, skipped: 'committed' };
+    else if (gone.has(c.name)) preflight = { ok: true, skipped: 'dropped' };
     else {
       try {
         preflight = autopilot.pack(cwd, { plan: args.plan, card: c.name, feature: args.feature, resume: resumeCard === c.name });
@@ -1835,7 +2034,7 @@ function runArgs(pluginRoot, cwd, args) {
         preflight = { ok: false, reason: `missing input: ${err.message}` };
       }
     }
-    return { name: c.name, title: c.title, paths: c.paths, depends: c.depends || [], carried: c.carried, experts, ownExperts: Array.isArray(c.experts), briefs: b, reviewSkills, preflight, ...(Array.isArray(args.verifyCards) && args.verifyCards.includes(c.name) ? { verify: true } : {}), ...(c.committed ? { committed: c.committed } : {}), ...(c.parked ? { parked: c.parked } : {}) };
+    return { name: c.name, title: c.title, paths: c.paths, depends: c.depends || [], carried: c.carried, experts, ownExperts: Array.isArray(c.experts), briefs: b, reviewSkills, preflight, ...(Array.isArray(args.verifyCards) && args.verifyCards.includes(c.name) ? { verify: true } : {}), ...(c.committed ? { committed: c.committed } : {}), ...(c.parked ? { parked: c.parked } : {}), ...(cardsLib.statusKind(c.status) === 'dropped' ? { dropped: true } : {}) };
   });
   const fwdPath = (p) => p.replace(/\\/g, '/');
   return {
@@ -2089,7 +2288,18 @@ function main(argv) {
       }
       return out(record(o.cwd, o.stage, result, { planFile: o.plan, pluginRoot: o.pluginRoot }));
     }
-    if (o.cmd === 'present') return out(present({ result: o.result, field: o.field, out: o.out || (o.confirm && !o.from && !o.result && o.plan ? o.plan : o.out), from: o.from, confirm: o.confirm, append: o.append, replace: o.replace, replaceSection: o.replaceSection || '', cwd: o.cwd }));
+    if (o.cmd === 'present') {
+      try {
+        out(present({ result: o.result, field: o.field, out: o.out || (o.confirm && !o.from && !o.result && o.plan ? o.plan : o.out), from: o.from, confirm: o.confirm, append: o.append, replace: o.replace, replaceSection: o.replaceSection || '', cwd: o.cwd }));
+      } catch (err) {
+        if (!err.refusal) throw err;
+        // One JSON line for a refused plan, and the same words on stderr as every other refusal.
+        out(err.refusal);
+        process.stderr.write(`experts.js: ${err.message}\n`);
+        process.exitCode = 2;
+      }
+      return undefined;
+    }
     if (o.cmd === 'plan-state') {
       if (!o.plan) fail('plan-state needs --plan <plan file>');
       return out(require('../lib/plan-state.js').planState(fs.readFileSync(path.resolve(o.cwd, o.plan), 'utf8')));
@@ -2203,12 +2413,15 @@ module.exports = {
   splitByFile,
   exportedNames,
   globToRegExp,
+  volatileMatcher,
   dependentsOf,
   computeDelta,
   keepFromLastCheck,
   stageScript,
   record,
   commitEvidence,
+  planCommitEvidence,
+  settingConfirmed,
   testsEvidence,
   assemblePhase,
   sharedSections,

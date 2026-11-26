@@ -11,6 +11,10 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
+const { realTreeAnswers } = require('./lib/run-harness.js');
+
+/** What the run writes into a file of a command step: the whole text between the markers. */
+const written = (prompt, file) => (new RegExp(`Write the file \\.ultimate-workflow/run/f/${file} with the Write tool\\.[^\\n]*\\n<<<CONTENT\\n([\\s\\S]*?)\\nCONTENT>>>`).exec(prompt) || [])[1];
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const RUN = path.join(PLUGIN, 'phases', 'run.js');
@@ -30,11 +34,19 @@ const steps = (...lines) => ({ outputs: lines.map((l) => ({ command: '', output:
  */
 function responder(o = {}) {
   const seen = [];
+  let lastFix = [];
   const fn = async (call) => {
     seen.push(call.label);
     const [who, role] = String(call.label).includes(':') ? call.label.split(':') : [call.label, ''];
-    if (role === 'run' && /^full-suite/.test(who)) return (o.fullRun && o.fullRun(who)) || { passed: true, failures: [], summary: 'full run passed' };
-    if (role === 'proof' && /^full-suite/.test(who)) return steps({ ok: true, current: true, passed: !(o.fullRun && o.fullRun(who).passed === false) });
+    // A failing run is made one more time (`<tag>-again`) before anything is changed: it answers as the run before it.
+    const base = who.replace(/-again$/, '');
+    if (role === 'run' && /^full-suite/.test(who)) return (o.fullRun && o.fullRun(base)) || { passed: true, failures: [], summary: 'full run passed' };
+    if (role === 'proof' && /^full-suite/.test(who)) return steps({ ok: true, current: true, passed: !(o.fullRun && o.fullRun(base).passed === false) });
+    if (role === 'diagnose' && /^full-suite/.test(who)) return { cause: 'the code of this branch', signature: 'full', suggestedFix: 'fix it', confidence: 'medium', kind: 'fix' };
+    // PLAN-run-faults.md, card 4: the steps around a fix. These fake runs have no tree, so what changed is what the fake fix says it edited.
+    if (role === 'tree-before') return steps({ ...realTreeAnswers().before, runFiles: [], held: [] });
+    if (role === 'tree-after') return steps({ ...realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
+    if (role === 'tree-hold') return steps({ ...realTreeAnswers().hold, held: [] });
     if (role === 'tests-before') return steps({ ok: true, files: 1 });
     if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: [], before: {} });
     if (role === 'write-tests') return { filesWritten: [`test/${who}.test.js`], testsFailAsExpected: true, summary: 'red' };
@@ -72,6 +84,10 @@ function responder(o = {}) {
     throw new Error(`unexpected agent ${call.label}`);
   };
   fn.seen = seen;
+  fn.fixed = (answer) => {
+    lastFix = (answer && answer.filesChanged) || [];
+    return answer;
+  };
   return fn;
 }
 
@@ -107,7 +123,7 @@ test('a card waits for its dependency even when the plan lists it first', async 
 // Decision 2 applied to the review (2026-11-09): run 4 ended with two confirmed medium review findings
 // in its own files, reported and left. A confirmed finding is now fixed, not only reported.
 test('a confirmed medium review finding in the run\'s files is fixed in the loop; a low one and one outside the run stay in the report', async () => {
-  const r = reviewRun({ reviewFindings: [
+  const r = reviewRun({ on: (c) => (c.label === 'review:paths' ? steps({ ok: true, names: ['src/1/x.js'] }) : undefined), reviewFindings: [
     { file: 'C:/proj/src/1/x.js', line: 3, what: 'unsafe integers rounded', howItFails: '2^53+1', confidence: 'medium' },
     { file: 'src/1/y.js', line: 1, what: 'style', howItFails: 'n/a', confidence: 'low' },
     { file: 'vendor/z.js', line: 1, what: 'not ours', howItFails: 'h', confidence: 'medium' },
@@ -863,7 +879,8 @@ test('one review: the review is recorded with run.json, and the result, the noti
   assert.match(result.summary, /Reviewed by the experts at head2: 1 finding open/);
   const finished = calls.find((c) => c.label === 'finished:notify');
   assert.match(finished.prompt, /Reviewed by the experts at head2: 1 finding open/);
-  assert.match(finished.prompt, /--action "read the report \(1 finding open\), then merge uw\/run\/f; before merging: experts\.js check --range abc1234\.\.head1"/);
+  assert.match(finished.prompt, /--action-file "\.ultimate-workflow\/run\/f\/finished-action\.txt"/);
+  assert.equal(written(finished.prompt, 'finished-action.txt'), 'read the report (1 finding open), then merge uw/run/f; before merging: experts.js check --range abc1234..head1');
 });
 
 test('one review: a confirmed finding is fixed in the loop, then ONE experts-only check covers the fix, with no second fix round', async () => {
@@ -896,7 +913,7 @@ test('one review: an expert that returns nothing is asked once more; after two n
   assert.match(b.result.reviewedText, /^NOT REVIEWED: quality returned nothing, also on the retry/);
   assert.equal(recordCalls(calls2).filter((c) => /--review/.test(c.prompt)).length, 0, 'an incomplete review does not move the reviewed head');
   const finished = calls2.find((c) => c.label === 'finished:notify');
-  assert.match(finished.prompt, /--action "do not merge yet: NOT REVIEWED/);
+  assert.match(written(finished.prompt, 'finished-action.txt'), /^do not merge yet: NOT REVIEWED/);
   assert.doesNotMatch(finished.prompt, /then merge uw\/run/);
 });
 
@@ -906,7 +923,7 @@ test('one review: a parked card means NOT REVIEWED with its reason and the card 
   const { result } = await run(baseArgs([card('1'), card('2')]), async (c) => { calls.push(c); return base(c); });
   assert.equal(result.review.ran, false);
   assert.match(result.reviewedText, /^NOT REVIEWED: waiting for 1/);
-  assert.match(calls.find((c) => c.label === 'finished:notify').prompt, /--action "settle 1: the report lists the command for each"/, 'a held card is the action; no merge advice');
+  assert.equal(written(calls.find((c) => c.label === 'finished:notify').prompt, 'finished-action.txt'), 'settle 1: the report lists the command for each', 'a held card is the action; no merge advice');
   const b2 = responder();
   const out = await run(baseArgs([card('1', { committed: true }), card('2', { committed: true })]), b2);
   assert.equal(out.result.reviewed.head, 'head2');
@@ -950,7 +967,7 @@ function reviewRun(o = {}) {
   const calls = [];
   const fn = async (c) => {
     calls.push(c);
-    if (isFixAgent(c)) return o.fix ? o.fix(c) : FIXED();
+    if (isFixAgent(c)) return base.fixed(o.fix ? o.fix(c) : FIXED());
     if (o.on) {
       const own = await o.on(c);
       if (own !== undefined) return own;
@@ -1052,12 +1069,12 @@ for (const row of [
     assert.match(fixes[0].prompt, /fails in the full run/);
     assert.match(fixes[0].prompt, /t > broken/);
     assert.ok(!r.calls.some((c) => /card-add/.test(c.prompt)) && !labels.some((l) => /^full-suite[^:]*:(setup|write-tests)$/.test(l)), 'no card for the failing run');
-    assert.strictEqual(fullRuns(labels).length, 2, `the suite runs again after the fix: ${labels.join(' ')}`);
+    assert.strictEqual(fullRuns(labels).length, 3, `the failing run, its rerun, and the run after the fix: ${labels.join(' ')}`);
     const firstFull = at(labels, /^full-suite[^:]*:run$/);
     const checks = labels.slice(firstFull).filter((l) => /^review-fixups:prepare$/.test(l));
     assert.strictEqual(checks.length, row.checkAgain ? 1 : 0, `${row.name}: ${labels.slice(firstFull).join(' ')}`);
-    assert.strictEqual(result.fullSuite.runs.length, 2);
-    assert.strictEqual(result.fullSuite.runs[1].passed, true);
+    assert.strictEqual(result.fullSuite.runs.length, 3);
+    assert.strictEqual(result.fullSuite.runs[2].passed, true);
   });
 }
 
@@ -1088,51 +1105,36 @@ test('a security-class fix that changes security settings is a decision, and the
   assert.strictEqual(result.reviewed.open, 1, 'the finding is open');
 });
 
-// --- PLAN-needs-driven-flow.md, fixup-4: a review-finding fix that does not resolve leaves nothing in the tree --------------
+// --- PLAN-run-faults.md, card 4: a review-finding fix that does not resolve is not reverted, and its edits are not committed ------
 
 const RED = (files) => ({ green: false, filesChanged: files, failureOutput: 'still failing', summary: 'red', tokens: 1 });
-const revertCalls = (r) => r.calls.filter((c) => c.label === 'review-fix:revert');
-const withRevert = (o) => reviewRun({ ...o, on: (c) => (c.label === 'review-fix:revert' ? steps({ ok: true }) : o.on ? o.on(c) : undefined) });
 
-test('a review-finding fix that stays red has its edits reverted before anything is committed', async () => {
-  const r = withRevert({ reviewFindings: [finding('src/1/x.js')], fix: () => RED(['src/1/x.js', 'src/1/new.js']) });
+test('a review-finding fix that stays red is not reverted, and its edits are named and not committed', async () => {
+  const r = reviewRun({ reviewFindings: [finding('src/1/x.js')], fix: () => RED(['src/1/x.js', 'src/1/new.js']) });
   const { result } = await run(baseArgs([card('1')]), r);
   assert.strictEqual(result.review.fixed.length, 0);
-  assert.strictEqual(revertCalls(r).length, 1, r.labels().join(' '));
-  assert.match(revertCalls(r)[0].prompt, /src\/1\/x\.js/);
-  assert.match(revertCalls(r)[0].prompt, /src\/1\/new\.js/);
+  assert.ok(!r.labels().some((l) => /revert/.test(l)), r.labels().join(' '));
+  assert.deepStrictEqual(result.uncommittedEdits, ['src/1/x.js', 'src/1/new.js']);
+  assert.match(result.stopped, /src\/1\/x\.js, src\/1\/new\.js/);
   assert.ok(!r.labels().includes('review-fix:commit'), 'nothing was fixed, so nothing is committed');
 });
 
-test('a review-finding fix that resolves is not reverted', async () => {
-  const r = withRevert({ reviewFindings: [finding('src/1/x.js')] });
-  await run(baseArgs([card('1')]), r);
-  assert.strictEqual(revertCalls(r).length, 0, r.labels().join(' '));
+test('a review-finding fix that resolves is committed and leaves nothing uncommitted', async () => {
+  const r = reviewRun({ reviewFindings: [finding('src/1/x.js')] });
+  const { result } = await run(baseArgs([card('1')]), r);
+  assert.strictEqual(result.uncommittedEdits, undefined);
   assert.ok(r.labels().includes('review-fix:commit'));
 });
 
-test('a failed fix is reverted before the next fix starts, and never reverts a file a fix that resolved changed', async () => {
-  const r = withRevert({
-    reviewFindings: [finding('src/1/x.js'), finding('src/1/y.js')],
-    fix: (c) => (/defect in src\/1\/x\.js/.test(c.prompt) ? FIXED(['src/1/x.js']) : RED(['src/1/x.js', 'src/1/y.js'])),
-  });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.strictEqual(result.review.fixed.length, 1);
-  assert.strictEqual(revertCalls(r).length, 1, r.labels().join(' '));
-  assert.match(revertCalls(r)[0].prompt, /src\/1\/y\.js/);
-  assert.ok(!/src\/1\/x\.js/.test(revertCalls(r)[0].prompt.split('\n').filter((l) => /node -e/.test(l)).join('\n')), 'the file of the fix that resolved is kept');
-  const labels = r.labels();
-  assert.ok(labels.indexOf('review-fix:commit') > labels.indexOf('review-fix:revert'), 'the commit comes after the revert');
-});
-
-test('a revert that did not succeed stops the run: the partial edits are still in the tree', async () => {
+test('no usable answer about the tree after a fix: nothing is committed, and the run stops', async () => {
   const r = reviewRun({
     reviewFindings: [finding('src/1/x.js')],
-    fix: () => RED(['src/1/x.js']),
-    on: (c) => (c.label === 'review-fix:revert' ? steps({ ok: false, reason: 'git failed' }) : undefined),
+    on: (c) => (c.label === 'review-fix:tree-after' ? steps({ ok: false, reason: 'git failed' }) : undefined),
   });
   const { result } = await run(baseArgs([card('1')]), r);
-  assert.match(String(result.stoppedBecause || JSON.stringify(result)), /could not be reverted/);
+  assert.ok(!r.labels().includes('review-fix:commit'), r.labels().join(' '));
+  assert.deepStrictEqual(result.review.fixed, []);
+  assert.match(String(result.stopped), /changed could not be read/);
 });
 
 // --- PLAN-needs-driven-flow.md, fixup-5: confirmed review findings ------------------------------------------------------------
@@ -1149,10 +1151,11 @@ test('a full-suite fix committed after a review that fixed nothing is recorded i
 });
 
 test('a cut of the full-suite failure output sent to the fix agent is stated, with the count of dropped characters', async () => {
-  const long = `${'x'.repeat(6000)}${'y'.repeat(1000)}`;
+  const long = `${'x'.repeat(3000)}${'y'.repeat(1000)}${'z'.repeat(3000)}`;
   const r = reviewRun({ fullRun: failsOnce(long), fix: () => FIXED(['src/1/x.js']) });
   await run(baseArgs([card('1')]), r);
   const prompt = r.fixCalls()[0].prompt;
-  assert.ok(!prompt.includes('y'.repeat(50)), 'the tail past 6000 characters is not sent');
-  assert.match(prompt, /\(cut: 1000 characters were dropped from the end\)/);
+  assert.ok(!prompt.includes('y'.repeat(50)), 'the middle past 6000 characters is not sent');
+  assert.ok(prompt.includes('x'.repeat(3000)) && prompt.includes('z'.repeat(3000)), 'the start and the end are sent');
+  assert.match(prompt, /\(cut: 1000 characters were dropped from the middle/);
 });

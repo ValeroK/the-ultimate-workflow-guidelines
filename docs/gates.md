@@ -111,6 +111,10 @@ They are **completely inert** in a repo with no `PRD.md` and no `PLAN-*.md`, so 
 
 Set `plan_confirmed` and `tests_confirmed` to `true` only after the user has actually confirmed that stage. They are not the model's to set, and setting one to clear a block defeats the only thing the gate does.
 
+## The unattended run: folder, setup, checks and notices (5.3.0)
+
+The run works in its own worktree beside the repository, and its commands stop in any other folder. Run start checks the git identity, `setup:` and `setup@<name>:`, and folder links into another checkout. The confirmation refuses a plan that run start would refuse. The decisions check lists what it did not read. A held decision and a stop send a desktop notice when they happen, and one notice comes at the end. Details: `phases/run.md` in the plugin.
+
 ## Why it is on by default
 
 In 3.x the gates were opt-in, because a default-on mechanism that fails open invisibly is worse than an opt-in one somebody chose: a hook that never loaded, a hook that crashed, and a hook that correctly allowed everything all look identical from outside. 4.1.0 turned them back on once a silent no-op could be made visible, and real runs showed agents drifting off the workflow when nothing held them to it. 5.0.0 kept that and removed everything that blocked during work: thirteen checks became one, because blocks during work stopped sessions for things they did not do or could not fix.

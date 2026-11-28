@@ -6,7 +6,7 @@ export const meta = {
   phases: [
     { title: 'Tests', detail: 'write them, and confirm they fail' },
     { title: 'Implement', detail: 'the smallest change that makes them pass' },
-    { title: 'Verify', detail: 'run, diagnose in a clean context, retry, escalate at the cap' },
+    { title: 'Verify', detail: 'run, diagnose in a clean context, retry, escalate when the same tests keep failing after a root-cause analysis' },
   ],
 }
 
@@ -16,10 +16,12 @@ export const meta = {
 //
 // Two things make the loop safe rather than a way to burn tokens on thrashing:
 //
-// A hard cap. Three failing rounds and it stops and hands the problem back,
-// because a fourth attempt after three failures is not converging on anything,
-// it is guessing. MAST puts "unaware of termination conditions" at 12.4% of
-// multi-agent failures; this is that condition, stated.
+// A stated end. With a feature, `experts.js loop-step` judges every round (rule 11
+// of memory/holds.md): at the first repeat of the failing tests their root cause
+// is analysed, and the build stops when tests seen before fail again after that
+// (or after five rounds whose failing tests code cannot name). With no
+// feature it stops after three failing rounds. MAST puts "unaware of termination
+// conditions" at 12.4% of multi-agent failures; this is that condition, stated.
 //
 // Diagnosis in a clean context. The agent that just failed three times has a
 // window full of its own wrong theories. A fresh reader gets the failure output
@@ -29,7 +31,7 @@ export const meta = {
 const planFile = (args && args.plan) || ''
 const command = (args && args.command) || ''
 // 5.3.0: the feature and the command line of experts.js. With both, every round is judged by `experts.js loop-step`
-// (the same as the unattended run); without them the loop keeps its own cap, as before.
+// (the same as the unattended run); without them the loop stops after three rounds.
 const feature = String((args && args.feature) || '')
 const cli = String((args && args.cli) || '')
 if ((feature || cli) && !(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(feature) && cli)) {
@@ -74,6 +76,8 @@ const locate = planFile
 
 // @shared build-model
 
+// @shared hold-words
+
 // @shared build-loop
 
 // One agent runs the loop commands and copies each one's JSON line back.
@@ -104,7 +108,7 @@ return await buildLoop({
   verify,
   command,
   resume,
-  loop: feature ? { cli, feature, card: 'build', kind: 'task', steps: runSteps } : null,
+  loop: feature ? { cli, feature, plan: planFile, card: 'build', kind: 'task', steps: runSteps } : null,
   implementerModel: IMPLEMENTER_MODEL,
   diagnoserModel: DIAGNOSER_MODEL,
   briefsLoaded: briefs.map((b) => b.name),

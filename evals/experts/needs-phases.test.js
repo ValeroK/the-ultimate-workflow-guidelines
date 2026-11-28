@@ -114,13 +114,13 @@ test('feature.md, SessionStart reminder, SKILL.md and Cursor rule state diagnose
 // --- the tests phase, G11 and G12 --------------------------------------------------------------------------------------
 
 /** Runs the tests phase with a drafter that returns `draft`, and an expert (quality) whose agent returns `cases`. */
-async function testsPhase({ draft = {}, cases = [], gaps = false } = {}) {
+async function testsPhase({ draft = {}, cases = [] } = {}) {
   const args = { plan: 'PLAN-x.md', available: experts.list(PLUGIN).experts, experts: [], expertsDir: path.join(PLUGIN, 'experts'), skills: {} };
   return loadWorkflow(path.join(PLUGIN, 'phases', 'tests.js'))(args, (call) => {
     if (call.label === 'draft') return { testsMarkdown: '## Tests\n', testCommand: 'node --test', expectedTestNames: [], ...draft };
     if (call.label === 'merge') return { testsMarkdown: '## Tests\n', testCommand: 'node --test', expectedTestNames: [], changesMade: [], gapsDeclined: [], ...draft };
     if (call.label === 'tests:quality') return { summary: 'quality', cases };
-    return { angleVerdict: 'x', gaps: gaps ? [{ gap: 'g', passingImplementation: 'w' }] : [] };
+    return { angleVerdict: 'x', gaps: [] };
   });
 }
 
@@ -144,35 +144,6 @@ test('tests phase prompt makes each expert case cite a need, goal or plan line a
   assert.ok(!md.includes('uncited case'), 'a case that cites nothing is dropped');
   assert.ok(!md.includes('no risk case'), 'a case with no risk is dropped');
   assert.strictEqual(out.result.expertLane.casesAdded.quality, 10);
-});
-
-test('the tests command confirms by command when tests-check passes and no decision gap is open, and asks the user when one is', async () => {
-  const stopClasses = ['dependency', 'schema', 'external-service', 'security', 'contradiction'];
-  // An empty list lets the session continue.
-  const none = await testsPhase({ draft: { decisionGaps: [] } });
-  assert.deepStrictEqual(none.result.decisionGaps, []);
-  assert.strictEqual(none.result.askUser, false);
-  // A gap that is not in a stop class (a style choice, a name) does not stop; the same on the merge path.
-  for (const gaps of [false, true]) {
-    const soft = await testsPhase({ gaps, draft: { decisionGaps: [{ gap: 'which name for the helper', kind: 'name' }, { gap: 'tabs or spaces', kind: 'style' }] } });
-    assert.strictEqual(soft.result.decisionGaps.length, 2, `merge path ${gaps}`);
-    assert.strictEqual(soft.result.askUser, false, `merge path ${gaps}`);
-    // A gap in a stop class makes the session stop and ask.
-    for (const kind of stopClasses) {
-      const hard = await testsPhase({ gaps, draft: { decisionGaps: [{ gap: 'which name for the helper', kind: 'name' }, { gap: `needs a ${kind} decision`, kind }] } });
-      assert.strictEqual(hard.result.askUser, true, `${kind}, merge path ${gaps}`);
-      assert.strictEqual(hard.result.decisionGaps.length, 2);
-    }
-  }
-  // The two commands say so, in the words the test plan names.
-  const tests = read('commands/tests.md').split(/\s+/).join(' ');
-  const feature = read('commands/feature.md').split(/\s+/).join(' ');
-  for (const [name, text] of [['tests.md', tests], ['feature.md', feature]]) {
-    assert.match(text, /tests confirmed by code/, name);
-    assert.match(text, /tests-check/, name);
-    assert.match(text, /decisionGaps/, name);
-  }
-  assert.match(tests, /present --confirm tests_confirmed/);
 });
 
 // --- red-first (G10) ---------------------------------------------------------------------------------------------------

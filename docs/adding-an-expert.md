@@ -35,16 +35,16 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
             each selected expert with a plan stage gets its chosen skills pasted in and
             adds constraints, risks, questions
             the input is written into the plan under "Expert input"; you confirm the plan
+            of larger work
  /tests     the plan's experts with a tests stage, plus any marked always: [tests]
             (quality), add cases; each gets the skills code chose from the plan
-            you confirm the tests
+            code confirms the tests; you get only big questions
  /build     the implementer is told the Expert input is binding. Experts do not write code.
             every expert that declares a build stage gives the implementer a short standing
             brief, on every build, selected or not, plus the skills code chose from the plan.
             A brief whose build.md lists no `always` skill (devops) joins only when the plan
             selects one of its skills. It says how to write, never what to build.
- commit     with the gates on (the default, G6): no source edit until the plan records which
-            experts apply (experts: [] counts), and no commit until
+ commit     with the gates on (the default, G6): no commit until
             /ultimate-workflow:experts (or /review) has run:
             ask again (model) against the real diff; the answer can only ADD experts
             every selected expert with a review stage, plus quality whenever a test file
@@ -52,12 +52,12 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
             diff and reviews it, also against what it required at planning time
             evidence is recorded against a fingerprint of the changes; any later change
             makes it stale
-            a high-confidence finding stays OPEN until it is resolved: fixed (the next
-            review no longer reports it) or dismissed by the user, with their reason.
-            The commit gate refuses while one is open.
+            a blocking finding (high confidence and high severity) stays OPEN until it
+            is repaired (the next review no longer reports it) or dismissed by the user,
+            with their reason. The commit gate refuses while one is open.
 ```
 
-**Raised, then resolved.** A finding is high-confidence when the expert rates it so, and it counts as open when the skeptic confirmed it or never ruled on it. The agent must tell the user about each open finding and wait for a decision. It cannot dismiss one itself: the gate's message says so, and the dismissal (`experts.js resolve --id ... --reason ...`) keeps the reason it was given. That the agent obeys is a rule in the command, not something the gate can check; the gate can only check that a dismissal exists. Findings below high confidence are reported and do not block.
+**Raised, then resolved.** A finding blocks when it has high confidence and high severity (a missing or unknown value on one scale blocks too), and it counts as open when the skeptic confirmed it or never ruled on it. The agent repairs it without a question and asks only to leave it open. It cannot dismiss one itself: the gate's message says so, and the dismissal (`experts.js resolve --id ... --reason ...`) keeps the reason it was given. That the agent obeys is a rule in the command, not something the gate can check; the gate can only check that a dismissal exists. Other findings are reported and do not block.
 
 Everything that decides is code: what experts exist (the agents folder is scanned), that the answer only adds, that unknown names are dropped, that an expert ran (an evidence file exists), that the evidence matches the current changes. Everything that judges is a model.
 

@@ -474,7 +474,6 @@ test('a deletion or rename that the work made is committed with no stop and name
 const PROTECTED = [
   { kind: 'schema', file: 'db/migrate/001_init.sql', to: 'db/migrate/001_start.sql' },
   { kind: 'security', file: 'config/auth-policy.json', to: 'config/access-policy.json' },
-  { kind: 'dependency', file: 'requirements.txt', to: 'requirements-prod.txt' },
 ];
 const PROTECTED_FILES = Object.fromEntries(PROTECTED.map((p) => [p.file, 'requests==1.0\n']));
 
@@ -494,7 +493,7 @@ function decided({ files = PROTECTED_FILES, file, to = '', extra = '', stage = f
 }
 const aboutFile = (list, file) => list.filter((d) => d.what.endsWith(` ${file}`));
 
-test('a deleted or renamed schema, security configuration or manifest with no plan line still holds the card, and with a plan line does not', () => {
+test('a deleted or renamed migration or security configuration with no plan line still holds the card, and with a plan line does not', () => {
   for (const p of PROTECTED) {
     for (const to of ['', p.to]) {
       for (const stage of to ? [false, true] : [false]) {
@@ -532,11 +531,10 @@ test('a plan line that names a file but does not say to delete it does not appro
 });
 
 test('naming a protected file in the plan does not approve its deletion or rename', () => {
-  const files = { 'config/settings-policy.json': '{"a":1}\n', 'db/migrate/001_init.sql': 'create table a;\n', 'requirements.txt': 'requests==1.0\n' };
+  const files = { 'config/settings-policy.json': '{"a":1}\n', 'db/migrate/001_init.sql': 'create table a;\n' };
   const cases = [
     { file: 'config/settings-policy.json', to: 'config/other-policy.json', kind: 'security', line: 'Add a field to settings-policy.json' },
     { file: 'db/migrate/001_init.sql', to: 'db/migrate/001_start.sql', kind: 'schema', line: 'Read db/migrate/001_init.sql before the change' },
-    { file: 'requirements.txt', to: 'requirements-prod.txt', kind: 'dependency', line: 'Read requirements.txt before the change' },
   ];
   for (const c of cases) {
     for (const to of ['', c.to]) {
@@ -545,8 +543,8 @@ test('naming a protected file in the plan does not approve its deletion or renam
     }
   }
   // A line with delete for one file only releases that file and no other.
-  const world = h.createWorld({ files, plan: h.planText({ front: SUITE_FRONT, cards: [card('a')], extra: 'Delete requirements.txt.\n\nRead db/migrate/001_init.sql before the change' }) });
-  world.main.remove('requirements.txt');
+  const world = h.createWorld({ files, plan: h.planText({ front: SUITE_FRONT, cards: [card('a')], extra: 'Delete config/settings-policy.json.\n\nRead db/migrate/001_init.sql before the change' }) });
+  world.main.remove('config/settings-policy.json');
   world.main.remove('db/migrate/001_init.sql');
   const two = world.cli(['decisions', '--plan', 'PLAN-f.md', '--card', 'a']).json;
   assert.deepStrictEqual(two.major.map((d) => d.what), ['deleted the schema or migration db/migrate/001_init.sql'], JSON.stringify(two));
@@ -567,16 +565,22 @@ test('the run fields of a card do not approve a deletion, and an accepted decisi
   held.main.write('PLAN-f.md', plan);
   const again = held.world.cli(['decisions', '--plan', 'PLAN-f.md', '--card', 'a']).json;
   assert.strictEqual(aboutFile(again.major, p.file).length, 1, JSON.stringify(again));
-  held.main.write('PLAN-f.md', `${held.main.read('PLAN-f.md')}\n## Decisions\n\n- Accepted during the run for card a: - security: deleted the security or permission configuration ${p.file}\n`);
+  const decision = `- security: deleted the security or permission configuration ${p.file}`;
+  const heldPlan = held.main.read('PLAN-f.md');
+  // The same line written by hand is no acceptance.
+  held.main.write('PLAN-f.md', `${heldPlan}\n## Decisions\n\n- Accepted during the run for card a: ${decision}\n`);
+  assert.strictEqual(aboutFile(held.world.cli(['decisions', '--plan', 'PLAN-f.md', '--card', 'a']).json.major, p.file).length, 1);
+  held.main.write('PLAN-f.md', heldPlan);
+  require(path.join(h.PLUGIN, 'experts', 'autopilot.js')).acceptDecision(held.main.dir, 'PLAN-f.md', { name: 'a', decision });
   assert.deepStrictEqual(held.world.cli(['decisions', '--plan', 'PLAN-f.md', '--card', 'a']).json.major, []);
 });
 
 // ---- the build prompts ----
 
-const EXCEPTION = /deleting or renaming a schema or migration, a security (or permission )?configuration or a dependency manifest with no plan line that says to remove, rename, drop, delete or replace that file/;
-/** The words that say what is major: from "Major:" (or the schema's "True for") to the end of that sentence. */
+const EXCEPTION = /deleting or renaming a migration or a sensitive file with no plan line that says to remove, rename, drop, delete or replace that file/;
+/** The words that give the examples of major: from "Examples of major:" to the end of that sentence. */
 const majorList = (text) => {
-  const m = /(?:Major: |True for )([^.]*)/.exec(text);
+  const m = /Examples of major: ([^.]*)/.exec(text);
   assert.ok(m, `no list of what is major in: ${text.slice(0, 200)}`);
   return m[1];
 };
@@ -626,11 +630,15 @@ test('the build prompts do not call a needed deletion or a file outside the card
       assert.doesNotMatch(majorList(text), /outside|delet|renamed file/i, `${c.label} ${where}`);
       assert.match(text, EXCEPTION, `${c.label} ${where}`);
       assert.match(text, /a file outside the (card|paths of the card)[^.]*(is|are) not major/i, `${c.label} ${where}`);
+      // 2026-11-26, the user: a function the plan does not state may change; the plan is the high-level view.
+      assert.doesNotMatch(majorList(text), /export|public interface|function/i, `${c.label} ${where}`);
+      assert.match(text, /adding, changing, removing or renaming a function or an exported name that the work needs is not major/i, `${c.label} ${where}`);
     }
   }
-  // (guard) The fix of a failing full run keeps its rule about a file the branch did not change.
+  // Rule 25: the fix of a failing full run may change a file the branch did not change, and says why.
   const fullFix = builders.find((c) => c.label.startsWith('full-suite:fix-'));
-  assert.match(fullFix.prompt, /Change only files this branch changed \(.*\) or the tests of a card; when the fix needs another file, change nothing and report it as a major decision\./);
+  assert.match(fullFix.prompt, /This branch changed these files: src\/a\.js.*List in extraFiles each other file you change, with the reason\./);
+  assert.doesNotMatch(fullFix.prompt, /change nothing and report it as a major decision/);
 });
 
 // ---- the first start ----

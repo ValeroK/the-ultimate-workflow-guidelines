@@ -126,21 +126,24 @@ function hook(dir, payload) {
   const r = spawnSync(process.execPath, [GATE], { input: JSON.stringify({ cwd: dir, ...payload }), encoding: 'utf8', env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on' } });
   return r.stdout ? JSON.parse(r.stdout) : null;
 }
-const commitReason = (dir) => {
+// All the hook says on a commit: the reason of a refusal, or the context of an allow.
+const commitSaid = (dir) => {
   const out = hook(dir, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git commit -m x' } });
-  return (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecisionReason) || '';
+  const own = (out && out.hookSpecificOutput) || {};
+  return own.permissionDecisionReason || own.additionalContext || '';
 };
+const TESTS_WARNING = /Commit check warning, Missing or old full test result/;
 
-test('end to end: related runs do not allow a commit; a full run does; an edit after it does not', () => {
+test('end to end: related runs leave the warning by hand; a full run ends it; an edit after it brings it back', () => {
   const dir = repo();
   edit(dir);
   run(dir);
-  assert.match(commitReason(dir), /Gate G7: no passing full test suite run/);
-  assert.match(commitReason(dir), /verify\.js" --full/);
+  assert.match(commitSaid(dir), /only the related tests ran/);
+  assert.match(commitSaid(dir), /verify\.js" --full/);
   run(dir, ['--full']);
-  assert.doesNotMatch(commitReason(dir), /Gate G7/);
+  assert.doesNotMatch(commitSaid(dir), TESTS_WARNING);
   edit(dir);
-  assert.match(commitReason(dir), /Gate G7: the changes have changed since/);
+  assert.match(commitSaid(dir), /the last passing full test run is old/);
 });
 
 test('end to end: the configured command typed directly is recorded as a full run; a narrowed one is not', () => {
@@ -150,14 +153,14 @@ test('end to end: the configured command typed directly is recorded as a full ru
   assert.equal(record(dir), null);
   hook(dir, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'node full.js' }, tool_response: { success: true } });
   assert.equal(record(dir).passed, true);
-  assert.doesNotMatch(commitReason(dir), /Gate G7/);
+  assert.doesNotMatch(commitSaid(dir), TESTS_WARNING);
 });
 
-test('a commit that changes only requirements.txt is not docs-only: it needs the full run', () => {
+test('a commit that changes only requirements.txt is not docs-only: it asks for the full run', () => {
   const dir = repo();
   fs.writeFileSync(path.join(dir, 'requirements.txt'), 'requests==2.0\n');
-  assert.match(commitReason(dir), /Gate G7/);
+  assert.match(commitSaid(dir), TESTS_WARNING);
   const docs = repo();
   fs.writeFileSync(path.join(docs, 'NOTES.md'), 'note\n');
-  assert.doesNotMatch(commitReason(docs), /Gate G7/);
+  assert.doesNotMatch(commitSaid(docs), TESTS_WARNING);
 });

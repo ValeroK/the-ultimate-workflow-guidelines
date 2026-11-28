@@ -22,11 +22,11 @@ test('the feature command names the three tiers and runs the phases through thei
   assert.match(FEATURE, /\$\{CLAUDE_PLUGIN_ROOT\}\/commands\//);
 });
 
-test('the feature command keeps both confirmations as stops and never runs a script itself', () => {
-  assert.equal((FEATURE.match(/Stop for the user's confirmation of the plan/g) || []).length, 2);
-  // G11: the tests are confirmed by code; the Tests section stops only when tests-check fails or a gap needs a human.
-  assert.equal((FEATURE.match(/Stop for the user's confirmation of the Tests section/g) || []).length, 1);
-  assert.match(FEATURE, /only when `tests-check` fails or a `decisionGaps` entry needs a human/);
+test('the feature command keeps the plan of larger work as a stop and never runs a script itself', () => {
+  // Rule 1: only the full flow lists the confirmation of the plan as a stop.
+  assert.equal((FEATURE.match(/Stop for the user's confirmation of the plan/g) || []).length, 1);
+  // Rule 4: the tests are confirmed by code.
+  assert.doesNotMatch(FEATURE, /Stop for the user's confirmation of the Tests section/);
   assert.match(FEATURE, /tests confirmed by code/);
   assert.match(FEATURE, /never yours/);
   assert.doesNotMatch(FEATURE, /script --phase/);
@@ -79,7 +79,8 @@ test('no doc still says the gates are opt-in or off by default', () => {
 // 4.1.1: related tests while working, the full suite at the end of a build and before a commit.
 test('T26 the docs say related tests while working and a full run before a commit (G7)', () => {
   const gatesDoc = read('docs/gates.md');
-  assert.match(gatesDoc, /^\| G7 \| No `git commit` until a passing FULL test run/m);
+  // 5.3.0 (rule 28): the full run warns by hand and is required for a commit of the run.
+  assert.match(gatesDoc, /^\| G7 \| Tests: \*\*warns\*\* when no passing full run covers these changes[^\n]*\| \*\*Refuses\.\*\*/m);
   assert.match(gatesDoc, /related tests/); // 5.0.0: the G3 row is gone; the related-tests table is in "Which tests run when"
   assert.match(gatesDoc, /^### Which tests run when/m);
   assert.match(read(P + 'skills/the-ultimate-workflow-guidelines/SKILL.md'), /verify\.js --full/);

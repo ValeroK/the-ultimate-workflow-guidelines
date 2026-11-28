@@ -165,17 +165,20 @@ const hook = (dir, command) => {
     env: { ...process.env, ...NO_ID, ULTIMATE_WORKFLOW_GATES: 'on' },
   });
   const out = r.stdout ? JSON.parse(r.stdout) : null;
-  return (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecisionReason) || '';
+  const own = (out && out.hookSpecificOutput) || {};
+  // What the hook says: the reason of a refusal, or the context of an allow (by hand the test check only warns).
+  return own.permissionDecisionReason || own.additionalContext || '';
 };
+const TESTS_WARNING = /Commit check warning, Missing or old full test result/;
 const runVerify = (dir) => spawnSync(process.execPath, [VERIFY, '--full'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...NO_ID } });
 
 test('T4 committing a clean merge needs a passing full test run on the merged tree, and no experts', () => {
   const dir = mergeRepo();
-  assert.match(hook(dir, 'git commit -m merge'), /Gate G7/, 'no full run yet');
+  assert.match(hook(dir, 'git commit -m merge'), TESTS_WARNING, 'no full run yet');
   assert.equal(runVerify(dir).status, 0);
   assert.equal(hook(dir, 'git commit -m merge'), '', 'the full run covers the merged tree: allowed, so G6 did not hold it either');
   fs.appendFileSync(path.join(dir, 'src', 'f4.js'), '// edited after the full run\n');
-  assert.match(hook(dir, 'git commit -m merge'), /Gate G[67]/, 'an edit after the run is refused again');
+  assert.match(hook(dir, 'git commit -m merge'), /Gate G6|Missing or old full test result/, 'an edit after the run is seen again');
 });
 
 test('T4b a full run on one merge does not cover a different merge whose combined diff is also empty', () => {
@@ -189,7 +192,7 @@ test('T4b a full run on one merge does not cover a different merge whose combine
   git(dir, 'checkout', '-q', 'rewash');
   startMerge(dir, 'main');
   assert.deepEqual(withoutIdentity(() => experts.workingChanges(dir)).files, [], 'another clean merge: still nothing new for the experts');
-  assert.match(hook(dir, 'git commit -m merge'), /Gate G7/, 'but its tree was never tested');
+  assert.match(hook(dir, 'git commit -m merge'), TESTS_WARNING, 'but its tree was never tested');
 });
 
 test('T5 a merge that changes nothing in the tree, or only documents, is not held by G7', () => {
@@ -241,7 +244,7 @@ test('T9 the stale-evidence refusals carry the volatile_paths hint; the never-ch
   assert.match(gates.commitGate(stale).reason, /volatile_paths/);
   assert.match(gates.commitGate(stale).reason, /have not been re-checked against these changes/);
   assert.doesNotMatch(gates.commitGate({ ...stale, recheck: null }).reason, /volatile_paths/);
-  const moved = gates.commitGate({ skip: 'x', tests: { command: 'node full.js', script: '', hash: 'h2', record: { mode: 'full', passed: true, fingerprint: 'h1' } } });
+  const moved = gates.commitGate({ run: true, skip: 'x', tests: { command: 'node full.js', script: '', hash: 'h2', record: { mode: 'full', passed: true, fingerprint: 'h1' } } });
   assert.match(moved.reason, /volatile_paths/);
 });
 

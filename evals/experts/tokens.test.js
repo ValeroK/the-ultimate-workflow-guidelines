@@ -43,6 +43,8 @@ function noisyRepo(fail) {
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
   fs.writeFileSync(path.join(dir, 'PLAN-x.md'), '---\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node suite.js\n---\n');
+  // A failure of changed source is the change's own: on an untouched tree it would be recorded as old (rule 9).
+  if (fail) fs.writeFileSync(path.join(dir, 'change.js'), 'exports.changed = true;\n');
   return dir;
 }
 const run = (dir, env = {}) => spawnSync(process.execPath, [VERIFY, '--full'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });

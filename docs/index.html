@@ -150,7 +150,7 @@
     <tr><td><code>build</code></td><td>Writes the tests, proves they fail, implements, loops to green</td><td><strong>Yes</strong></td></tr>
     <tr><td><code>review</code></td><td>Four reviewers, then a skeptic who tries to disprove each finding</td><td>No</td></tr>
     <tr><td><code>harvest</code></td><td>Works out which lessons from this feature are worth keeping</td><td>No</td></tr>
-    <tr><td><code>run</code></td><td>After the two confirmations, builds, checks and commits every card of the plan unattended on its own branch, parks what it cannot finish, then reviews and harvests</td><td>Yes</td></tr>
+    <tr><td><code>run</code></td><td>After the plan is confirmed, builds, checks and commits every card of the plan unattended on its own branch, parks what it cannot finish, then reviews and harvests</td><td>Yes</td></tr>
   </tbody>
 </table>
 
@@ -167,11 +167,11 @@
 <pre>/plan     the plan is drafted
           a model is asked which of the available experts apply
           each expert chosen adds constraints, risks and questions to the plan
-          YOU confirm the plan, expert input included
+          YOU confirm the plan, expert input included (larger work)
              |
 /tests    the same experts, plus quality (it always joins), add the test cases
           their domain needs
-          YOU confirm the tests
+          code confirms the tests; you get only big questions
              |
 /build    the implementer treats the expert input as requirements, and gets the
           developer and quality briefs on every build (how to write, never what to
@@ -180,10 +180,10 @@
 commit    with the gates on, refused until /ultimate-workflow:experts has run:
             the question is asked again against the real diff (it can only ADD experts)
             each expert reviews the diff, and checks it against what it required in the plan
-            a high-confidence finding stays open until it is fixed, or YOU dismiss it
+            a high-confidence, high-severity finding blocks until repaired, or YOU dismiss it
             any change after the review makes the evidence stale, so it runs again</pre>
 
-<p>Ask for an order lookup route and the plan comes back with a security section: support staff are not let through, as the invoice route does, because an order carries a shipping address. Ask for a button colour and no expert is involved. If the code later copies the invoice route&rsquo;s admin bypass, the review names it as a requirement the code does not honour, and the commit stays refused until you decide.</p>
+<p>Ask for an order lookup route and the plan comes back with a security section: support staff are not let through, as the invoice route does, because an order carries a shipping address. Ask for a button colour and no expert is involved. If the code later copies the invoice route&rsquo;s admin bypass, the review names it as a requirement the code does not honour, and a blocking finding of that kind keeps the commit refused until it is repaired or you say to leave it open.</p>
 
 <p><strong>Code decides</strong> which experts exist, that the answer can only add, that an expert actually ran, and whether the commit is allowed. <strong>A model decides</strong> which experts apply, what they advise, and what the review finds. The gate guarantees the question is asked. It cannot guarantee the answer is right.</p>
 
@@ -392,7 +392,7 @@ commit    with the gates on, refused until /ultimate-workflow:experts has run:
 
 <p>Cursor keeps most of what matters: separate jobs, a clean context each time, and only one of them able to write. What it loses is the guarantee, and its rule file says so plainly rather than implying otherwise.</p>
 
-<p>There is an enforcement layer for Claude Code, which blocks an edit before the plan is confirmed, a commit before the domain experts have reviewed it, and so on. It is <strong>on by default</strong> since 4.1.0 (<code>ULTIMATE_WORKFLOW_GATES=off</code> turns it off), and does nothing in a repo with no <code>PRD.md</code> or <code>PLAN-*.md</code>. The details, and the honest limits, are in <a href="gates.md">the gates document</a>.</p>
+<p>There is an enforcement layer for Claude Code: one check at <code>git commit</code>. By hand it refuses a commit of a plan that is not confirmed, or one the domain experts have not reviewed; a missing or failed full test run only warns. No edit is blocked. It is <strong>on by default</strong> since 4.1.0 (<code>ULTIMATE_WORKFLOW_GATES=off</code> turns it off), and does nothing in a repo with no <code>PRD.md</code> or <code>PLAN-*.md</code>. The details, and the honest limits, are in <a href="gates.md">the gates document</a>.</p>
 
 <h2 id="install">Install</h2>
 

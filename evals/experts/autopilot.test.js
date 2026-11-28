@@ -99,6 +99,9 @@ A calculator. See \`docs/design.md\` and \`docs/new-guide.md\`.
 nothing
 `;
 
+// The plan as the user confirmed it: only its lines approve a stop of the decisions check.
+const userSaw = (text) => expertsLib.setConfirmed(text, 'plan_confirmed');
+
 function repo({ plan = PLAN } = {}) {
   const dir = tmp();
   git(dir, 'init', '-q', '-b', 'main');
@@ -219,7 +222,7 @@ test('the run\'s own writes to the plan do not count as a change to what the use
 
 // --- decisions the plan does not state, and notices (2026-11-09) ------------------------------
 
-test('decisions: an unplanned dependency, env var, external host and removed export are major; a deleted unrelated file is not', () => {
+test('decisions: an unplanned dependency and external host are major; an env var, a removed export and a deleted unrelated file are notes', () => {
   const dir = repo();
   write(dir, 'package.json', JSON.stringify({ name: 'calc', dependencies: {} }, null, 2));
   write(dir, 'src/old.js', 'module.exports = 1;\n');
@@ -232,14 +235,19 @@ test('decisions: an unplanned dependency, env var, external host and removed exp
   const r = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
   assert.equal(r.ok, true, JSON.stringify(r));
   const kinds = r.major.map((d) => d.kind).sort();
-  assert.deepStrictEqual(kinds, ['dependency', 'env', 'interface', 'interface', 'service'], JSON.stringify(r.major));
+  assert.deepStrictEqual(kinds, ['dependency', 'service'], JSON.stringify(r.major));
+  assert.ok(r.minor.some((d) => d.kind === 'env' && /CALC_KEY/.test(d.what)));
+  // 2026-11-26, the user: a plan is a high-level view and cannot list every function that changes.
+  const notes = r.minor.filter((d) => d.kind === 'interface').map((d) => d.what).sort();
+  assert.deepStrictEqual(notes, ['added the exported name plus in src/add.js', 'removed or renamed the exported name add in src/add.js', 'removed or renamed the exported name sum in src/add.js'], JSON.stringify(r.minor));
+  assert.match(read(dir, r.file), /interface: removed or renamed the exported name sum/);
   assert.ok(r.major.some((d) => /left-pad@1\.3\.0/.test(d.what)));
-  assert.ok(![...r.major, ...r.minor].some((d) => /old\.js/.test(d.what)), 'a deleted file outside the card is no decision');
+  assert.deepStrictEqual([...r.major, ...r.minor].filter((d) => /old\.js/.test(d.what)), [{ kind: 'removal', what: 'deleted the file src/old.js' }], 'a deleted file outside the card is a note');
   assert.match(read(dir, r.file), /## Major \(need the user\)/);
 });
 
 test('decisions: the same changes, named in the plan, are planned; a declared minor choice is recorded only', () => {
-  const dir = repo({ plan: PLAN.replace('- integers only', '- integers only\n- uses the left-pad package, reads CALC_KEY, calls api.numbers.io') });
+  const dir = repo({ plan: userSaw(PLAN.replace('- integers only', '- integers only\n- uses the left-pad package, reads CALC_KEY, calls api.numbers.io')) });
   write(dir, 'package.json', JSON.stringify({ name: 'calc', dependencies: {} }, null, 2));
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
@@ -261,7 +269,7 @@ test('decisions: a declared major decision is major', () => {
 // 2026-11-09, the live --accept run: the resumed card declared the accepted decision again and was
 // held a second time; and the accepted line was the decision cut at 240 characters.
 test('after --accept, the card\'s re-declared decision is covered, but a new unplanned dependency is still held', () => {
-  const dir = repo({ plan: PLAN.replace('- integers only', '- integers only\n- Accepted during the run for card 1: - env: reads the environment variable PORT') });
+  const dir = repo({ plan: userSaw(PLAN.replace('- integers only', '- integers only\n- Accepted during the run for card 1: - env: reads the environment variable PORT')) });
   write(dir, 'package.json', JSON.stringify({ name: 'calc', dependencies: {} }, null, 2));
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
@@ -848,18 +856,6 @@ test('run-start makes the run branch, commits only the ignore line there, takes 
   assert.equal(again.ignoreCommit, undefined);
 });
 
-test('run-start stops with the failing tests when the suite is already red, before any script', () => {
-  const dir = repo();
-  write(dir, 'test/red.test.js', "require('node:test')('already red', () => { throw new Error('x'); });\n");
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'red');
-  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc'));
-  assert.equal(r.ok, false);
-  assert.equal(r.needs, 'baseline', JSON.stringify(r));
-  assert.ok(r.failing.some((f) => /already red/.test(JSON.stringify(f))), JSON.stringify(r.failing));
-  assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow/run/run.js')));
-});
-
 test('run-start keeps a baseline the user accepted by hand before the run, though the run branch then moved on (5.1.0)', () => {
   const dir = repo();
   write(dir, 'test/red.test.js', "require('node:test')('already red', () => { throw new Error('x'); });\n");
@@ -1010,24 +1006,15 @@ test('card-commit on a migrated project whose card changed a topical header comm
   assert.equal(cli(dir, 'memory', 'check').status, 0, 'the committed memory passes its own check');
 });
 
-test('card-commit refuses a card that adds a broken link, with the link in the reason, and commits nothing', () => {
+test('card-commit commits a card that adds a broken link, and keeps the link as a note of the card', () => {
   const dir = memoryRepo();
   write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`);
   checked(dir);
   const tip = git(dir, 'rev-parse', 'HEAD');
   const r = commitCard(dir);
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /AGENTS\.md:4: broken link to gone\.md/);
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), tip);
-});
-
-test('card-commit refuses a card that makes a header invalid, naming the problem', () => {
-  const dir = memoryRepo();
-  write(dir, 'memory/a.md', topic('Topic A.').replace('description:', 'colour: blue\ndescription:'));
-  checked(dir);
-  const r = commitCard(dir);
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /memory\/a\.md.*invalid header.*colour/);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.notEqual(git(dir, 'rev-parse', 'HEAD'), tip);
+  assert.match(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'calc', 'decision-notes.json'), 'utf8'), /AGENTS\.md:4: broken link to gone\.md/);
 });
 
 test('card-commit does not refuse for a link already broken at HEAD', () => {
@@ -1339,18 +1326,15 @@ test('decisions: a schema dialect, an id, an XML namespace and a standards host 
   for (const host of ['json-schema.org', 'ids.acme.io', 'schemas.openxmlformats.org', 'www.w3.org']) assert.match(minor, new RegExp(`names ${host.replace(/\./g, '\.')} in src/[a-z.]+ as an identifier`), host);
 });
 
-test('decisions: a new migration under a card path that names the migrations folder is minor; elsewhere, or changed, it is major', () => {
-  const plan = PLAN.replace('paths: src/add.js, docs/new-guide.md', 'paths: src/**, migrations/versions/**').replace('paths: src/parse.js', 'paths: src/**, db/**');
-  const dir = repo({ plan });
+test('decisions: a new additive migration is a note whatever the card paths say; a changed one is major', () => {
+  const dir = repo();
   write(dir, 'migrations/versions/0001_old.py', 'OLD = 1\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
   write(dir, 'migrations/versions/0002_new.py', 'NEW = 1\n');
-  const named = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
-  assert.deepStrictEqual(named.major.filter((d) => d.kind === 'schema'), [], JSON.stringify(named.major));
-  assert.ok(named.minor.some((d) => d.kind === 'schema' && /added the schema or migration migrations\/versions\/0002_new\.py \(the paths of the card name this place\)/.test(d.what)));
-  const other = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '2', '--feature', 'calc'));
-  assert.ok(other.major.some((d) => d.kind === 'schema'), 'card 2 does not name the migrations folder');
+  const added = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '2', '--feature', 'calc'));
+  assert.deepStrictEqual(added.major, [], JSON.stringify(added.major));
+  assert.ok(added.minor.some((d) => d.what === 'added the schema or migration migrations/versions/0002_new.py'));
   write(dir, 'migrations/versions/0001_old.py', 'OLD = 2\n');
   const changed = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
   assert.ok(changed.major.some((d) => d.kind === 'schema' && /changed the schema or migration migrations\/versions\/0001_old\.py/.test(d.what)), 'a changed migration is still for the user');

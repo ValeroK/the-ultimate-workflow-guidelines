@@ -4,6 +4,58 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.0] - 2026-11-26
+
+Fewer stops. The workflow is now built around the plan and the right tests. Each stop, warning and note was decided one at a time; the list is in `memory/holds.md` in the plugin.
+
+**Before you update**
+
+- **An old confirmed plan may need to be confirmed again at commit** or at run start. A plan confirmed by an earlier version has no record of what you confirmed. It stands only while it has not changed since that confirmation.
+- **A changed run command asks again.** A change of `test_command`, `test_related_command`, `setup`, their `@<name>` forms or `repos` after your confirmation needs a new one.
+- Restart the host after the update.
+
+### Changed: when you are asked
+
+- Only larger work waits for you to confirm the plan. Small work (`tier: light` in the plan) does not wait, except for a `setup:` command.
+- Only a big question comes to you: it changes the goal or the behaviour you see, is about a new dependency, a schema, an external service or a security setting, or contradicts your request. The assistant decides the others and lists them.
+- Code confirms the tests.
+- A changed plan asks again only for changed goals, needs or run commands, or a new big question. The report or the commit lists the other changes.
+- The size check of plan claims (`claims`, `measure:` lines) is removed.
+
+### Changed: a commit by hand
+
+- Two things refuse: a missing confirmation, and a missing expert review of the exact changes.
+- A missing, old or failed full test run now warns. So does a memory problem; the experts check rebuilds an old memory index.
+- Only a finding with high confidence and high severity blocks (a finding with one of the two high and the other missing or unknown blocks too). The assistant repairs it without a question and asks only to leave it open.
+- Tests that already fail are recorded with no question and shown. You are asked only when failures have no names.
+- The hook judges the folder a command commits in, not the folder of the shell.
+
+### Changed: the unattended run
+
+- The plan states needs and a situation, and each test cites what it proves. The plan is checked before you see it.
+- The run works in its own worktree beside the repository. It can run a `setup:` command that you confirm, and it stops on a folder link into another checkout. A restart saves uncommitted work of that folder to `uw/saved/<feature>-<n>` and goes on.
+- A card has no round limit while its failing tests change. Code compares the names of the failing tests that the test run recorded. At the first repeat of a list the root cause is analysed before the next try, and the card stops when tests seen before fail again after that; the stop and the report show the analysis. When code cannot read the names, the card stops after 5 failed rounds. A new test that passes first gets one repair pass, then is reported as not proven. No test change or test dispute stops a card; each is in the report and goes to the final review.
+- A card stops only for these, when the plan does not state them: a new dependency or package source; an edit of an existing migration or a data removal; a sensitive file; a new external host; a deletion or rename of a migration or sensitive file; a major choice of the agent. Other changes are notes in one report section, with environment variables under "Check before release". Only plan lines that you saw or accepted approve a stop.
+- When only a test result is out of date at a commit, the tests run again and the commit is tried once more. What it takes is then checked again for the stops above.
+- A card has no experts check of its own. The branch is reviewed one time, the confirmed findings are fixed, and then the full suite runs one time. No fix-up cards are added. The fix of the full suite has no file limit; each extra file is listed and reviewed, and each final fix is checked for the stops above.
+- A run with red tests, uncommitted repairs or an open blocking finding is never shown as ready.
+- Desktop notices tell you of a held decision and of a stop when they happen.
+- When a blocking finding stays open, the review is saved: a resume with no new commit does not review again, so your dismissal still applies.
+- The report says of each finding whether the run fixed it, its severity, and whether it blocks. Its commands name the plugin's own file, so they work in any project.
+- Tests that a card adds to an existing test file as planned are no longer listed as changed tests.
+- A new web address in a part of a package file that the question does not show gets its own question. A package that comes from a source is shown with that source. A package file that was already unreadable before the change, such as a template, is no longer treated as broken.
+- The release ZIP leaves out test files.
+
+### Known limits
+
+- A build can weaken a test until it passes (no round limit, and no stop for a test change). The report and the final review are the only checks. Code finds a changed test by its path, so it misses other files that a test reads.
+- A loop in which each round fails other tests does not end by itself and can use many tokens. This includes test names that hold a random or time value.
+- A build by hand without `feature` and `cli` still stops after 3 rounds, stops when new tests pass before the code, and asks you about a test dispute.
+- Code knows only common data removal forms, finds a security setting by file name, reads environment variables only in JavaScript and Python, and finds a host only in an `http` or `https` URL. It does not read test files or volatile files for these.
+- The agent may install the dependencies that the last commit lists, or that the confirmed plan names, in the run folder. This is an instruction: code does not enforce it. Code also cannot fully enforce the folder limit: a package setup script can act outside it.
+- By hand, untested code can be committed.
+- Code cannot judge whether work is small: the agent writes `tier: light`.
+
 ## [5.2.1] - 2026-11-22
 
 Three faults of the commit gate and the value ledger, found during the work on 5.2.0.

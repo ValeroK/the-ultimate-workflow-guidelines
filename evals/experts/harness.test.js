@@ -324,7 +324,7 @@ test('an open high finding blocks the commit through the real gate, a fix resolv
 
   const r = gate(payload, dir, bash('git commit -am feat'));
   assert.strictEqual(decision(r), 'deny');
-  assert.match(reasonOf(r), /1 high-confidence finding is still open/);
+  assert.match(reasonOf(r), /1 blocking finding is still open/);
   assert.match(reasonOf(r), /src\/a\.js:3/);
   assert.match(reasonOf(r), /Do not dismiss one on your own authority/);
   assert.strictEqual(JSON.parse(experts(payload, dir, ['check', '--plan', plan]).stdout).ok, false);
@@ -369,12 +369,12 @@ test('status shows how many high findings are open', async () => {
   write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
   await reviewWith(payload, dir, plan, [HIGH]);
   const s = spawnSync(process.execPath, [path.join(payload, 'hooks', 'status.js')], { cwd: dir, encoding: 'utf8', env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on' } });
-  assert.match(s.stdout, /open high-confidence findings: 1/);
+  assert.match(s.stdout, /open blocking findings: 1/);
 });
 
 // The memory check of a commit through the real entry point (hooks/gate.js reads the hook payload,
 // gathers the evidence and dispatches), not through commitEvidence and commitGate called by hand.
-test('the real gate refuses a commit that leaves the memory index stale, and allows it once the index is regenerated', () => {
+test('the real gate allows a commit that leaves the memory index stale and warns of it, until the index is regenerated', () => {
   const memoryLib = require(path.join(PAYLOAD, 'lib', 'memory.js'));
   const topic = (desc) => `---\ndescription: ${desc}\nread_when:\n  paths:\n    - src/**\n---\n\n# ${desc}\n`;
   const { dir } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: []');
@@ -383,10 +383,12 @@ test('the real gate refuses a commit that leaves the memory index stale, and all
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'memory');
   write(path.join(dir, 'memory', 'b.md'), topic('Topic B.'));
-  const refused = gate(PAYLOAD, dir, bash('git commit -am topical'));
-  assert.strictEqual(decision(refused), 'deny', refused.stdout + refused.stderr);
-  assert.match(reasonOf(refused) || refused.stderr, /memory\/b\.md/);
-  assert.match(reasonOf(refused) || refused.stderr, /memory index/);
+  const warned = gate(PAYLOAD, dir, bash('git commit -am topical'));
+  assert.strictEqual(decision(warned), 'allow', warned.stdout + warned.stderr);
+  assert.match(warned.stdout, /memory\/b\.md/);
+  assert.match(warned.stdout, /memory index/);
   write(path.join(dir, 'memory.md'), memoryLib.renderIndex('# Memory\n', { 'memory/a.md': topic('Topic A.'), 'memory/b.md': topic('Topic B.') }));
-  assert.strictEqual(decision(gate(PAYLOAD, dir, bash('git commit -am topical'))), 'allow');
+  const clean = gate(PAYLOAD, dir, bash('git commit -am topical'));
+  assert.strictEqual(decision(clean), 'allow');
+  assert.doesNotMatch(clean.stdout, /memory\/b\.md/);
 });

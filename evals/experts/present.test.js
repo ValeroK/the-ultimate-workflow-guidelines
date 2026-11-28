@@ -66,7 +66,13 @@ test('present: decodes the five entities, &amp; last, so &amp;lt; becomes &lt; a
   assert.strictEqual(ex.decodeEntities('&amp;gt;'), '&gt;');
 });
 
-test('present: --confirm sets only the named front matter line to true', () => {
+/** A confirmed plan with its flag back and without the record of the confirmation, which holds a line of its own. */
+const unconfirmed = (text) => {
+  assert.match(text, /^confirmed_settings: \{.*\}\r?$/m, 'the confirmation of the plan records what the user saw');
+  return text.replace(/^confirmed_settings: .*\r?\n/m, '').replace('plan_confirmed: true', 'plan_confirmed: false');
+};
+
+test('present: --confirm sets only the named front matter line and the record of the confirmation', () => {
   const dir = tmp();
   const result = inDir(dir, 'r.json', wrap({ ok: true, planMarkdown: PLAN }));
   const out = path.join(dir, 'PLAN-x.md');
@@ -75,7 +81,7 @@ test('present: --confirm sets only the named front matter line to true', () => {
   const text = fs.readFileSync(out, 'utf8');
   assert.match(text, /^plan_confirmed: true$/m);
   assert.match(text, /^tests_confirmed: false$/m, 'the other flag is untouched');
-  assert.strictEqual(text.replace('plan_confirmed: true', 'plan_confirmed: false'), PLAN, 'nothing else changed');
+  assert.strictEqual(unconfirmed(text), PLAN, 'nothing else changed');
   assert.strictEqual(JSON.parse(r.stdout).confirmed, true);
 });
 
@@ -125,7 +131,7 @@ test('present --from: copies a text file as it is, so what the user edited in th
   const out = path.join(dir, 'PLAN-x.md');
   const r = run(dir, ['present', '--from', from, '--out', out, '--confirm', 'plan_confirmed']);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.strictEqual(fs.readFileSync(out, 'utf8'), edited.replace('plan_confirmed: false', 'plan_confirmed: true'));
+  assert.strictEqual(unconfirmed(fs.readFileSync(out, 'utf8')), edited);
 });
 
 test('present --from: is not decoded, refuses an empty file, and refuses --from with --result', () => {
@@ -183,7 +189,7 @@ test('present: a CRLF plan is confirmed and appended to without breaking its fro
   const r = run(dir, ['present', '--from', from, '--out', out, '--confirm', 'plan_confirmed']);
   assert.strictEqual(r.status, 0, r.stderr);
   const text = fs.readFileSync(out, 'utf8');
-  assert.strictEqual(text, crlf.replace('plan_confirmed: false', 'plan_confirmed: true'), 'only the flag changed, CRLF kept');
+  assert.strictEqual(unconfirmed(text), crlf, 'only the flag and the record changed, CRLF kept');
 
   const result = inDir(dir, 'r.json', wrap({ ok: true, testsMarkdown: '## Tests\n\n- a case\n' }).replace(/\n/g, '\r\n'));
   const a = run(dir, ['present', '--result', result, '--field', 'testsMarkdown', '--out', out, '--append', '--confirm', 'tests_confirmed']);
@@ -242,7 +248,7 @@ test('present --confirm with no source confirms the plan in place and changes no
   const plan = inDir(dir, 'PLAN-x.md', PLAN);
   const r = run(dir, ['present', '--confirm', 'plan_confirmed', '--out', 'PLAN-x.md']);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.strictEqual(fs.readFileSync(plan, 'utf8'), PLAN.replace('plan_confirmed: false', 'plan_confirmed: true'));
+  assert.strictEqual(unconfirmed(fs.readFileSync(plan, 'utf8')), PLAN);
   assert.strictEqual(JSON.parse(r.stdout).confirmed, true);
 });
 

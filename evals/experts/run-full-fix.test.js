@@ -103,46 +103,10 @@ const neverGreen = (result) => {
   for (const text of [result.fullSuite.text, result.summary]) assert.doesNotMatch(text, /Full suite: passed/, text);
 };
 
-/** The four ways a fix can touch files outside the run. */
-const editOutside = (agent) => {
-  const { main } = agent.world;
-  main.write('lib/edit.js', source('"edited by the fix"'));
-  main.write('lib/new.js', 'new by the fix\u0007\n');
-  main.remove('lib/delete.js');
-  main.git('mv', 'lib/old.js', 'lib/moved.js');
-};
-const OUTSIDE_NAMES = ['lib/edit.js', 'lib/new.js', 'lib/delete.js', 'lib/moved.js', 'lib/old.js'];
+/** The lines of a report that name an extra file of the fix of the full run (rule 25). */
+const extraLines = (report) => report.split('\n').filter((l) => /extra file/i.test(l));
 
-for (const reported of [[], ['src/c.js']]) {
-  test(`a fix outside the run that the agent does not report is found from git and is not committed (reported: ${JSON.stringify(reported)})`, async () => {
-    const s = setup();
-    const base = s.main.head();
-    const done = await go(s, {
-      override: (agent) => (isFullFix(agent) ? fixes(agent, () => {
-        agent.edit({ 'src/c.js': AGREED });
-        editOutside(agent);
-        return reported;
-      }) : undefined),
-    });
-    const { result } = done;
-    assert.ok(!done.labels().includes('full-suite:commit'), done.labels().join(' '));
-    assert.match(String(result.stopped), /changed files this run had not changed/, result.summary);
-    const report = reportOf(s.world, result);
-    for (const name of OUTSIDE_NAMES) {
-      includes(result.stopped, name, 'the stop text');
-      includes(report, name, 'the report');
-    }
-    assert.deepStrictEqual(filesIn(s.main, base), ['src/a.js', 'test/a.test.js']);
-    assert.strictEqual(s.main.read('lib/edit.js'), source('"edited by the fix"'));
-    assert.strictEqual(s.main.read('lib/new.js'), 'new by the fix\u0007\n');
-    assert.strictEqual(s.main.exists('lib/delete.js'), false);
-    assert.strictEqual(s.main.exists('lib/old.js'), false);
-    assert.strictEqual(s.main.read('lib/moved.js'), FILES['lib/old.js']);
-    neverGreen(result);
-  });
-}
-
-test('an unreported outside edit in a second repository stops the run and is named with the repository', async () => {
+test('an unreported extra edit in a second repository is committed there and listed with the repository', async () => {
   const s = setup({
     demo: { 'lib/x.js': source(1), 'src/d.js': source(1), 'test/base.test.js': "require('node:test')('base', () => {});\n" },
     cards: [{ ...CARD, paths: [...CARD.paths, 'demo:src/d.js'] }],
@@ -151,14 +115,13 @@ test('an unreported outside edit in a second repository stops the run and is nam
   const done = await go(s, {
     override: (agent) => (isFullFix(agent) ? fixes(agent, () => {
       s.demo.write('lib/x.js', source(2));
+      assert.strictEqual(agent.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --repo demo --full`).status, 0);
       return agent.edit({ 'src/c.js': AGREED });
     }) : undefined),
   });
-  includes(done.result.stopped, 'demo:lib/x.js', 'the stop text');
-  assert.ok(!done.labels().includes('full-suite:commit'), done.labels().join(' '));
-  assert.deepStrictEqual(filesIn(s.demo, base).filter((f) => f === 'lib/x.js'), []);
-  assert.strictEqual(s.demo.read('lib/x.js'), source(2));
-  includes(reportOf(s.world, done.result), 'demo:lib/x.js', 'the report');
+  assert.strictEqual(done.result.stopped, undefined, done.result.summary);
+  assert.ok(filesIn(s.demo, base).includes('lib/x.js'), done.result.summary);
+  assert.ok(extraLines(reportOf(s.world, done.result)).some((l) => l.includes('demo:lib/x.js')));
 });
 
 for (const kind of ['full-suite', 'review']) {
@@ -198,6 +161,8 @@ test('a commit by a fix agent on a resume cancels the review an earlier session 
   const models = {
     override: (agent) => {
       if (isDiagnose(agent)) return diagnosis({ kind });
+      // The one repair of the environment (rule 14) does not work in the first session.
+      if (isFullFix(agent) && kind === 'env') return { green: false, filesChanged: [], failureOutput: 'cannot repair', summary: 'cannot repair' };
       return isFullFix(agent) ? fixes(agent, () => {
         agent.edit({ 'src/c.js': AGREED });
         s.main.git('add', 'src/c.js');
@@ -211,22 +176,22 @@ test('a commit by a fix agent on a resume cancels the review an earlier session 
   reportOf(s.world, first.result);
   kind = 'fix';
   const second = await go(s, { ...models, start: s.world.start({ resume: true }) });
-  assert.ok(second.labels().includes('full-suite:fix-1') && !second.labels().includes('review:prepare'), second.labels().join(' '));
+  assert.ok(second.labels().some((l) => /^full-suite:fix-\d+$/.test(l)) && !second.labels().includes('review:prepare'), second.labels().join(' '));
   assert.strictEqual(second.result.reviewed, null, second.result.reviewedText);
   assert.match(second.result.reviewedText, /^NOT REVIEWED: the agent of the fix of the full run made a commit by itself/);
   neverGreen(second.result);
 });
 
-test('the files a full-suite fix may change do not come from agent reports', async () => {
+test('the extra files of a full-suite fix do not come from agent reports', async () => {
   const s = setup();
-  const base = s.main.head();
+  // The card claims a file that it did not change: it is still a file the branch had not changed.
   const done = await go(s, {
     cards: { a: { tests: WORK.tests, code: (agent) => [...agent.edit(WORK.code), 'lib/edit.js'] } },
-    override: (agent) => (isFullFix(agent) ? fixes(agent, () => agent.edit({ 'src/c.js': AGREED, 'lib/edit.js': source(99) })) : undefined),
+    override: (agent) => (isFullFix(agent) ? fixes(agent, () => (agent.edit({ 'src/c.js': AGREED, 'lib/edit.js': source(99) }), [])) : undefined),
   });
-  includes(done.result.stopped, 'lib/edit.js', 'the stop text');
-  assert.ok(!filesIn(s.main, base).includes('lib/edit.js'));
-  assert.strictEqual(s.main.read('lib/edit.js'), source(99));
+  assert.strictEqual(done.result.stopped, undefined, done.result.summary);
+  assert.strictEqual(s.main.show('HEAD', 'lib/edit.js'), source(99));
+  assert.ok(extraLines(reportOf(s.world, done.result)).some((l) => l.includes('lib/edit.js')));
 });
 
 const WRITING = [
@@ -324,15 +289,16 @@ test('two relative paths match only when they are equal', async () => {
   const { taken } = await fixedFor(s, files, strays);
   assert.deepStrictEqual(taken, ['./lib/src/x.js', 'src\\y.js']);
 
-  // The full-suite fix: both directions of a suffix are outside.
+  // The full-suite fix: in both directions of a suffix, the other file is an extra one.
   for (const [changed, other] of [['lib/src/x.js', 'src/x.js'], ['src/y.js', 'lib/src/y.js']]) {
     const w = setup({ files: existing });
     const done = await go(w, {
       cards: { a: { tests: WORK.tests, code: { ...WORK.code, [changed]: source(2) } } },
       override: (agent) => (isFullFix(agent) ? fixes(agent, () => agent.edit({ 'src/c.js': AGREED, [other]: source(5) })) : undefined),
     });
-    includes(done.result.stopped, `(${other})`, `the run changed ${changed}`);
-    assert.ok(!done.labels().includes('full-suite:commit'));
+    const listed = extraLines(reportOf(w.world, done.result));
+    assert.strictEqual(listed.length, 1, `the run changed ${changed}: ${listed.join('\n')}`);
+    includes(listed[0], `\`${other}\``.slice(1, -1), `the run changed ${changed}`);
   }
 });
 
@@ -381,6 +347,7 @@ test('the diagnosis gets the start and the end of a long output, states the cut 
           log = s.main.read('.ultimate-workflow/verify.log');
           return { passed: ran.status === 0, failures: ['the whole branch agrees'], output: log, summary: 'failed' };
         }
+        if (isFullFix(agent)) return { green: false, filesChanged: [], failureOutput: 'cannot repair', summary: 'cannot repair' };
         return isDiagnose(agent) ? diagnosis({ kind: 'env' }) : undefined;
       },
     });
@@ -428,7 +395,6 @@ const partial = (agent) => {
   return [];
 };
 const STOPS = {
-  'an outside file': { override: (agent) => (isFullFix(agent) ? fixes(agent, () => { partial(agent); agent.edit({ 'lib/edit.js': source(7) }); }) : undefined), also: ['lib/edit.js'] },
   'a major decision': { override: (agent) => (isFullFix(agent) ? fixes(agent, partial, { decisions: [{ what: 'added a dependency', major: true }] }) : undefined) },
   'an unresolved full-suite fix': { override: (agent) => (isFullFix(agent) ? staysRed(agent, partial) : undefined) },
   'a refused commit': {

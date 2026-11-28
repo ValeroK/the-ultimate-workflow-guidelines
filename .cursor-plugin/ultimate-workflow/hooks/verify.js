@@ -31,6 +31,35 @@ const RECORD = path.join('.ultimate-workflow', 'verify.json');
 const RELATED_RECORD = path.join('.ultimate-workflow', 'verify-related.json');
 const LOCK = path.join('.ultimate-workflow', 'verify.lock');
 const LOG = path.join('.ultimate-workflow', 'verify.log');
+// The failing tests of the last run in this folder when it failed; a run that passes takes the record away.
+// `experts.js loop-step` reads it and takes it away: the repeat stop of a loop compares these names (rule 11), so that no
+// agent copies them. `{ command, recognised, failures, fingerprint, at }`; the output of the run is in verify.log.
+const FAILED_RECORD = path.join('.ultimate-workflow', 'verify-failed.json');
+
+/**
+ * Write the record of a failed run, or take it away when `failed` is null. `fingerprint` says which files the run was
+ * made on, as they are after it.
+ */
+function noteFailure(cwd, failed) {
+  const file = path.join(cwd, FAILED_RECORD);
+  try {
+    if (failed) fs.writeFileSync(file, `${JSON.stringify({ ...failed, fingerprint: experts.testFingerprint(cwd), at: new Date().toISOString() }, null, 2)}\n`);
+    else fs.rmSync(file, { force: true });
+  } catch {
+    // A record that cannot be written must not stay as an earlier one. With none the round reads as unreadable, and
+    // such rounds end the loop.
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {}
+  }
+}
+
+/** The failing tests of a failed run, and whether they account for every failure. With an accepted baseline: the new ones. */
+function failedTests(code, output, verdict) {
+  if (verdict) return { recognised: !verdict.unrecognised, failures: verdict.newFailures };
+  const found = extractFailures(output, code);
+  return { recognised: found.recognised, failures: found.names };
+}
 /** Per-file patches of the changes right now, or null when git cannot say. */
 function snapshot(cwd) {
   try {
@@ -182,11 +211,18 @@ const FAILURE_LINE = /\b(fail(ed|ure|ing)?|error|not ok|assert\w*)\b/i;
 //
 // A full run counts as passed when it exits 0. A suite that already had failing tests could never
 // do that, so a build stopped on a change that was fine. The baseline is the list of tests that
-// fail before anything is written: taken once at the start of a build, shown to the user, and
-// counted only after the user accepts it. A later full run then passes when every failing test is
-// on that list, and fails naming the ones that are not.
+// fail before anything is written. Code records it with no question and shows it (rule 9 of
+// memory/holds.md). A later full run then passes when every failing test is on that list, and fails
+// naming the ones that are not.
+//
+// A name is recorded only when nothing of the work can be the cause: not on a tree with changed
+// source, and not on one that holds work of the unattended run. A test that the plan names is never
+// recorded: the work has to make it pass. When the tests cannot run, or the failures have no names,
+// no record is written.
 
 const BASELINE = path.join('.ultimate-workflow', 'baseline.json');
+// What the last --baseline found and did not record: no record, so no full run reads it.
+const UNRECORDED = path.join('.ultimate-workflow', 'baseline-unrecorded.json');
 const SELF = `node "${__filename.split(path.sep).join('/')}"`;
 
 /** A test name as it compares: no timing in brackets, one space between words. */
@@ -253,13 +289,102 @@ function extractFailures(output, code) {
   return { names: sorted, declared, unexplained, recognised: code === 0 || accounted };
 }
 
-function readBaseline(cwd) {
+function readJson(cwd, file) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(cwd, BASELINE), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(cwd, file), 'utf8'));
   } catch {
     return null;
   }
 }
+
+const readBaseline = (cwd) => readJson(cwd, BASELINE);
+
+const gitLine = (cwd, args) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : '';
+};
+
+/** The feature of the run whose branch is checked out, or ''. */
+const runFeature = (cwd) => (/^uw\/run\/(.+)$/.exec(gitLine(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])) || [])[1] || '';
+
+/** Whether the tree holds work of the unattended run: a commit of a card on its branch, or an edit of a fix it kept. */
+function holdsRunWork(cwd) {
+  if (heldEdits.fixEdits(cwd).length > 0) return true;
+  const feature = runFeature(cwd);
+  return Boolean(feature) && gitLine(cwd, ['log', '-1', '--format=%H', `--grep=^Run: uw/run/${feature.replace(/\./g, '\\.')}$`, 'HEAD']) !== '';
+}
+
+/**
+ * Why the commits of the branch can be the cause of a failure, or ''. The default branch is the one `origin/HEAD` names,
+ * else the one of `main` and `master` that there is. A commit that neither the local default branch nor the one of
+ * origin has is one of the branch. When no default branch can be told, that is a reason too.
+ */
+function branchCommits(cwd) {
+  const has = (ref) => gitLine(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]) !== '';
+  const remote = gitLine(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']).replace(/^refs\/remotes\/origin\//, '');
+  const local = ['main', 'master'].filter((n) => has(`refs/heads/${n}`));
+  const name = remote || (local.length === 1 ? local[0] : '');
+  const refs = name ? [`refs/heads/${name}`, `refs/remotes/origin/${name}`].filter(has) : [];
+  if (refs.length === 0) return 'the default branch of this repository cannot be told (no origin/HEAD, and not exactly one of main and master), so a commit of this branch can be the cause';
+  const own = gitLine(cwd, ['rev-list', '--count', 'HEAD', '--not', ...refs]);
+  return own === '0' ? '' : `this branch holds commits that ${name} does not have, so one of them can be the cause`;
+}
+
+/** A folder of the unattended run: there, only the run's start takes a record (--baseline), never a full run. */
+const ofRun = (cwd) => Boolean(runFeature(cwd)) || fs.existsSync(require('../lib/run-folder.js').activeFile(cwd));
+
+// What can stand before and after a test name in a plan that names it. A space is not enough: a name that is only a
+// prefix of the test the plan names is another test.
+const NAMED_BEFORE = /(?:^|[`"'(\[‘“]|::|: |, )$/;
+const NAMED_AFTER = /^(?:$|[`"')\]’”]|[.,;:!?](?:\s|$)| --| —| –| - | \()/;
+
+/** Whether a line of the plan names this failing test: whole, or by the part after its last `::`. */
+function planNames(lines, failure) {
+  const names = [...new Set([failure, failure.split('::').pop()])].filter(Boolean);
+  return lines.some((line) => {
+    const text = line.replace(/^\s*(?:(?:[-*+]|\d+[.)]|#{1,6})\s+)?(?:\[[ xX]\]\s+)?/, '').trimEnd();
+    return names.some((name) => {
+      for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+        if (NAMED_BEFORE.test(text.slice(0, at)) && NAMED_AFTER.test(text.slice(at + name.length))) return true;
+      }
+      return false;
+    });
+  });
+}
+
+const isPlanFile = (file) => Boolean(file) && /(^|[\\/])PLAN-[^\\/]+\.md$/i.test(file) && fs.existsSync(file);
+const knownTitle = (repo) => (repo ? `Known failures in ${repo}` : 'Known failures');
+const knownSection = (repo) => new RegExp(`^## ${knownTitle(repo)}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |(?![\\s\\S]))`, 'm');
+
+/** The list in the plan follows the record. A plan that never had one gets none for a suite with nothing old. */
+function listInPlan(planFile, names, repo) {
+  if (isPlanFile(planFile) && (names.length > 0 || knownSection(repo).test(fs.readFileSync(planFile, 'utf8')))) writeKnownFailures(planFile, names, repo);
+}
+
+/** Record the failing tests of a tree that holds nothing of the work, those the plan names left out. */
+function recordOld(cwd, { command, exit, names, planFile = '', repo = '' }) {
+  const planText = planFile && fs.existsSync(planFile) ? fs.readFileSync(planFile, 'utf8') : '';
+  // Without the sections code writes itself: the recorded list does not name its own tests.
+  const lines = experts.confirmedLines(planText);
+  const excluded = names.filter((n) => planNames(lines, n));
+  const failures = names.filter((n) => !excluded.includes(n));
+  const at = new Date().toISOString();
+  const rec = { command, head: headSha(cwd), exit, failures, recognised: true, accepted: true, by: 'code', at, acceptedAt: at, ...(excluded.length ? { excluded } : {}), ...(planFile ? { plan: path.basename(planFile) } : {}) };
+  fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
+  listInPlan(planFile, failures, repo);
+  if (failures.length > 0) {
+    console.log(`verify: ${require('../lib/holds.js').rowOf(9).user}: ${failures.length} test${failures.length === 1 ? '' : 's'} recorded, and a full run passes while only these fail:`);
+    for (const n of failures) console.log(`  - ${n}`);
+  }
+  if (excluded.length > 0) {
+    console.log('verify: not recorded, because the plan names them, so the work has to make them pass:');
+    for (const n of excluded) console.log(`  - ${n}`);
+  }
+  return rec;
+}
+
+/** A shell answers these when it cannot run the command at all. */
+const cannotRun = (code) => code === 126 || code === 127 || (process.platform === 'win32' && code === 9009);
 
 function headSha(cwd) {
   const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' });
@@ -327,11 +452,11 @@ function writeKnownFailures(planFile, names, repo = '') {
   const eol = /\r\n/.test(text) ? '\r\n' : '\n';
   // 5.2.0: another repository of the plan (--repo) has its own line and its own section, so its list never replaces
   // the list of the main repository.
-  const title = repo ? `Known failures in ${repo}` : 'Known failures';
+  const title = knownTitle(repo);
   // A plan with no front matter still gets the section; the one shared writer throws on such a file.
   if (stateLib.splitFrontMatter(text)) text = stateLib.setFrontLine(text, repo ? `known_failures@${repo}` : 'known_failures', names.length);
-  const section = `## ${title}${eol}${eol}Tests that failed before this change${repo ? ` in the repository ${repo}` : ''} and that the user accepted as known. A full run passes while only these fail.${eol}${eol}${names.map((n) => `- ${n}`).join(eol)}${eol}`;
-  const re = new RegExp(`^## ${title}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |(?![\\s\\S]))`, 'm');
+  const section = `## ${title}${eol}${eol}Tests that failed before this change${repo ? ` in the repository ${repo}` : ''}. A full run passes while only these fail.${eol}${eol}${names.map((n) => `- ${n}`).join(eol)}${eol}`;
+  const re = knownSection(repo);
   // When another heading follows, a blank line stays between the list and it.
   text = re.test(text)
     ? text.replace(re, (match, offset) => section + (text.slice(offset + match.length).startsWith('## ') ? eol : ''))
@@ -382,8 +507,13 @@ function sourceChanges(cwd, data) {
   return changes.files.filter((f) => !HOST_LOCAL.test(f) && !left.has(f) && !isVolatile(f) && !(isDocPath(f) && !ALWAYS_FULL.some((re) => re.test(f))));
 }
 
-/** --baseline: run the full suite on the tree as it is, before any test or code is written. */
-function captureBaseline(cwd, data, planName = '') {
+/**
+ * --baseline: run the full suite on the tree as it is, before any test or code is written. `greenOnly`: the caller knows
+ * that the tree holds work, so only a passing suite is recorded.
+ */
+function captureBaseline(cwd, data, { planFile = '', repo = '', greenOnly = false } = {}) {
+  const planName = planFile ? path.basename(planFile) : '';
+  fs.rmSync(path.join(cwd, UNRECORDED), { force: true });
   let source;
   try {
     source = sourceChanges(cwd, data);
@@ -392,7 +522,7 @@ function captureBaseline(cwd, data, planName = '') {
     return 2;
   }
   if (source.length > 0) {
-    console.error(`verify: --baseline is taken before any test or code is written, and these source files already changed: ${source.slice(0, 8).join(', ')}${source.length > 8 ? ', ...' : ''}. Their failures could be the change's own, so no baseline is recorded; ask the user how to proceed.`);
+    console.error(`verify: --baseline is taken before any test or code is written, and these source files already changed: ${source.slice(0, 8).join(', ')}${source.length > 8 ? ', ...' : ''}. Their failures could be the change's own, so no baseline is recorded.`);
     return 2;
   }
   const command = String(data.test_command).trim();
@@ -405,8 +535,8 @@ function captureBaseline(cwd, data, planName = '') {
     const artifacts = beforeTests(cwd);
     const r = runShell(command, data, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
     code = r.status === null ? 1 : r.status;
-    // Killed by a signal, timed out, out of buffer: the output is partial, so no list can be trusted.
-    abnormal = r.status === null || Boolean(r.error);
+    // Killed by a signal, timed out, out of buffer, or no command to run: no list can be trusted.
+    abnormal = r.status === null || Boolean(r.error) || cannotRun(r.status);
     output = `${r.stdout || ''}${r.stderr || ''}`;
     noteArtifacts(cwd, artifacts);
   } finally {
@@ -416,34 +546,47 @@ function captureBaseline(cwd, data, planName = '') {
   fs.writeFileSync(path.join(cwd, LOG), output);
   const found = extractFailures(output, code);
   if (abnormal) found.recognised = false;
-  // A green list is accepted as it is. With the plan recorded it counts along the line of work, as an accepted list does:
-  // it excuses nothing, and a resume after the cards must not take their failures as failures that were there before.
-  const rec = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: found.recognised, accepted: code === 0, at: new Date().toISOString(), ...(code === 0 && planName ? { plan: planName } : {}) };
-  fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
   console.log(`verify: baseline: ${command}`);
   if (code === 0) {
-    console.log('verify: baseline: the suite passes before any change; there is nothing to accept.');
-  } else if (found.recognised) {
-    console.log(`verify: baseline: ${found.names.length} test${found.names.length === 1 ? '' : 's'} fail before any change:`);
-    for (const n of found.names) console.log(`  - ${n}`);
-    console.log('verify: baseline: show these to the user. If they accept them as known, run: ' + SELF + ' --accept-baseline');
-  } else {
-    const why = abnormal
-      ? 'the run was cut short (killed, timed out or out of buffer), so its output is partial'
-      : found.names.length === 0
-        ? 'no failing test name was recognised in the output'
-        : `the ${found.names.length} test name${found.names.length === 1 ? '' : 's'} found do not account for every failure${found.unexplained.length ? ` (${found.unexplained[0]})` : found.declared !== null ? ` (the runner reports ${found.declared})` : ''}`;
-    console.log(`verify: baseline: the suite fails (exit ${code}) and ${why} (${LOG.replace(/\\/g, '/')}).`);
-    console.log('verify: baseline: read that file, write the failing tests one per line to a file, show them to the user, then run: ' + SELF + ' --accept-baseline --failures-file <file>');
+    // With the plan recorded a green record counts along the line of work: it excuses nothing, and a resume after the
+    // cards must not take their failures as failures that were there before.
+    const rec = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: true, accepted: true, at: new Date().toISOString(), ...(planName ? { plan: planName } : {}) };
+    fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
+    listInPlan(planFile, [], repo);
+    console.log('verify: baseline: the suite passes before any change; no test is old.');
+    return 0;
   }
-  return 0;
+  const ownWork = found.recognised && (greenOnly || holdsRunWork(cwd));
+  if (found.recognised && !ownWork) {
+    recordOld(cwd, { command, exit: code, names: found.names, planFile, repo });
+    return 0;
+  }
+  const unrecorded = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: false, ...(abnormal ? { abnormal } : {}), ...(ownWork ? { ownWork } : {}), at: new Date().toISOString() };
+  fs.writeFileSync(path.join(cwd, UNRECORDED), `${JSON.stringify(unrecorded, null, 2)}\n`);
+  if (ownWork) {
+    console.log(`verify: baseline: the suite fails (exit ${code}) and the tree already holds work of the run, so nothing shows that these tests failed before it: ${found.names.join(', ')}. Nothing is recorded as old.`);
+    return 1;
+  }
+  const why = abnormal
+    ? 'the tests could not run to their end (no such command, killed, timed out or out of buffer)'
+    : found.names.length === 0
+      ? 'no failing test name was recognised in the output'
+      : `the ${found.names.length} test name${found.names.length === 1 ? '' : 's'} found do not account for every failure${found.unexplained.length ? ` (${found.unexplained[0]})` : found.declared !== null ? ` (the runner reports ${found.declared})` : ''}`;
+  console.log(`verify: baseline: the suite fails (exit ${code}) and ${why} (${LOG.replace(/\\/g, '/')}). No record is written.`);
+  if (!abnormal) console.log('verify: baseline: when the failing tests are old, read that file, write them one per line to a file, show them to the user, then run: ' + SELF + ' --accept-baseline --failures-file <file>');
+  return 1;
 }
 
-/** --accept-baseline: the user has seen the list and accepts it; it is recorded in the plan too. */
+/** --accept-baseline: the user names or confirms the list; it is recorded in the plan too. */
 function acceptBaseline(cwd, opts) {
-  const b = readBaseline(cwd);
+  // What the last --baseline did not record comes before an older record.
+  const b = readJson(cwd, UNRECORDED) || readBaseline(cwd);
   if (!b) {
     console.error('verify: no baseline to accept. Run ' + SELF + ' --baseline first.');
+    return 2;
+  }
+  if (b.ownWork || b.abnormal) {
+    console.error(b.ownWork ? 'verify: the tree already holds work of the run, so nothing shows that these tests failed before it. Repair them.' : 'verify: the tests could not run to their end, so there is no list to accept. Make the test command run.');
     return 2;
   }
   let failures = b.failures;
@@ -463,10 +606,12 @@ function acceptBaseline(cwd, opts) {
     return 2;
   }
   const planFile = opts.plan ? path.resolve(cwd, opts.plan) : (stateLib.readState(cwd).file ? path.resolve(cwd, stateLib.readState(cwd).file) : '');
-  const isPlan = Boolean(planFile) && /(^|[\\/])PLAN-[^\\/]+\.md$/i.test(planFile) && fs.existsSync(planFile);
+  const isPlan = isPlanFile(planFile);
   // The plan the list is for: it bounds how long the list counts (baselineStatus).
   const rec = { ...b, failures, recognised: true, accepted: true, acceptedAt: new Date().toISOString(), ...(isPlan ? { plan: path.basename(planFile) } : {}) };
+  delete rec.by;
   fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
+  fs.rmSync(path.join(cwd, UNRECORDED), { force: true });
   if (isPlan) {
     writeKnownFailures(planFile, failures, opts.repo || '');
     console.log(`verify: baseline accepted: ${failures.length} known failure${failures.length === 1 ? '' : 's'}, listed in ${path.basename(planFile)}.`);
@@ -608,9 +753,10 @@ function relatedTests(cwd, changes) {
 
 function parseArgs(argv) {
   // targetedFile: null when the flag is not there; '' when it is there with no path, which is refused.
-  const out = { full: false, ifStale: false, plan: '', baseline: false, acceptBaseline: false, failuresFile: '', repo: '', targetedFile: null, json: false };
+  const out = { full: false, ifStale: false, plan: '', baseline: false, greenOnly: false, acceptBaseline: false, failuresFile: '', repo: '', targetedFile: null, json: false };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--baseline') out.baseline = true;
+    else if (argv[i] === '--green-only') out.greenOnly = true;
     else if (argv[i] === '--accept-baseline') out.acceptBaseline = true;
     else if (argv[i] === '--failures-file') out.failuresFile = argv[++i] || '';
     else if (argv[i] === '--full') out.full = true;
@@ -678,7 +824,12 @@ function main(argv, startDir = process.cwd()) {
     console.error('verify: --baseline and --accept-baseline are two steps; run --baseline, show the user the list, then --accept-baseline.');
     return 2;
   }
-  if (opts.baseline) return captureBaseline(cwd, data, opts.plan ? path.basename(opts.plan) : '');
+  // The plan of this call: it bounds how long a record counts, and a test it names is never recorded as old.
+  const planOfCall = () => {
+    const named = opts.plan || stateLib.readState(cwd).file || '';
+    return named ? path.resolve(cwd, named) : '';
+  };
+  if (opts.baseline) return captureBaseline(cwd, data, { planFile: planOfCall(), repo: opts.repo, greenOnly: opts.greenOnly });
   if (opts.acceptBaseline) return acceptBaseline(cwd, opts);
 
   if (opts.ifStale && !opts.full) {
@@ -748,6 +899,17 @@ function main(argv, startDir = process.cwd()) {
   const release = acquireLock(cwd);
   if (!release) return 3;
   const before = snapshot(cwd);
+  // By hand, the first full run of a tree with nothing of the work in it records what already fails (rule 9). It is
+  // asked before the tests run, which can write files.
+  let mayRecord = false;
+  let committedWhy = '';
+  if (choice.mode === 'full' && !readBaseline(cwd)) {
+    try {
+      mayRecord = !ofRun(cwd) && !holdsRunWork(cwd) && sourceChanges(cwd, data).length === 0;
+      if (mayRecord) committedWhy = branchCommits(cwd);
+      if (committedWhy) mayRecord = false;
+    } catch {}
+  }
   console.log(`verify: ${choice.mode} because ${choice.reason}`);
   console.log(`verify: ${choice.command}`);
   let code;
@@ -787,8 +949,13 @@ function main(argv, startDir = process.cwd()) {
   let acceptedBaseline = null;
   let baselineWhyNot = '';
   if (choice.mode === 'full' && code !== 0 && !abnormal) {
-    const baseline = readBaseline(cwd);
     const planFile = opts.plan || stateLib.readState(cwd).file || '';
+    if (committedWhy) console.log(`verify: these failures are not recorded as old: ${committedWhy}.`);
+    if (mayRecord && !cannotRun(code)) {
+      const found = extractFailures(fullOutput, code);
+      if (found.recognised) recordOld(cwd, { command: choice.command, exit: code, names: found.names, planFile: planOfCall(), repo: opts.repo });
+    }
+    const baseline = readBaseline(cwd);
     const status = baselineStatus(baseline, cwd, choice.command, planFile ? path.basename(planFile) : '');
     if (status.applies) {
       verdict = judge(code, fullOutput, baseline);
@@ -798,6 +965,9 @@ function main(argv, startDir = process.cwd()) {
     }
   }
   const passedFull = code === 0 || Boolean(verdict && verdict.passed);
+  const passedRun = choice.mode === 'full' ? passedFull : code === 0;
+  // A run that did not end printed only a part, so its names are not trusted. Output that was not captured names none.
+  noteFailure(cwd, passedRun ? null : { command: choice.command, ...(abnormal ? { recognised: false, failures: [] } : failedTests(code, fullOutput, verdict)) });
   if (choice.mode === 'full') {
     try {
       recordFull(cwd, { passed: passedFull, command: choice.command, verdict, acceptedAt: acceptedBaseline ? acceptedBaseline.acceptedAt : '' });
@@ -815,8 +985,8 @@ function main(argv, startDir = process.cwd()) {
   if (verdict && verdict.passed) {
     const fixed = verdict.fixed.length ? `; ${verdict.fixed.length} of the known failures now pass` : '';
     console.log(`verify: full run passed with ${verdict.known.length} known failure${verdict.known.length === 1 ? '' : 's'} (the accepted baseline) and 0 new${fixed}`);
-    // Said again every time it is relied on, so an accept nobody meant to give shows up in the build report.
-    console.log(`verify: accepted${acceptedBaseline && acceptedBaseline.acceptedAt ? ` on ${acceptedBaseline.acceptedAt}` : ''}; these tests were not run to green:`);
+    // Said again every time it is relied on, so a list nobody looked at shows up in the build report.
+    console.log(`verify: ${acceptedBaseline && acceptedBaseline.by === 'code' ? 'recorded as old' : 'accepted'}${acceptedBaseline && acceptedBaseline.acceptedAt ? ` on ${acceptedBaseline.acceptedAt}` : ''}; these tests were not run to green:`);
     for (const n of verdict.known.slice(0, 20)) console.log(`  - ${n}`);
     if (verdict.known.length > 20) console.log(`  ... and ${verdict.known.length - 20} more (see .ultimate-workflow/baseline.json)`);
     return 0;
@@ -829,11 +999,11 @@ function main(argv, startDir = process.cwd()) {
   } else {
     console.log(`verify: ${choice.mode} run ${code === 0 ? 'passed' : `failed (exit ${code})`}`);
     // A list the user accepted and that no longer counts is explained, with the step that takes a new one.
-    if (baselineWhyNot) console.log(`verify: the accepted baseline does not apply: ${baselineWhyNot}. Every failure counts as new. To take a new list: ${SELF} --baseline, show it to the user, then --accept-baseline.`);
+    if (baselineWhyNot) console.log(`verify: the accepted baseline does not apply: ${baselineWhyNot}. Every failure counts as new. To take a new record, on a tree with none of the work: ${SELF} --baseline`);
   }
   return code;
 }
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, BASELINE };
+module.exports = { readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED };

@@ -30,7 +30,7 @@ const PLAN_MD = '---\nplan_confirmed: false\n---\n# Plan\n\nBody of the plan.\n'
 const planResponder = (select, consult = () => input()) => (call) => {
   if (call.label === 'select-experts') return typeof select === 'function' ? select(call) : select;
   if (call.label.startsWith('plan:')) return consult(call);
-  if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: ['An existing question'], deviations: [] };
+  if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: [], deviations: [] };
   return SLICE;
 };
 const planArgs = (over = {}) => ({ feature: 'add an orders route', available: AVAILABLE, ...EXP, ...over });
@@ -84,7 +84,8 @@ test('plan: a selected expert is consulted as its own agent type, pointed at its
 });
 
 test('plan: an expert\'s questions for the user join the open questions, labelled with who asked', async () => {
-  const { result } = await wf('plan')(planArgs(), planResponder(answer('security'), () => input({ questions: ['Accept a shared admin token?'] })));
+  const respond = planResponder(answer('security'), () => input({ questions: ['Accept a shared admin token?'] }));
+  const { result } = await wf('plan')(planArgs(), (call) => (call.label === 'synthesise' ? { planMarkdown: PLAN_MD, openQuestions: ['An existing question'], deviations: [] } : respond(call)));
   assert.ok(result.openQuestions.includes('An existing question'));
   assert.ok(result.openQuestions.includes('[security] Accept a shared admin token?'));
   assert.match(result.planMarkdown, /\*\*Questions for you\*\*\n- Accept a shared admin token\?/);

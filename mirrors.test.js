@@ -236,7 +236,7 @@ test('the bootstrap skill and its rule mirror both describe the generated index'
   assert.match(skill, /memory index/, 'the workflow skill never says the index is generated');
 });
 
-test('plugin manifests and the CHANGELOG say 5.2.1', () => {
+test('plugin manifests and the CHANGELOG say 5.3.0', () => {
   const versions = [
     JSON.parse(pread('.claude-plugin/plugin.json')).version,
     JSON.parse(pread('.cursor-plugin/plugin.json')).version,
@@ -244,14 +244,8 @@ test('plugin manifests and the CHANGELOG say 5.2.1', () => {
     JSON.parse(read('.claude-plugin/marketplace.json')).plugins[0].version,
     JSON.parse(read('.cursor-plugin/marketplace.json')).plugins[0].version,
   ];
-  assert.deepEqual(versions, ['5.2.1', '5.2.1', '5.2.1', '5.2.1', '5.2.1']);
-  assert.match(read('CHANGELOG.md'), /^## \[5\.2\.1\] - \d{4}-\d{2}-\d{2}$/m);
-  // release 2-3 of PLAN-5.2.1: what the entry and the gate document must say.
-  const entry = read('CHANGELOG.md').split(/^## \[5\.2\.1\][^\n]*$/m)[1].split(/^## \[/m)[0];
-  assert.match(entry, /`git add`/);
-  assert.match(entry, /absolute path/);
-  assert.match(entry, /fix-up card/);
-  assert.match(entry, /staged new file[^.]*needs one new (full run and one new )?experts check/);
+  assert.deepEqual(versions, ['5.3.0', '5.3.0', '5.3.0', '5.3.0', '5.3.0']);
+  assert.match(read('CHANGELOG.md'), /^## \[5\.3\.0\] - \d{4}-\d{2}-\d{2}$/m);
   assert.match(read('docs/gates.md'), /Staging does not move the fingerprint/);
   // 5.1.1 was prepared and never released: its entries are under 5.2.0, and it has no heading of its own.
   assert.doesNotMatch(read('CHANGELOG.md'), /^## \[5\.1\.1\]/m);
@@ -822,14 +816,11 @@ const reached = (rel) => rel === 'mirrors.test.js' || rel.startsWith('.cursor-pl
 // A skip or todo site: an options object or a call. An evidence field named `skip` is not one.
 const SKIP_SITE = /\b(?:test|it|describe)\([^\n]*\{\s*(?:skip|todo)\s*:|\bt\.(?:skip|todo)\(|\b(?:test|it|describe)\.(?:skip|todo)\(/g;
 const ONLY_SITE = /\b(?:test|it|describe)\.only\(|\{\s*only\s*:\s*true/g;
-const TITLE_SITE = /^\s*(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\.|(?!\1).)*)\1/gm;
-const titlesOf = (text) => [...text.matchAll(TITLE_SITE)].map((m) => m[2]);
 const SELF_CHECK = "test('x', { skip: 'no bash' }, () => {});\n  t.skip('y');\ntest.skip('z');\ntest('p', { only: true }, () => {});\nconst e = { skip: 'only documentation changed' };";
 
 test('gate integrity: the skip, todo and only patterns match what they claim to and nothing else', () => {
   assert.strictEqual((SELF_CHECK.match(SKIP_SITE) || []).length, 3);
   assert.strictEqual((SELF_CHECK.match(ONLY_SITE) || []).length, 1);
-  assert.deepStrictEqual(titlesOf("test('a b', () => {});\n  it(\"c\", () => {});"), ['a b', 'c']);
 });
 
 test('gate integrity: every test file is reached by the verify command', () => {
@@ -872,18 +863,6 @@ test('skips: the set of skip and todo sites in the test files equals the committ
     assert.strictEqual((text.match(ONLY_SITE) || []).length, 0, `${rel} uses only`);
   }
   assert.deepStrictEqual(found, SKIPS);
-});
-
-test('titles: every test title recorded in card baseline still exists, except those in the deleted list', () => {
-  const recorded = JSON.parse(fs.readFileSync(path.join(root, 'evals', 'experts', 'baseline-titles.json'), 'utf8'));
-  const deleted = new Set(JSON.parse(fs.readFileSync(path.join(root, 'evals', 'experts', 'deleted-titles.json'), 'utf8')).map(([f, t]) => `${f}\u0000${t}`));
-  assert.ok(Object.keys(recorded).length > 50);
-  const lost = [];
-  for (const [rel, titles] of Object.entries(recorded)) {
-    const have = fs.existsSync(path.join(root, rel)) ? new Set(titlesOf(fs.readFileSync(path.join(root, rel), 'utf8'))) : new Set();
-    for (const title of titles) if (!have.has(title) && !deleted.has(`${rel}\u0000${title}`)) lost.push(`${rel}: ${title}`);
-  }
-  assert.deepStrictEqual(lost, [], `titles gone and not in the deleted list:\n  ${lost.join('\n  ')}`);
 });
 
 // ---- PLAN-simplify, card frontmatter: one copy of the parser, the finder and the writer ----
@@ -950,10 +929,10 @@ test('one decision: commitGate is called from exactly dispatch.js, autopilot.js,
   assert.ok(!/ev\.memory\s*=/.test(auto), 'autopilot.js does not edit the memory evidence');
 });
 
-test('gates: gates.js requires nothing (it was only ./state.js, for the round cap)', () => {
+test('gates: gates.js requires only the table of checks (it was only ./state.js, for the round cap)', () => {
   const src = fs.readFileSync(path.join(root, '.cursor-plugin', 'ultimate-workflow', 'hooks', 'lib', 'gates.js'), 'utf8');
   const requires = [...src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
-  assert.deepStrictEqual(requires, [], 'gates.js is pure: it requires nothing, so state.js cannot reach back into it');
+  assert.deepStrictEqual(requires, ['../../lib/holds.js'], 'gates.js is pure: it requires the data of lib/holds.js alone, so state.js cannot reach back into it');
 });
 
 // ---- PLAN-simplify, card reminders: the removed names are gone from everything that ships ----
@@ -1030,6 +1009,70 @@ test('the three types of work: the session brief, the skill and the Cursor rule 
     assert.match(flat, /ask the user one time if they want a plan/, `${name} does not offer a plan for a feature`);
     assert.match(flat, /New project[^|]{0,120}\/ultimate-workflow:feature/, `${name} does not name the command for a new project`);
   }
+});
+
+// ---- 5.3.0, PLAN-lighter-flow card docs: the documents describe the holds the code has ----
+
+// One or more patterns for each removed stop, each with a sample of the old wording. The scan misses new wording, so a
+// manual read goes with it.
+const REMOVED_STOPS = [
+  ['a light plan waits for the two confirmations', /\b(two|both) confirmations?\b(?! points)/i, 'stops only for your two confirmations'],
+  ['a light plan waits for the two confirmations', /both confirmation points/i, 'stop at both confirmation points'],
+  ['a small question is asked', /Questions for you" are decisions for the user/i, 'and each expert\'s "Questions for you" are decisions for the user'],
+  ['the size check', /Measure the plan's claims|experts\.js" claims\b|\bclaims --plan\b|`measure:`/i, 'Run `node experts.js claims --plan <where>`'],
+  ['a new confirmation for any plan change', /re-confirm when convenient|plan text is unchanged since|Never add or change a card after the confirmation/i, 'and the plan text is unchanged since (`confirmed_hash`)'],
+  ['the accept step for old failures', /needs (a list the user accepted|an accepted baseline)|do these count as known failures|Never accept them yourself|until the suite is green or the failures accepted/i, 'A suite that was already red needs an accepted baseline.'],
+  ['a restart with uncommitted work stops', /every resume needs a clean tree/i, 'every resume needs a clean tree'],
+  ['a new test that passes first stops', /passes against the unimplemented state, that is a finding, not a convenience\. Stop/i, 'If a new test passes against the unimplemented state, that is a finding, not a convenience. Stop and say so'],
+  ['a round limit', /escalates after three failed rounds|fails three rounds|stop after three failed verification rounds|implements in up to three rounds|keeps its own round cap/i, 'a build that escalates after three failed rounds'],
+  ['a test change or a test dispute stops', /refuses an edit with no plan line|when a plan line contradicts the test, and only then|genuinely wrong, say that explicitly and leave it failing\./i, 'The run refuses an edit with no plan line that is in the plan'],
+  ['a stop for a change that is now a note', /removed or renamed exported name|external service or environment variable|new, changed or removed dependency|a changed public interface|(security|schema), (security )?or manifest file deleted or renamed/i, 'a removed or renamed exported name, security or permission configuration'],
+  ['a limit on the fix of the full run', /when the fix needs another file, change nothing|FULL_FIX_CAP|A full-run fix may change a file the branch committed|cannot be committed when it changed another file/i, 'A full-run fix may change a file the branch committed since its base'],
+  ['tests, memory or a high or medium finding blocks by hand', /unless all four hold|until all four of these hold|no high-confidence (expert )?finding is (left )?open|open high-confidence (expert )?finding|high-confidence finding stays open|memory files are not newly broken|newly broken by this commit|No `git commit` until a passing FULL test run|commit before .{0,80}a full test run covers it/i, 'A commit is refused unless all four hold'],
+  ['an edit is blocked', /blocks? an edit before|source edits stay blocked/i, 'source edits stay blocked by the experts gate'],
+];
+
+function documentsAndSources() {
+  const out = [];
+  const add = (rel) => out.push({ rel, text: read(rel) });
+  const walk = (rel, ext) => {
+    for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(rel, e.name), ext);
+      else if (e.name.endsWith(ext)) add(path.join(rel, e.name));
+    }
+  };
+  for (const dir of ['commands', 'agents', 'skills', 'rules', 'memory']) walk(pjoin(dir), dir === 'rules' ? '.mdc' : '.md');
+  for (const rel of [pjoin('phases', 'run.md'), pjoin('memory.md'), 'README.md', 'HOW-TO-USE.md', 'AGENTS.md', path.join('docs', 'gates.md'), path.join('docs', 'index.html')]) add(rel);
+  return [...out, ...shippedSources()];
+}
+
+test('G3: no shipped or project document describes a removed stop', () => {
+  for (const [name, pattern, sample] of REMOVED_STOPS) assert.match(sample, pattern, `the pattern for "${name}" does not see the old wording`);
+  const files = documentsAndSources();
+  for (const sentinel of ['README.md', 'phases/run.js', path.join(PLUGIN, 'phases', 'run.md')]) assert.ok(files.some((f) => f.rel === sentinel), `${sentinel} was scanned`);
+  const found = [];
+  for (const f of files) {
+    const flat = f.text.replace(/\s+/g, ' ');
+    for (const [name, pattern] of REMOVED_STOPS) {
+      const m = pattern.exec(flat);
+      if (m) found.push(`${f.rel}: ${name}: "${m[0]}"`);
+    }
+  }
+  assert.deepStrictEqual(found, [], `\n  ${found.join('\n  ')}`);
+});
+
+test('rules 1 to 32: each changed rule has a test title, with a go-on or stop test as its level asks', () => {
+  const dir = path.join(root, 'evals', 'experts');
+  const titles = fs.readdirSync(dir).filter((f) => /^holds-.*\.test\.js$/.test(f)).flatMap((f) => [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^test\((['"`])(.*?)\1,/gm)].map((m) => m[2]));
+  const has = (n) => titles.some((t) => new RegExp(`\\brule ${n}(?!\\d)`).test(t));
+  assert.ok(titles.length > 50, 'the holds tests were read');
+  // 23 and 26 keep the behaviour of before and keep their tests of before. Presence only is checked here.
+  const missing = Array.from({ length: 32 }, (_, i) => i + 1).filter((n) => n !== 23 && n !== 26 && !has(n));
+  assert.deepStrictEqual(missing, []);
+});
+
+test('G3: memory/holds.md has no Status line', () => {
+  assert.doesNotMatch(pread('memory/holds.md'), /^\*\*Status:\*\*/m);
 });
 
 test('the plan, tests and feature commands say what to do when the host refuses the confirm command', () => {

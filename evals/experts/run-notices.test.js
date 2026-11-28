@@ -81,8 +81,13 @@ const STOPS = {
   'a stop in the card loop': { files: GREEN_FILES, plan: [CARD, SECOND], ...TWO_HELD, held: ['a', 'b'], card: 'b', reason: /two cards in a row/ },
   'a review-fix decision': { files: GREEN_FILES, findings: { correctness: [finding] }, reason: /a fix of a review finding needs a decision/, override: (agent) => (isReviewFix(agent) ? fixes(agent, { 'src/b.js': source(3) }, MAJOR) : undefined) },
   'a refused commit of a review fix': { files: GREEN_FILES, findings: { correctness: [finding] }, reach: 'review-fix:commit', reason: /the fixes of the review could not be committed/, override: (agent) => (isReviewFix(agent) ? (refuseCommits(agent), fixes(agent, { 'src/b.js': source(3) })) : undefined) },
-  'an env diagnosis of the full suite': { reason: /nothing was changed to make it pass/, override: (agent) => (isDiagnose(agent) ? { ...diagnosis, kind: 'env' } : undefined) },
-  'a full-suite fix outside the run': { reason: /changed files this run had not changed/, override: (agent) => (isFullFix(agent) ? fixes(agent, { 'src/c.js': source("'agreed'"), 'lib/out.js': source(7) }) : undefined) },
+  // The one repair of the environment does not work here (rule 14), so the run stops.
+  'an env diagnosis of the full suite': { reason: /nothing was changed to make it pass/, override: (agent) => {
+    if (isDiagnose(agent)) return { ...diagnosis, kind: 'env' };
+    return isFullFix(agent) ? { green: false, filesChanged: [], failureOutput: 'the service cannot be started', summary: 'cannot repair' } : undefined;
+  } },
+  // A new host that the plan does not name, which the fix agent does not declare (rule 27).
+  'a sensitive change of a full-suite fix': { reason: /needs your decision/, override: (agent) => (isFullFix(agent) ? fixes(agent, { 'src/c.js': source("'agreed'"), 'src/b.js': source("'https://api.unplanned.test/x'") }) : undefined) },
   'a full-suite fix decision': { reason: /the fix needs a decision/, override: (agent) => (isFullFix(agent) ? fixes(agent, { 'src/c.js': source("'agreed'") }, MAJOR) : undefined) },
   'a refused commit of a full-suite fix': { reach: 'full-suite:commit', reason: /the fix of the full run could not be committed/, override: (agent) => (isFullFix(agent) ? (refuseCommits(agent), fixes(agent, { 'src/c.js': source("'agreed'") })) : undefined) },
 };
@@ -381,13 +386,14 @@ test('names with shell syntax reach the run commands as literal text and run not
   assert.strictEqual(result.stopped, undefined, result.summary);
   assert.match(result.fullSuite.text, /^Full suite: passed/, result.summary);
   assert.deepStrictEqual(result.review.fixed.map((f) => f.file), [CODE], JSON.stringify(result.review));
-  for (const label of ['a:tests-before', 'a:loop-1', 'a:test-edit-2-1', 'a:commit', 'review-fix:loop-1', 'review-fix:commit', 'full-suite:run']) assert.ok(done.commands.some((c) => c.label === label), `${label} did not run a command: ${done.commands.map((c) => c.label).join(' ')}`);
+  for (const label of ['a:tests-before', 'a:loop-1', 'a:commit','review-fix:loop-1', 'review-fix:commit', 'full-suite:run']) assert.ok(done.commands.some((c) => c.label === label), `${label} did not run a command: ${done.commands.map((c) => c.label).join(' ')}`);
   for (const c of done.commands) assert.ok(c.status === 0 && (!c.json || c.json.ok !== false), `${c.label}: ${c.command}\n${c.stdout}${c.stderr}`);
   // Each name arrived whole, with no quote changed.
   const tracked = world.main.git('ls-files', '-z').split('\0').filter(Boolean);
   for (const name of [CODE, NAMED_TEST, SAFE_TEST, world.planFile]) assert.ok(tracked.includes(name), `${name} is not committed under its name: ${tracked.join(' | ')}`);
   assert.ok(Object.keys(JSON.parse(world.main.read('.ultimate-workflow/run/f/cards/a/tests-before.json'))).includes(NAMED_TEST), 'the guard read the test by its name');
-  for (const key of ['a', 'review-fix-1']) assert.deepStrictEqual(JSON.parse(world.main.read(`.ultimate-workflow/run/f/cards/${key}/loop.json`)).rounds['1'].files, [CODE], `the files of the red round of ${key}`);
+  const changed = JSON.parse(world.main.read('.ultimate-workflow/run/f/test-changes.json')).filter((c) => c.file === SAFE_TEST);
+  assert.deepStrictEqual(changed.map((c) => c.reason), ['the title'], 'the changed test and its reason are on record under its name');
 });
 
 test('a plan file name that a shell reads is refused by run-start, and nothing runs', () => {

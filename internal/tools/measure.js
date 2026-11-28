@@ -164,7 +164,7 @@ function render(m) {
     `State file kinds (${m.stateFiles.length}):`,
     ...m.stateFiles.map((s) => `- ${s}`),
     '',
-    `Plugin ZIP contents: ${m.zip.raw} bytes raw, about ${m.zip.deflated} bytes deflated (ceiling 2000000)`,
+    `Plugin ZIP contents: ${m.zip.raw} bytes raw, about ${m.zip.deflated} bytes deflated (ceilings: 3000000 raw, 2000000 deflated)`,
     '',
   ].join('\n');
 }

@@ -67,7 +67,7 @@ test('measure: on the 4.8.0 payload the script names every known blocking check 
 });
 
 test('measure: the current payload has the commit check alone, and no heartbeat module', () => {
-  assert.deepStrictEqual(measure.blockingChecks(PAYLOAD), ['G7', 'G6 at commit', 'memory at commit', 'confirmation at commit']);
+  assert.deepStrictEqual(measure.blockingChecks(PAYLOAD), ['G7', 'G6 at commit', 'confirmation at commit']);
   const state = measure.stateFiles(PAYLOAD);
   // status.js still names the leftover file (to say it can be deleted); no module writes or reads it, so it is not counted.
   assert.ok(!state.includes('heartbeat.json'));
@@ -87,9 +87,10 @@ test('commands: feature, plan, tests, build, review, harvest, experts, value, ex
 
 test('measure: payload bytes are under the 2 MB ZIP ceiling, with the numbers the report quotes', () => {
   const z = measure.zipSize(PAYLOAD);
-  assert.ok(z.raw < 2000000 && z.deflated < 2000000, JSON.stringify(z));
+  // Uncompressed 3 MB (the user's decision, 2026-11-26). The ZIP itself keeps the 2 MB ceiling of the release workflow.
+  assert.ok(z.raw < 3000000 && z.deflated < 2000000, JSON.stringify(z));
   const after = measure.measure(PAYLOAD, ROOT);
-  assert.deepStrictEqual(after.blockingChecks, ['G7', 'G6 at commit', 'memory at commit', 'confirmation at commit']);
+  assert.deepStrictEqual(after.blockingChecks, ['G7', 'G6 at commit', 'confirmation at commit']);
   assert.ok(after.stateFiles.includes('commit-check.json'));
 });
 

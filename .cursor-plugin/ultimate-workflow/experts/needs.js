@@ -36,9 +36,12 @@ function testsRange(all) {
   return { start: at + 1, end: next === -1 ? all.length : next };
 }
 
-/** The tests and the expert cases of one card: `{ tests: [{title, proves, file}], cases: [{title, proves, risk}] }`. */
+/**
+ * The tests and the expert cases of one card: `{ tests: [{title, proves, file}], cases: [{title, proves, risk}] }`.
+ * With `name` null (a plan with no cards): those of the whole section.
+ */
 function cardTests(all, tests, name) {
-  const at = all.findIndex((l, i) => {
+  const at = name === null ? tests.start - 1 : all.findIndex((l, i) => {
     const m = HEADING.exec(l);
     return i >= tests.start && i < tests.end && m && m[2].startsWith(name) && !/^[A-Za-z0-9._-]/.test(m[2].slice(name.length));
   });
@@ -121,9 +124,13 @@ function testsCheck(planText, { readFile, makeRegExp }) {
   const unit = new Set();
   const verify = new Set();
 
-  for (const card of cards) {
-    const { tests, cases } = range ? cardTests(all, range, card.name) : { tests: [], cases: [] };
-    counts[card.name] = tests.length;
+  // A plan with no cards (the light tier) has one part: the whole Tests section. So has a plan of one card with no
+  // heading of its own there, which is how the tests phase writes it and how the run's context pack reads it.
+  const headed = (name) => all.some((l, i) => range && i >= range.start && i < range.end && HEADING.test(l) && HEADING.exec(l)[2].startsWith(name) && !/^[A-Za-z0-9._-]/.test(HEADING.exec(l)[2].slice(name.length)));
+  for (const card of cards.length > 0 ? cards : [{ name: null, paths: [] }]) {
+    const own = cards.length === 1 && !headed(card.name) ? null : card.name;
+    const { tests, cases } = range ? cardTests(all, range, own) : { tests: [], cases: [] };
+    if (card.name !== null) counts[card.name] = tests.length;
     const level = verifyCards.has(card.name) ? verify : unit;
     for (const t of tests) {
       const bad = badCitations(t.proves, ctx);

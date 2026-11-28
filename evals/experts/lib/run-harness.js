@@ -36,6 +36,8 @@ const EXPERTS = require(CLI).list(PLUGIN).experts.map((e) => e.name);
 
 const AGENT_NAMESPACE = 'ultimate-workflow:';
 const COMMAND_TIMEOUT_MS = 120000;
+// Far above what a healthy run of these tests asks for. Past it the script is taken to loop.
+const MAX_CALLS = 600;
 const fwd = (p) => String(p).replace(/\\/g, '/');
 
 /**
@@ -271,8 +273,12 @@ const isStepSchema = (schema) => Boolean(schema && Array.isArray(schema.required
  *   args              the script's arguments (a staged script has its own built in)
  *   before(step)      called before a command step runs: `{ label, files, commands }`
  *   relay(step, out)  what the command runner copies back, for tests of a bad copy; `out` is `[{ command, output }]`
+ *   maxCalls          the cap on all agent() calls, command steps included
+ *
+ * Past the cap the run rejects with a CallCapError, also when the script catches errors: that call and each later one
+ * never settle. A timeout of node:test would not do, because a loop of synchronous commands can keep its timer from running.
  */
-async function runSource(world, source, models, { args = {}, before, relay } = {}) {
+async function runSource(world, source, models, { args = {}, before, relay, maxCalls = MAX_CALLS } = {}) {
   const calls = [];
   const commands = [];
   const phases = [];
@@ -314,7 +320,20 @@ async function runSource(world, source, models, { args = {}, before, relay } = {
     return said;
   };
 
+  let asked = 0;
+  let passCap;
+  const capPassed = new Promise((resolve, reject) => {
+    passCap = reject;
+  });
+
   const agent = async (prompt, opts = {}) => {
+    asked += 1;
+    if (asked > maxCalls) {
+      const err = new Error(`the harness stopped this run: more than ${maxCalls} agent calls, the last with the label "${opts.label || ''}"`);
+      err.name = 'CallCapError';
+      passCap(err);
+      return new Promise(() => {});
+    }
     try {
       return await answer(prompt, opts);
     } catch (err) {
@@ -335,10 +354,11 @@ async function runSource(world, source, models, { args = {}, before, relay } = {
   let result;
   let thrown = null;
   try {
-    result = await fn(args, agent, parallel, (name) => phases.push(name), (msg) => logs.push(msg));
+    result = await Promise.race([fn(args, agent, parallel, (name) => phases.push(name), (msg) => logs.push(msg)), capPassed]);
   } catch (err) {
     thrown = err;
   }
+  if (thrown && thrown.name === 'CallCapError') throw thrown;
   if (faults.length > 0) {
     const err = new Error(`the harness failed this run: ${faults.map((f) => f.message).join('\n')}`);
     err.cause = faults[0];
@@ -474,6 +494,8 @@ function standardModels({ cards = {}, reviewers = true, findings = {}, fix = nul
       return built(agent.verify({ targeted: 'node --test' }), changed, numbered);
     }
     if (label === 'harvest') return { proposals: [], discarded: [] };
+    // The root-cause step of a final repair (rule 11). It reads and reports; it changes nothing.
+    if (/^root-cause-\d+$/.test(role)) return { cause: 'the fake found a cause', evidence: 'the fake read the output', whyNotFixed: 'the fake says why', plan: 'the fake plans another fix' };
     if (reviewers && /^review(-fixups(-\d+)?)?$/.test(who)) {
       if (role === 'recheck') return { experts: [] };
       if (role === 'refute') {
@@ -509,4 +531,19 @@ function realTreeAnswers() {
   return treeAnswers;
 }
 
-module.exports = { realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };
+/**
+ * A real failed run of verify.js whose runner prints `output`: a list of names becomes one TAP "not ok" line for each,
+ * a text is printed as it is. The runner is a targeted command, so the plan of the world needs a test_command. verify.js
+ * itself writes what loop-step reads. `sh` is the shell of the caller (an agent's, or the world's).
+ */
+function failedRun(world, output, { sh = world.sh } = {}) {
+  const text = Array.isArray(output) ? output.map((name, i) => `not ok ${i + 1} - ${name}`).join('\n') : String(output);
+  world.main.write('.ultimate-workflow/failing/output.txt', text);
+  world.main.write('.ultimate-workflow/failing/runner.js', "process.stdout.write(require('fs').readFileSync('.ultimate-workflow/failing/output.txt', 'utf8'));\nprocess.exit(1);\n");
+  world.main.write('.ultimate-workflow/run/targeted.txt', 'node .ultimate-workflow/failing/runner.js\n');
+  const r = sh(`node "${fwd(VERIFY)}" --plan ${world.planFile} --targeted-file .ultimate-workflow/run/targeted.txt`);
+  assert.strictEqual(r.status, 1, `the failed run did not fail as asked: ${r.stdout}${r.stderr}`);
+  return r;
+}
+
+module.exports = { failedRun, realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };

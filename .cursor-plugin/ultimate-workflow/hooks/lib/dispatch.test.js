@@ -264,21 +264,31 @@ test('T17 a commit with a passing full run at the current fingerprint passes the
   assert.equal(dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, fresh) }).kind, 'allow');
 });
 
-test('T18 a commit after only related runs (no full record) is refused, naming verify.js --full', () => {
-  const r = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: null }, VERIFY) });
+// A commit of the run (rule 24) is refused; the same evidence by hand is allowed with a warning (rule 28).
+const ofRun = (evidence) => ({ ...evidence, run: true });
+
+test('T18 with only related runs (no full record) a run commit is refused, naming verify.js --full; by hand it warns', () => {
+  const evidence = withTests(goodEvidence, { hash: 'h1', record: null }, VERIFY);
+  const r = dispatch(commit(), tested, { commitEvidence: ofRun(evidence) });
   assert.equal(r.kind, 'deny');
   assert.match(r.reason, /full test suite/);
   assert.ok(r.reason.includes(`${VERIFY} --full`), r.reason);
+  const hand = dispatch(commit(), tested, { commitEvidence: evidence });
+  assert.equal(hand.kind, 'allow');
+  assert.match(hand.say, /Commit check warning.*no full test run is on record/);
+  assert.ok(hand.say.includes(`${VERIFY} --full`), hand.say);
 });
 
 test('T19 an edit after the full run makes it stale; a failed full run never counts', () => {
-  const stale = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h2', record: fresh.record }) });
-  assert.equal(stale.kind, 'deny');
-  assert.match(stale.reason, /changed since/);
-  const failed = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: { ...fresh.record, passed: false } }) });
-  assert.equal(failed.kind, 'deny');
-  const related = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: { ...fresh.record, mode: 'related' } }) });
-  assert.equal(related.kind, 'deny');
+  const rows = [[{ hash: 'h2', record: fresh.record }, /changed since/], [{ hash: 'h1', record: { ...fresh.record, passed: false } }, /last full test run failed|full test suite/], [{ hash: 'h1', record: { ...fresh.record, mode: 'related' } }, /full test/]];
+  for (const [tests, wanted] of rows) {
+    const refused = dispatch(commit(), tested, { commitEvidence: ofRun(withTests(goodEvidence, tests)) });
+    assert.equal(refused.kind, 'deny');
+    assert.match(refused.reason, wanted);
+    const hand = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, tests) });
+    assert.equal(hand.kind, 'allow');
+    assert.match(hand.say, wanted);
+  }
 });
 
 test('T20 a docs-only or empty commit is not held by the test check', () => {
@@ -292,9 +302,9 @@ test('T21 no test_command: the test check steps aside', () => {
 });
 
 test('the test check runs before G6, and Cursor gets a note, not a deny', () => {
-  const r = dispatch(commit(), tested, { commitEvidence: withTests(staleEvidence, { hash: 'h1', record: null }) });
-  assert.match(r.reason, /full test suite/);
-  const c = dispatch(commit({ vendor: 'cursor' }), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: null }) });
+  const r = dispatch(commit(), tested, { commitEvidence: ofRun(withTests(staleEvidence, { hash: 'h1', record: null })) });
+  assert.ok(r.reason.indexOf('full test suite') !== -1 && r.reason.indexOf('full test suite') < r.reason.indexOf('Gate G6'), r.reason);
+  const c = dispatch(commit({ vendor: 'cursor' }), tested, { commitEvidence: ofRun(withTests(goodEvidence, { hash: 'h1', record: null })) });
   assert.equal(c.kind, 'allow');
   assert.match(c.note, /detect-only/);
 });

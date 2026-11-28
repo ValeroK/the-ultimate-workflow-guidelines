@@ -19,7 +19,7 @@ const VETTING = read('docs/what-a-good-expert-looks-like.md');
 test('the README explains domain experts, with the flow diagram and the honest limits', () => {
   assert.match(README, /^## Domain experts$/m);
   const section = README.slice(README.indexOf('## Domain experts'), README.indexOf('## Starting a brand new project?'));
-  for (const needle of ['/plan', '/tests', '/build', 'commit', '/ultimate-workflow:experts', 'refused until', 'can only ADD', 'YOU confirm the plan', 'YOU confirm the tests', 'YOU dismiss', 'makes the evidence stale', 'treats the expert input as requirements']) {
+  for (const needle of ['/plan', '/tests', '/build', 'commit', '/ultimate-workflow:experts', 'refused until', 'can only ADD', 'YOU confirm the plan', 'code confirms the tests', 'YOU dismiss', 'makes the evidence stale', 'treats the expert input as requirements']) {
     assert.ok(section.includes(needle), `the experts section never says: ${needle}`);
   }
   assert.match(section, /The honest limits/);
@@ -149,7 +149,7 @@ const SITE = read('docs/index.html');
 test('the site explains domain experts, with the same flow and the same honest limits as the README', () => {
   assert.match(SITE, /<h2>Domain experts<\/h2>/);
   const section = SITE.slice(SITE.indexOf('<h2>Domain experts</h2>'), SITE.indexOf('<h2>Starting a brand new project?</h2>'));
-  for (const needle of ['/plan', '/tests', '/build', 'commit', '/ultimate-workflow:experts', 'refused until', 'can only ADD', 'YOU confirm the plan', 'YOU confirm the tests', 'YOU dismiss', 'makes the evidence stale', 'treats the expert input as requirements', 'Code decides', 'A model decides', 'The honest limits', 'Promising, not proven', '12 of 12', '5 of 6']) {
+  for (const needle of ['/plan', '/tests', '/build', 'commit', '/ultimate-workflow:experts', 'refused until', 'can only ADD', 'YOU confirm the plan', 'code confirms the tests', 'YOU dismiss', 'makes the evidence stale', 'treats the expert input as requirements', 'Code decides', 'A model decides', 'The honest limits', 'Promising, not proven', '12 of 12', '5 of 6']) {
     assert.ok(section.includes(needle), `the site never says: ${needle}`);
   }
 });
@@ -178,26 +178,6 @@ test('the site\'s flow diagram has the same lines as the README\'s', () => {
 // --- run.md says what the code does (PLAN-run-fixes.md, card run-md, tests 79 to 82, and test 64) ---
 
 const RUN_MD = read('.cursor-plugin/ultimate-workflow/phases/run.md');
-// run.js names the shared build loop with a `// @shared` line; the rules are read from the assembled script, the one users run.
-const RUN_JS = require('../security-expert/lib/run-workflow.js').readScript(path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'phases', 'run.js'));
-const NUMBER_WORDS = { 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five' };
-
-test('run-md 79: run.md round rules match run.js', () => {
-  const cap = /^const ROUND_CAP = (\d+)$/m.exec(RUN_JS);
-  assert.ok(cap, 'run.js no longer declares ROUND_CAP');
-  assert.ok(NUMBER_WORDS[cap[1]], `no word for ${cap[1]} rounds`);
-  assert.ok(RUN_MD.includes(`implements in up to ${NUMBER_WORDS[cap[1]]} rounds`), `run.md does not say "up to ${NUMBER_WORDS[cap[1]]} rounds"`);
-  // The two early stops of the build loop, each with its sentence in the guide.
-  const rules = [
-    { code: /if \(next && next\.testMayBeWrong\) \{/, phrase: 'after one round when the diagnosis says the test or the plan is wrong, not the code' },
-    { code: /if \(next && priorSignature && next\.signature === priorSignature\) \{/, phrase: 'after two when the same failure comes back' },
-  ];
-  for (const r of rules) {
-    assert.match(RUN_JS, r.code, `run.js no longer has the early stop that run.md describes as: ${r.phrase}`);
-    assert.ok(RUN_MD.includes(r.phrase), `run.md does not say: ${r.phrase}`);
-  }
-  assert.ok(!RUN_MD.includes('implements in up to three rounds with a fresh diagnosis after each failure, checks scope'), 'the old sentence with no exceptions is back');
-});
 
 test('run-md 80: run.md says the .gitignore commit happens only when the line was missing', () => {
   assert.ok(RUN_MD.includes('commits that one line on the run branch only when the line was missing'));
@@ -270,15 +250,6 @@ test('one-notice 64b: run.md tells the session to look in notifications.jsonl fo
   assert.match(rule, /`\.ultimate-workflow\/run\/<feature>\/notifications\.jsonl`/);
   assert.match(rule, /`"kind":"finished"`[^.]*newer than the run's start/);
   assert.match(rule, /If there is one, send nothing/);
-});
-
-test('build loop: ROUND_CAP 3, the same-signature stop, testMayBeWrong and escalationText are in the build loop (lib/phase-shared.js, assembled into phases/build.js), not in a hook', () => {
-  const BUILD_JS = require('../security-expert/lib/run-workflow.js').readScript(path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'phases', 'build.js'));
-  assert.match(BUILD_JS, /^const ROUND_CAP = 3\s*$/m);
-  assert.match(BUILD_JS, /^const VERIFY_ROUND_CAP = 4\s*$/m);
-  for (const needle of ['testMayBeWrong', 'escalationText', 'if (round >= cap) break']) assert.ok(BUILD_JS.includes(needle), needle);
-  const caps = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', '4.8.0', 'recorded', 'caps.json'), 'utf8'));
-  assert.strictEqual(caps.ROUND_CAP['phases/build.js'], 3);
 });
 
 // PLAN-needs-driven-flow.md, card 4: source-level checks that the two guides say what the scripts now do. The end-to-end tests

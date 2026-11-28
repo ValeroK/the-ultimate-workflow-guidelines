@@ -353,7 +353,8 @@ function parked({ demo = false } = {}) {
 }
 const unpark = (s) => s.world.cli(['unpark', '--plan', 'PLAN-f.md', '--card', 'a', '--feature', 'f']);
 
-test('every resume refuses a tree with uncommitted work and names the files', () => {
+// These sessions work in the main checkout, which is not proven to be the run's own folder (rule 7).
+test('every resume in the main checkout refuses uncommitted work and names the files', () => {
   for (const flags of [{ resume: true }, { resumeCard: 'a' }]) {
     const s = parked({ demo: true });
     s.main.write('src/b.js', source('"the edit of a fix whose answer never came"'));

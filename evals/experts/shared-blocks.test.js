@@ -38,7 +38,7 @@ const countOf = (text, needle) => text.split(needle).length - 1;
 const sections = experts.sharedSections(PLUGIN);
 
 test('shared block: lib/phase-shared.js is read by experts.js and holds every section the phases name', () => {
-  assert.deepStrictEqual(Object.keys(sections).sort(), ['agent-names', 'build-loop', 'build-model', 'core-lenses', 'cover-rule', 'experts-check', 'harvest-proposals', 'lane-helpers', 'measure-parser', 'read-first', 'reader-model', 'recheck', 'review-core', 'review-range', 'selection']);
+  assert.deepStrictEqual(Object.keys(sections).sort(), ['agent-names', 'blocking-finding','build-loop', 'build-model', 'core-lenses', 'cover-rule', 'experts-check', 'harvest-proposals', 'hold-words', 'lane-helpers', 'plan-structure', 'read-first', 'reader-model', 'recheck', 'review-core', 'review-range', 'selection', 'small-question']);
   for (const f of fs.readdirSync(path.join(PLUGIN, 'phases')).filter((x) => x.endsWith('.js'))) {
     const text = fs.readFileSync(path.join(PLUGIN, 'phases', f), 'utf8');
     for (const m of text.matchAll(/^[ \t]*\/\/ @shared ([a-z-]+)/gm)) assert.ok(m[1] in sections, `${f} names ${m[1]}`);
@@ -138,15 +138,6 @@ test('cover rule: the run\'s shared cover rule and cards.covers give the same an
   assert.ok(prefixed.includes(true) && prefixed.includes(false));
   assert.strictEqual(covers(['**/*.js'], 'demo:src/a.js'), false, 'a main path never covers a file of another repository');
   for (const [globs, file] of table) assert.strictEqual(covers(globs, file), cards.covers(globs, file, experts.globToRegExp), `${JSON.stringify(globs)} vs ${file}`);
-});
-
-test('measure parser: lib/claims.js evaluates the shared section and the tests phase has it pasted in, so there is one parser', () => {
-  const claims = require(path.join(PLUGIN, 'lib', 'claims.js'));
-  const sec = experts.sharedSections(PLUGIN)['measure-parser'];
-  assert.ok(sec.includes('function parseMeasures'));
-  assert.ok(!/^const MEASURE = /m.test(fs.readFileSync(path.join(PLUGIN, 'lib', 'claims.js'), 'utf8')), 'claims.js holds no copy');
-  assert.ok(!/MEASURE_LINE|understoodGlob/.test(fs.readFileSync(path.join(PLUGIN, 'phases', 'tests.js'), 'utf8')), 'the tests phase holds no copy');
-  assert.deepStrictEqual(claims.parseMeasures('- measure: bytes src/** <= 10')[0], { line: 'bytes src/** <= 10', understood: true, glob: 'src/**', limit: 10 });
 });
 
 // --- PLAN-needs-driven-flow.md, card 4: the scripts use loop-step, run.js has no scope step --------------------------------

@@ -14,6 +14,10 @@ export const meta = {
 
 // @shared reader-model
 
+// @shared hold-words
+// @shared small-question
+// @shared plan-structure
+
 // Exploration is the breadth-shaped part of planning: several independent
 // readers over different slices, each with a clean context, rather than one
 // agent accumulating everything it has read into a window that gets worse the
@@ -90,6 +94,16 @@ const describeSkills = (experts) =>
     .map((n) => offeredSkills[n].map((x) => `- expert ${n}, skill ${x.name}: ${x.headline}`).join('\n'))
     .join('\n')
 
+const QUESTION = {
+  type: 'object',
+  required: ['question', 'class', 'decision'],
+  properties: {
+    question: { type: 'string' },
+    class: { type: 'string', description: CLASS_TEXT },
+    decision: { type: 'string', description: 'For a small question: what you decided. For a big one: what you recommend' },
+  },
+}
+
 const PLAN_INPUT = {
   type: 'object',
   required: ['summary', 'constraints', 'risks', 'questions'],
@@ -97,7 +111,7 @@ const PLAN_INPUT = {
     summary: { type: 'string', description: 'Two sentences at most: what this domain needs from the plan' },
     constraints: { type: 'array', items: { type: 'string' }, description: 'Requirements the implementation must meet, each one checkable by someone who is not you. At most four' },
     risks: { type: 'array', items: { type: 'string' }, description: 'What goes wrong if the plan is built as written. At most four' },
-    questions: { type: 'array', items: { type: 'string' }, description: 'Decisions only the user can make. Empty when there are none' },
+    questions: { type: 'array', items: QUESTION, description: 'Each open decision, with its class. Empty when there are none' },
   },
 }
 
@@ -131,7 +145,7 @@ const PLAN = {
   required: ['planMarkdown', 'openQuestions', 'deviations'],
   properties: {
     planMarkdown: { type: 'string', description: 'The complete plan document, ready to write to PLAN-<feature>.md' },
-    openQuestions: { type: 'array', items: { type: 'string' } },
+    openQuestions: { type: 'array', items: QUESTION, description: 'Each open decision, with its class. Empty when there are none' },
     deviations: {
       type: 'array',
       description: 'Every place the plan departs from an existing pattern. Empty is the expected answer',
@@ -253,17 +267,17 @@ const plan = await agent(
 Here is what independent readers found across the codebase, its documentation, and its accumulated memory:
 
 ${JSON.stringify(found, null, 2)}
-${failed.length ? `\nNOTE: these readers failed and their ground is uncovered: ${failed.join(', ')}. Say so in the plan's open questions.` : ''}
+${failed.length ? `\nNOTE: these readers failed and their ground is uncovered: ${failed.join(', ')}. Say so in the plan, under its feature description.` : ''}
 
 Produce the complete plan document as markdown, following this shape:
 
-- YAML front matter: phase, plan_confirmed (false), tests_confirmed (false), test_related_command matters: without it every card and every fix would have to run the whole suite or name its tests by hand, so give it whenever the runner can run chosen files or tests; setup (one shell command line that makes a FRESH checkout of this repository able to run the test command, because the unattended run may build in a new worktree, which gets none of the files git ignores: installing the locked dependencies, building or providing a tool the tests need. Take it from the CI workflow or the setup docs the readers found. It runs again on every resume, so it must be safe to repeat, and it must change no file that git does not ignore. Leave it empty when a fresh checkout passes as it is, and say so in the open questions when you cannot tell), test_command (the project's real full verification command if the readers found one, otherwise empty), test_related_command (the same runner narrowed to the changed code, with {files} for the changed files or {tests} for the test files that use them, when the runner supports it: for example \`npx vitest related --run {files}\`, \`npx jest --findRelatedTests {files}\`, \`pytest {tests}\`, \`node --test {tests}\`; otherwise empty, and every run is the full suite), full_suite_paths (empty unless the readers found shared code whose change should always run the full suite: comma-separated globs), volatile_paths (empty unless the readers found tracked files that tests or the running app rewrite on every run, such as a test-timing file or a local database: comma-separated globs)
+- YAML front matter: phase, plan_confirmed (false), tests_confirmed (false), test_related_command matters: without it every card and every fix would have to run the whole suite or name its tests by hand, so give it whenever the runner can run chosen files or tests; setup (one shell command line that makes a FRESH checkout of this repository able to run the test command, because the unattended run may build in a new worktree, which gets none of the files git ignores: installing the locked dependencies, building or providing a tool the tests need. Take it from the CI workflow or the setup docs the readers found. It runs again on every resume, so it must be safe to repeat, and it must change no file that git does not ignore. Leave it empty when a fresh checkout passes as it is, and return a question in openQuestions when you cannot tell), test_command (the project's real full verification command if the readers found one, otherwise empty), test_related_command (the same runner narrowed to the changed code, with {files} for the changed files or {tests} for the test files that use them, when the runner supports it: for example \`npx vitest related --run {files}\`, \`npx jest --findRelatedTests {files}\`, \`pytest {tests}\`, \`node --test {tests}\`; otherwise empty, and every run is the full suite), full_suite_paths (empty unless the readers found shared code whose change should always run the full suite: comma-separated globs), volatile_paths (empty unless the readers found tracked files that tests or the running app rewrite on every run, such as a test-timing file or a local database: comma-separated globs)
 - Feature description and goal
 - Goal / success criteria, in verifiable terms, each a list item that begins with its id: \`- G1. ...\`, \`- G2. ...\` (the tests cite these ids)
 - Files explored, as a table of path and why it matters
 - **Existing-design review** -- the patterns, utilities, and conventions this touches, drawn from what the readers actually found. Prefer reuse and say what will be reused.
 - **Deviation justification** -- every place you propose departing from an existing pattern, with the current pattern, the alternative, and pros and cons for both. If there are none, write "None -- reuses existing patterns." Do not manufacture a deviation to look thorough; do not hide one to look tidy.
-- Open questions
+- Open questions: return them in openQuestions, each with its class, and write no "Open questions" or "Decided by the agent" section yourself: the script writes both from your answer. ${HOLD_WORDS[2]}
 ${NEEDS_SHAPE}
 ${CARDS_SHAPE}${REPOS_SHAPE}
 
@@ -273,7 +287,7 @@ If the work is split into cards and a check needs the running system (a browser 
   { agentType: agentName('uw-explorer'), label: 'synthesise', phase: 'Synthesise', schema: PLAN }
 )
 
-if (!plan) {
+if (!plan || typeof plan.planMarkdown !== 'string') {
   return { ok: false, error: 'Synthesis failed after the readers succeeded. Rerun, or inspect the journal.' }
 }
 
@@ -285,7 +299,60 @@ if (!plan) {
 const available = (args && args.available) || []
 const currentExperts = asList(args && args.experts)
 let planMarkdown = plan.planMarkdown
-const openQuestions = [...(plan.openQuestions || [])]
+
+// Rule 3: the structure check runs before the plan is shown, and the agent repairs what it finds. A plan with no needs
+// and no cards has nothing for a run to build, so there is nothing to check.
+const hasParts = (md) => parseCards(md).length > 0 || parseNeeds(md).needs.length > 0
+const structureReasons = (md) => (hasParts(md) ? checkMap(md).reasons : [])
+const MAX_REPAIRS = 2
+let structure = structureReasons(planMarkdown)
+let repairs = 0
+while (structure.length > 0 && repairs < MAX_REPAIRS) {
+  repairs += 1
+  const fixed = await agent(
+    `Repair the structure of this plan. ${HOLD_WORDS[3]} Change only what these reasons name, and keep every card and need that is part of the work. Return the whole plan.
+
+THE REASONS
+${structure.map((r) => `- ${r}`).join('\n')}
+
+THE PLAN
+${planMarkdown}
+
+The two sections must have this form.
+${NEEDS_SHAPE}
+${CARDS_SHAPE}`,
+    { agentType: agentName('uw-explorer'), label: repairs === 1 ? 'repair-plan' : `repair-plan-${repairs}`, phase: 'Synthesise', schema: { type: 'object', required: ['planMarkdown'], properties: { planMarkdown: { type: 'string' } } } }
+  )
+  // A repair that drops every card and need would pass the check and repair nothing.
+  if (!fixed || typeof fixed.planMarkdown !== 'string' || !hasParts(fixed.planMarkdown)) continue
+  planMarkdown = fixed.planMarkdown
+  structure = structureReasons(planMarkdown)
+}
+if (structure.length > 0) {
+  return {
+    ok: false,
+    needs: 'map',
+    reasons: structure,
+    error: `The plan fails the structure check after ${repairs} repair(s), so it is not shown as ready: ${structure.join('; ')}`,
+    planMarkdown,
+  }
+}
+
+// Rule 2: only a big question goes to the user. The others are decided by the agent and listed in the plan.
+const oneLine = (value) => String(value).replace(/\s*[\r\n]+\s*/g, ' ').trim()
+const openQuestions = []
+const decidedQuestions = []
+/** Sorts one question into the two lists. True when it goes to the user. */
+const sortQuestion = (q, from) => {
+  const text = `${from}${oneLine(q && typeof q.question === 'string' && q.question.trim() ? q.question : typeof q === 'string' ? q : JSON.stringify(q))}`
+  const small = isSmall(q, 'class')
+  if (small) decidedQuestions.push({ question: text, decision: oneLine(q.decision) })
+  else openQuestions.push(text)
+  return !small
+}
+const listOf = (value) => (Array.isArray(value) ? value : value ? [value] : [])
+for (const q of listOf(plan.openQuestions)) sortQuestion(q, '')
+
 let expertLane
 
 if (!args || args.available === undefined || args.available === null) {
@@ -375,9 +442,10 @@ Say what your domain requires of this plan that it does not yet say. Read the co
         return
       }
       ran.push(e.name)
-      ;(r.questions || []).forEach((q) => openQuestions.push(`[${e.name}] ${q}`))
+      const asked = []
+      for (const q of listOf(r.questions)) if (sortQuestion(q, `[${e.name}] `)) asked.push(openQuestions[openQuestions.length - 1].slice(e.name.length + 3))
       const list = (title, items) => (items && items.length ? `**${title}**\n${items.map((x) => `- ${x}`).join('\n')}\n` : '')
-      sections.push(`### ${e.name}\n\n${r.summary}\n\n${list('Constraints', r.constraints)}${list('Risks', r.risks)}${list('Questions for you', r.questions)}`.trimEnd())
+      sections.push(`### ${e.name}\n\n${r.summary}\n\n${list('Constraints', r.constraints)}${list('Risks', r.risks)}${list('Questions for you', asked)}`.trimEnd())
     })
     if (sections.length > 0) planMarkdown = `${planMarkdown.trimEnd()}\n\n## Expert input\n\n${sections.join('\n\n')}\n`
     expertLane = {
@@ -395,6 +463,29 @@ Say what your domain requires of this plan that it does not yet say. Read the co
     }
   }
 }
+
+/** `md` with these list items at the end of its `## <title>` section, which is added when there is none. */
+function addToSection(md, title, items) {
+  if (items.length === 0) return md
+  const all = md.trimEnd().split('\n')
+  const at = all.findIndex((l) => l.trim().toLowerCase() === `## ${title.toLowerCase()}`)
+  if (at === -1) return `${all.join('\n')}\n\n## ${title}\n\n${items.join('\n')}\n`
+  let end = at + 1
+  while (end < all.length && !/^#{1,2}\s/.test(all[end])) end++
+  while (end > at + 1 && all[end - 1].trim() === '') end--
+  all.splice(end, 0, '', ...items)
+  return `${all.join('\n')}\n`
+}
+planMarkdown = addToSection(planMarkdown, 'Open questions', openQuestions.map((q) => `- ${q}`))
+planMarkdown = addToSection(planMarkdown, 'Decided by the agent', decidedQuestions.map((d) => `- ${d.question} -- ${d.decision}`))
+
+// Rule 1: `tier: light` is what lets a plan go on with no confirmation, so code writes it, only when the light tier was
+// asked for.
+const LIGHT = Boolean(args && args.light)
+planMarkdown = planMarkdown.replace(/^(﻿?---[ \t]*\r?\n)([\s\S]*?)(\r?\n---)/, (m, open, block, close) => {
+  const kept = block.split(/\r?\n/).filter((l) => !/^tier[ \t]*:/.test(l))
+  return `${open}${[...kept, ...(LIGHT ? ['tier: light'] : [])].join(open.endsWith('\r\n') ? '\r\n' : '\n')}${close}`
+})
 
 const cards = readCards(planMarkdown)
 const noPaths = cards.filter((c) => c.paths.length === 0).map((c) => c.name)
@@ -417,6 +508,7 @@ return {
   failedReaders: failed,
   deviations: plan.deviations,
   openQuestions,
+  decidedQuestions,
   planMarkdown,
   expertLane,
   cards,

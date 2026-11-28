@@ -170,39 +170,47 @@ const commitCard = (dir, ...extra) => json(cli(dir, 'card-commit', '--plan', 'PL
 
 // ---- G7: a full run on exactly these changes --------------------------------------------------
 
-test('contract G7 hand: a commit with no full run on these changes is refused, and the reason names the verify command', () => {
-  const dir = project();
-  editSource(dir); // fact: no verify.json
+const TESTS_WARNING = /Commit check warning, Missing or old full test result: /;
+/** By hand (rule 28) the test check warns: the reviewed commit is allowed, and the warning is shown. */
+function warnedOfTests(dir, found) {
   const r = hook(dir, COMMIT);
-  assert.strictEqual(r.decision, 'deny', r.stdout);
-  assert.match(r.reason, /G7/);
-  assert.match(r.reason, /verify\.js/);
+  assert.strictEqual(r.decision, 'allow', r.stdout);
+  assert.match(contextOf(r), TESTS_WARNING);
+  assert.match(contextOf(r), found);
+  return r;
+}
+
+test('contract G7 hand: a commit with no full run on these changes is allowed with a warning that names the verify command', () => {
+  const dir = project();
+  editSource(dir);
+  reviewRecord(dir); // fact: no verify.json
+  assert.match(contextOf(warnedOfTests(dir, /no full test run is on record/)), /verify\.js/);
 });
 
-test('contract G7 hand: the same commit after a passing full run is allowed', () => {
+test('contract G7 hand: the same commit after a passing full run has no warning', () => {
   const dir = project();
   checked(dir); // fact: verify.json matches the fingerprint
   judged(dir);
-  assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
+  const r = hook(dir, COMMIT);
+  assert.strictEqual(r.decision, 'allow');
+  assert.doesNotMatch(contextOf(r), TESTS_WARNING);
 });
 
-test('contract G7 hand: one edit after the passing full run and the commit is refused again', () => {
+test('contract G7 hand: one edit after the passing full run and the commit says the run is old', () => {
   const dir = project();
   checked(dir);
   editSource(dir, 'one more byte'); // fact: one byte changed in a source file
-  const r = hook(dir, COMMIT);
-  assert.strictEqual(r.decision, 'deny', r.stdout);
-  assert.match(r.reason, /Gate G7/);
+  reviewRecord(dir);
+  warnedOfTests(dir, /the last passing full test run is old/);
 });
 
-test('contract G7 hand: a failed full run does not allow the commit', () => {
+test('contract G7 hand: a failed full run is never shown as passed', () => {
   const dir = project({ testBody: FAILING });
   editSource(dir);
   const v = fullRun(dir);
   assert.notStrictEqual(v.status, 0, 'the tests fail, so the full run fails'); // fact: the record says failed
-  const r = hook(dir, COMMIT);
-  assert.strictEqual(r.decision, 'deny', r.stdout);
-  assert.match(r.reason, /G7/);
+  reviewRecord(dir);
+  warnedOfTests(dir, /the last full test run failed/);
 });
 
 test('contract G7 run: card-commit without a passing full run is refused with gate G7 and commits nothing', () => {
@@ -255,11 +263,11 @@ function withFinding(over) {
   return dir;
 }
 
-test('contract G6 hand: an open high-confidence finding refuses the commit and the reason holds its id, file and line', () => {
-  const dir = withFinding({}); // fact: one open high finding
+test('contract G6 hand: an open blocking finding refuses the commit and the reason holds its id, file and line', () => {
+  const dir = withFinding({ severity: 'high' }); // fact: one open blocking finding
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'deny', r.stdout);
-  assert.match(r.reason, /high-confidence finding/);
+  assert.match(r.reason, /blocking finding/);
   assert.match(r.reason, /src\/add\.js:1/);
   assert.match(r.reason, /\[[^\]]+\]/);
 });
@@ -313,12 +321,12 @@ test("contract G6 run: card-commit with exactly the card's experts recorded comm
 
 // ---- memory: not newly broken by this commit ----------------------------------------------------
 
-test('contract memory hand: a commit that adds a broken memory link is refused, with the link in the reason', () => {
+test('contract memory hand: a commit that adds a broken memory link is allowed, with the link in a warning', () => {
   const dir = project({ memory: true });
   write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`); // fact: the link
   const r = hook(dir, COMMIT);
-  assert.strictEqual(r.decision, 'deny', r.stdout);
-  assert.match(r.reason, /gone\.md/);
+  assert.strictEqual(r.decision, 'allow', r.stdout);
+  assert.match(contextOf(r), /Memory problem: .*gone\.md/);
 });
 
 test('contract memory hand: a link already broken at HEAD does not refuse the commit', () => {
@@ -327,7 +335,7 @@ test('contract memory hand: a link already broken at HEAD does not refuse the co
   assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
 });
 
-test('contract memory run: card-commit that makes a memory header invalid is refused with gate memory and commits nothing', () => {
+test('contract memory run: card-commit that makes a memory header invalid commits the card and keeps the problem as a note', () => {
   const dir = runProject({ memory: true });
   write(dir, 'memory/a.md', topic('Topic A.').replace('description:', 'colour: blue\ndescription:')); // fact: the header
   editSource(dir);
@@ -335,9 +343,9 @@ test('contract memory run: card-commit that makes a memory header invalid is ref
   reviewRecord(dir);
   const tip = git(dir, 'rev-parse', 'HEAD');
   const r = commitCard(dir);
-  assert.strictEqual(r.ok, false, JSON.stringify(r));
-  assert.strictEqual(r.gate, 'memory');
-  assert.strictEqual(git(dir, 'rev-parse', 'HEAD'), tip);
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.notStrictEqual(git(dir, 'rev-parse', 'HEAD'), tip);
+  assert.match(read(dir, '.ultimate-workflow/run/calc/decision-notes.json'), /invalid header.*colour/);
 });
 
 test('contract memory run: card-commit with the header valid commits the card', () => {
@@ -408,15 +416,15 @@ test('contract exempt: a hook payload that cannot be parsed fails open', () => {
   assert.strictEqual(r.decision, 'allow');
 });
 
-test("contract exempt: the run's stale memory index exception regenerates and commits the index, and the hook path refuses the same tree", () => {
+test("contract exempt: the run's card commit regenerates and commits a stale memory index, and the hook path warns of the same tree", () => {
   const dir = runProject({ memory: true });
   write(dir, 'memory/b.md', topic('Topic B.')); // fact: a topical the index does not list
   editSource(dir);
   assert.strictEqual(fullRun(dir).status, 0);
   reviewRecord(dir);
   const hand = hook(dir, COMMIT);
-  assert.strictEqual(hand.decision, 'deny', hand.stdout);
-  assert.match(hand.reason, /memory index/);
+  assert.strictEqual(hand.decision, 'allow', hand.stdout);
+  assert.match(contextOf(hand), /memory index/);
   const r = commitCard(dir);
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.ok(git(dir, 'show', '--name-only', '--format=', 'HEAD').split('\n').includes('memory.md'));
@@ -590,23 +598,26 @@ test('contract confirmation: each unconfirmed state is refused with the fix for 
   }
 });
 
-test('contract confirmation: a plan whose text changed after confirmation is allowed with a reminder to re-confirm (owner decision, 2026-11-13)', () => {
+const PLAN_CHANGED = /the plan changed after it was confirmed, and no new confirmation is needed/;
+
+test('contract confirmation: plan text that is not the user\'s changed after confirmation is allowed, and the change is listed (rule 8)', () => {
   const dir = project({ plan: userConfirmed(), stamp: false });
   checked(dir);
   assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
-  rewritePlan(dir, (t) => t.replace('A calculator.', 'A calculator that also divides.')); // fact: one line of plan text
+  rewritePlan(dir, (t) => t.replace('- 2: docs', '- 2: the docs')); // fact: one line of a card
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), /the plan changed after you confirmed it; re-confirm when convenient/);
+  assert.match(contextOf(r), PLAN_CHANGED);
+  assert.match(contextOf(r), /card 2 changed/);
 });
 
-test('contract confirmation: a card added to the plan after confirmation is allowed with the same reminder (concern 1, owner decision 2026-11-13)', () => {
+test('contract confirmation: a card added to the plan after confirmation is allowed and listed (rule 8)', () => {
   const dir = project({ plan: userConfirmed(), stamp: false });
   checked(dir);
   rewritePlan(dir, (t) => t.replace('- 2: docs', '- 3: sneaky\n  paths: src/**\n- 2: docs')); // fact: a card an agent added
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), /re-confirm when convenient/);
+  assert.match(contextOf(r), PLAN_CHANGED);
 });
 
 test('contract confirmation: a run-added card (findings, fixup) does not move the hash', () => {
@@ -646,13 +657,19 @@ test('contract confirmation: a Known failures section does not move the hash, an
   rewritePlan(after, (t) => t.replace('- 1: adder', '- 1: adder changed')); // fact: a line in the next ## section
   const changed = hook(after, COMMIT);
   assert.strictEqual(changed.decision, 'allow');
-  assert.match(contextOf(changed), /re-confirm when convenient/, 'text after the section moves the hash; text inside it does not');
-  assert.doesNotMatch(contextOf(hook(inside, COMMIT)), /re-confirm/);
+  assert.match(contextOf(changed), PLAN_CHANGED, 'text after the section moves the hash; text inside it does not');
+  assert.doesNotMatch(contextOf(hook(inside, COMMIT)), PLAN_CHANGED);
 });
 
-test('contract confirmation: a changed setting does not refuse and is named, an unchanged one is not', () => {
+test('contract confirmation: a changed setting that is no command does not refuse and is named, an unchanged one is not; a changed command refuses', () => {
+  const command = project({ plan: userConfirmed(), stamp: false });
+  rewritePlan(command, (t) => t.replace('test_command: node --test "test/**/*.test.js"', 'test_command: node --test "test/**/*.test.js" --test-reporter=spec')); // fact: a command the run executes (rule 8)
+  checked(command);
+  const asked = hook(command, COMMIT);
+  assert.strictEqual(asked.decision, 'deny', asked.stdout);
+  assert.match(asked.reason, /the command `test_command:`/);
+  assert.match(asked.reason, /--confirm plan_confirmed/);
   const settings = {
-    test_command: (t) => t.replace('test_command: node --test "test/**/*.test.js"', 'test_command: node --test "test/**/*.test.js" --test-reporter=spec'),
     volatile_paths: (t) => t.replace('experts: []', 'experts: []\nvolatile_paths: logs/**'),
     known_failures: (t) => t.replace('experts: []', 'experts: []\nknown_failures: 2'),
     full_suite_paths: (t) => t.replace('experts: []', 'experts: []\nfull_suite_paths: src/**'),
@@ -682,32 +699,27 @@ test('contract confirmation: a changed setting does not refuse and is named, an 
   assert.strictEqual(contextOf(r), '');
 });
 
-test('contract list: with all four missing the hook text and the missing array hold four items in the order confirmation, tests, experts, memory', () => {
+test('contract list: by hand a refusal holds the items confirmation and experts in that order, then the tests and memory warnings', () => {
   const dir = project({ memory: true });
   rewritePlan(dir, (t) => t.replace('tests_confirmed: true', 'tests_confirmed: false'));
   editSource(dir);
-  write(dir, 'memory/b.md', topic('Topic B.')); // a topical the index does not list, so the memory item has a fix command
-  assert.deepStrictEqual(kindsOf(dir), ['confirmation', 'tests', 'experts', 'memory']);
+  write(dir, 'memory/b.md', topic('Topic B.')); // a topical the index does not list, so the memory warning has a fix command
+  assert.deepStrictEqual(kindsOf(dir), ['confirmation', 'experts']);
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'deny', r.stdout);
-  const at = ['--confirm tests_confirmed', '--full', '/ultimate-workflow:experts', 'memory index'].map((s) => r.reason.indexOf(s));
+  const at = ['--confirm tests_confirmed', '/ultimate-workflow:experts', '--full', 'memory index'].map((s) => r.reason.indexOf(s));
   assert.ok(at.every((i) => i >= 0), `all four fixes are in the text: ${r.reason}`);
   assert.deepStrictEqual([...at].sort((a, b) => a - b), at, 'and in that order');
   const fixes = checkOut(dir).missing.map((m) => m.fix);
-  assert.strictEqual(fixes.length, 4);
-  assert.ok(fixes.every((f) => typeof f === 'string' && f.length > 0), 'one fix command each');
+  assert.strictEqual(fixes.length, 2);
   assert.match(fixes[0], /--confirm tests_confirmed/);
-  assert.match(fixes[1], /verify\.js.* --full$/);
-  assert.match(fixes[2], /^\/ultimate-workflow:experts/);
-  assert.match(fixes[3], /memory/);
+  assert.match(fixes[1], /^\/ultimate-workflow:experts/);
 });
 
 test('contract list: with one item missing the refusal holds exactly that item', () => {
   const cases = {
     confirmation: (dir) => { checked(dir); rewritePlan(dir, (t) => t.replace('tests_confirmed: true', 'tests_confirmed: false')); },
-    tests: (dir) => { editSource(dir); reviewRecord(dir); },
     experts: (dir) => { editSource(dir); assert.strictEqual(fullRun(dir).status, 0); },
-    memory: (dir) => { write(dir, 'memory/b.md', topic('Topic B.')); checked(dir); },
   };
   for (const [kind, setup] of Object.entries(cases)) {
     const dir = project({ memory: true });
@@ -731,7 +743,10 @@ test('contract outcome: evidence that cannot be read as a record is a missing it
       const dir = path_ === 'hand' ? project() : runProject();
       checked(dir);
       corrupt(dir); // fact: one state file
-      if (path_ === 'hand') {
+      if (path_ === 'hand' && kind === 'tests') {
+        const r = warnedOfTests(dir, /no full test (result can be read|run is on record)/);
+        assert.doesNotMatch(contextOf(r), /could not check/i, name);
+      } else if (path_ === 'hand') {
         const r = hook(dir, COMMIT);
         assert.strictEqual(r.decision, 'deny', `${name}: ${r.stdout}`);
         assert.doesNotMatch(r.reason + contextOf(r), /could not check/i);
@@ -787,15 +802,15 @@ test('contract outcome: a failure reading any one guarantee leaves the other thr
     fail(dir); // fact: this guarantee's evidence cannot be read
     const out = checkOut(dir);
     const kinds = out.missing.map((m) => m.kind);
-    // memory-gate.test.js pins that a memory that cannot be read at all lets the commit through (4.8.0): it is a warning, not an item.
-    const expectKinds = ['confirmation', 'tests', 'experts', 'memory'].filter((k) => !(k === 'memory' && (kind === 'memory' || kind === 'confirmation')));
-    for (const k of expectKinds) assert.ok(kinds.includes(k), `${kind} unreadable: ${k} is still listed (${kinds.join(',')})`);
-    if (kind === 'memory') {
-      assert.match((out.warnings || []).join(' '), /memory could not be read/);
-      continue;
-    }
+    const warnings = (out.warnings || []).join('\n');
+    // By hand the tests and the memory are warnings (rules 28 and 31); the confirmation and the experts are items.
+    for (const k of ['confirmation', 'experts']) assert.ok(kinds.includes(k), `${kind} unreadable: ${k} is still listed (${kinds.join(',')})`);
+    // A plan that cannot be read names no memory folder, so only the tests warning can be asked of it.
+    assert.match(warnings, /Missing or old full test result/, `${kind} unreadable: the tests are still reported`);
+    if (kind !== 'confirmation') assert.match(warnings, kind === 'memory' ? /memory could not be read/ : /gone\.md/, `${kind} unreadable: the memory is still reported`);
     const mine = out.missing.find((m) => m.kind === kind);
-    assert.match(mine.text, /could not|cannot|unreadable|re-?checked|covers|broken/i, `${kind}: reported in words: ${mine.text}`);
+    if (mine) assert.match(mine.text, /could not|cannot|unreadable|re-?checked|covers|broken/i, `${kind}: reported in words: ${mine.text}`);
+    if (kind === 'tests') assert.match(warnings, /no full test result can be read/);
   }
 });
 
@@ -829,15 +844,15 @@ test('contract outcome: exempt reasons are printed by the hook, by check and in 
   assert.strictEqual(new Set(whys).size, whys.length, 'each reason is its own');
 });
 
-test('contract exempt: a documentation-only or empty commit is exempt from confirmation, tests and experts together, and still refused for a memory link it breaks', () => {
+test('contract exempt: a documentation-only or empty commit is exempt from confirmation, tests and experts together, and still warned of a memory link it breaks', () => {
   const dir = project({ memory: true });
   rewritePlan(dir, (t) => t.replace('tests_confirmed: true', 'tests_confirmed: false').replace('test_command: node --test "test/**/*.test.js"', 'test_command:'));
   write(dir, 'README.md', '# calc\n\nmore words\n'); // fact: documentation only, in a plan that confirms and tests nothing
   assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
   write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`); // fact: and a broken memory link
   const r = hook(dir, COMMIT);
-  assert.strictEqual(r.decision, 'deny', r.stdout);
-  assert.match(r.reason, /gone\.md/);
+  assert.strictEqual(r.decision, 'allow', r.stdout);
+  assert.match(contextOf(r), /gone\.md/);
 });
 
 test('contract stamp: commit-check.json is written when the check runs on a commit, holds the outcome, and is not written by any other event', () => {
@@ -861,7 +876,7 @@ test('contract stamp: when the stamp cannot be written a refusal is still a refu
   fs.mkdirSync(path.join(refused, STAMP), { recursive: true }); // fact: the stamp path is a directory
   const r = hook(refused, COMMIT);
   assert.strictEqual(r.decision, 'deny', r.stdout);
-  assert.match(r.reason, /Gate G7/);
+  assert.match(r.reason, /Gate G6/);
   const ok = project();
   checked(ok);
   fs.mkdirSync(path.join(ok, STAMP), { recursive: true });
@@ -889,7 +904,7 @@ test('status and hook agree: status.js --json lists the same missing kinds the h
   editSource(dir);
   write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`);
   const status = JSON.parse(run(path.join(PLUGIN, 'hooks', 'status.js'), ['--json'], { cwd: dir }).stdout);
-  assert.deepStrictEqual(status.experts.commit.missing, ['confirmation', 'tests', 'experts', 'memory']);
+  assert.deepStrictEqual(status.experts.commit.missing, ['confirmation', 'experts']);
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'deny');
   assert.deepStrictEqual(stampOf(dir).missing, status.experts.commit.missing);
@@ -930,7 +945,7 @@ test('active plan: a pointer the containment check rejects does not switch the c
     write(dir, '.ultimate-workflow/active-plan', `${value}\n`); // fact: a pointer the check rejects
     const r = hook(dir, COMMIT);
     assert.strictEqual(r.decision, 'deny', `${JSON.stringify(value)}: ${r.stdout}`);
-    assert.match(r.reason, /Gate G7/);
+    assert.match(r.reason, /Gate G6/);
     assert.strictEqual(stampOf(dir).outcome, 'refused');
   }
   // A pointer naming a second plan that is done does not hide the open one either.
@@ -956,7 +971,7 @@ test('contract exempt: the only plan flipped to phase done after confirmation is
   assert.match(s.why, /no plan is open/);
 });
 
-test('contract tests: a plan with an empty or missing test_command refuses the commit, and the refusal says what to do (owner decision, 2026-11-13)', () => {
+test('contract tests: a plan with an empty or missing test_command refuses the run commit and warns by hand, and says what to do', () => {
   for (const variant of ['empty', 'missing']) {
     const plan = variant === 'empty' ? PLAN.replace('test_command: node --test "test/**/*.test.js"', 'test_command:') : PLAN.replace('test_command: node --test "test/**/*.test.js"\n', '');
     for (const path_ of ['hand', 'run']) {
@@ -964,10 +979,8 @@ test('contract tests: a plan with an empty or missing test_command refuses the c
       editSource(dir); // fact: no command to run the full suite with
       reviewRecord(dir);
       if (path_ === 'hand') {
-        const r = hook(dir, COMMIT);
-        assert.strictEqual(r.decision, 'deny', `${variant}: ${r.stdout}`);
-        assert.match(r.reason, /set test_command in the plan's front matter, then run the full suite/);
-        assert.deepStrictEqual(kindsOf(dir), ['tests']);
+        const r = warnedOfTests(dir, /set test_command in the plan's front matter, then run the full suite/);
+        assert.match(contextOf(r), /the plan has no test_command/, variant);
       } else {
         const r = commitCard(dir);
         assert.strictEqual(r.ok, false, `${variant}: ${JSON.stringify(r)}`);
@@ -997,9 +1010,9 @@ test('contract confirmation: the notice names the cards added after the confirma
   const quiet = project({ plan: userConfirmed(), stamp: false });
   checked(quiet);
   // The plan text also changes, so the hash differs and the card comparison really runs.
-  rewritePlan(quiet, (t) => t.replace('- 2: docs', '- findings: x\n  paths: src/add.js\n- 2: docs') + '\nOne more sentence.\n');
+  rewritePlan(quiet, (t) => t.replace('- 2: docs', '- findings: x\n  paths: src/add.js\n- 2: docs').replace('## Cards', '## Notes\n\nOne more sentence.\n\n## Cards'));
   const q = contextOf(hook(quiet, COMMIT));
-  assert.match(q, /plan changed after you confirmed/, 'the comparison ran');
+  assert.match(q, PLAN_CHANGED, 'the comparison ran');
   assert.doesNotMatch(q, /cards added|findings/);
 });
 

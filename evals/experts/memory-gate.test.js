@@ -67,6 +67,12 @@ function project({ at = '', agents = AGENTS, migrated = true } = {}) {
 
 const evidence = (dir, plan = '') => ex.commitEvidence(dir, plan, PLUGIN);
 const verdict = (dir, plan = '') => gates.commitGate(evidence(dir, plan));
+// Rule 31: a memory problem never refuses; what the check says of it is in the warnings. The experts are not judged here.
+const warned = (v) => {
+  assert.ok(!(v.missing || []).some((m) => m.kind === 'memory'), v.reason);
+  return (v.warnings || []).filter((w) => w.startsWith('Memory problem: ')).join('\n');
+};
+const newTargets = (dir, plan = '') => evidence(dir, plan).memory.added.map((p) => p.target);
 
 // ---- the pure comparison -----------------------------------------------------------------------
 
@@ -91,31 +97,28 @@ test('newProblems: nothing now means nothing added, and nothing at HEAD makes ev
 
 // ---- what a commit is refused for --------------------------------------------------------------
 
-test('a commit that stages only a new topical, with the index now stale, is denied and the reason names memory index', () => {
+test('a commit that stages only a new topical, with the index now stale, is warned, and the warning names memory index', () => {
   const dir = project();
   put(dir, 'memory/b.md', TOPIC_B);
   git(dir, 'add', 'memory/b.md');
-  const v = verdict(dir);
-  assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /memory\/b\.md/);
-  assert.match(v.reason, /node "[^"]+\/experts\/experts\.js" memory index/);
+  const text = warned(verdict(dir));
+  assert.match(text, /memory\/b\.md/);
+  assert.match(text, /node "[^"]+\/experts\/experts\.js" memory index/);
 });
 
-test('the same commit with the index regenerated is allowed', () => {
+test('the same commit with the index regenerated has no memory warning', () => {
   const dir = project();
   put(dir, 'memory/b.md', TOPIC_B);
-  assert.strictEqual(verdict(dir).allow, false, 'stale first');
+  assert.notStrictEqual(warned(verdict(dir)), '', 'stale first');
   put(dir, 'memory.md', indexed({ 'memory/a.md': TOPIC_A, 'memory/b.md': TOPIC_B }));
-  assert.strictEqual(verdict(dir).allow, true);
+  assert.strictEqual(warned(verdict(dir)), '');
 });
 
-test('a commit that stages only AGENTS.md with a new broken link is denied, naming file, line and target', () => {
+test('a commit that stages only AGENTS.md with a new broken link is warned, naming file, line and target', () => {
   const dir = project();
   put(dir, 'AGENTS.md', `${AGENTS}See [gone](gone.md).\n`);
   git(dir, 'add', 'AGENTS.md');
-  const v = verdict(dir);
-  assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /AGENTS\.md:4: broken link to gone\.md/);
+  assert.match(warned(verdict(dir)), /AGENTS\.md:4: broken link to gone\.md/);
 });
 
 test('a link already broken at HEAD does not block an edit of its file; it comes back as a warning', () => {
@@ -126,13 +129,11 @@ test('a link already broken at HEAD does not block an edit of its file; it comes
   assert.ok(v.warnings.some((w) => /AGENTS\.md:4: broken link to old\.md/.test(w)), JSON.stringify(v.warnings));
 });
 
-test('adding a second broken link next to an old one denies for the new one only', () => {
+test('adding a second broken link next to an old one counts the new one only as new', () => {
   const dir = project({ agents: `${AGENTS}See [old](old.md).\n` });
   put(dir, 'AGENTS.md', `${AGENTS}See [old](old.md).\nSee [fresh](fresh.md).\n`);
-  const v = verdict(dir);
-  assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /fresh\.md/);
-  assert.doesNotMatch(v.reason, /old\.md/);
+  assert.deepStrictEqual(newTargets(dir), ['fresh.md']);
+  assert.match(warned(verdict(dir)), /fresh\.md/);
 });
 
 test('a broken link that only moved to another line is not new', () => {
@@ -143,22 +144,20 @@ test('a broken link that only moved to another line is not new', () => {
   assert.ok(v.warnings.some((w) => /old\.md/.test(w)));
 });
 
-test('a project that is not migrated is never denied for its index, but a new broken link still is', () => {
+test('a project that is not migrated is never warned for its index, but a new broken link still is', () => {
   const dir = project({ migrated: false });
   put(dir, 'memory/c.md', '# Topic C\n\nplain\n');
-  assert.strictEqual(verdict(dir).allow, true);
+  assert.strictEqual(warned(verdict(dir)), '');
   put(dir, 'AGENTS.md', `${AGENTS}See [gone](gone.md).\n`);
-  const v = verdict(dir);
-  assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /gone\.md/);
+  assert.match(warned(verdict(dir)), /gone\.md/);
 });
 
-test('with no expert installed, a stale index is still denied', () => {
+test('with no expert installed, a stale index is still warned and the commit is allowed', () => {
   const dir = project();
   put(dir, 'memory/b.md', TOPIC_B);
   const v = gates.commitGate(ex.commitEvidence(dir, '', tmp('empty')));
-  assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /memory index/);
+  assert.strictEqual(v.allow, true, v.reason);
+  assert.match(warned(v), /memory index/);
 });
 
 test('memory_root in the active plan decides which memory is checked', () => {
@@ -168,11 +167,10 @@ test('memory_root in the active plan decides which memory is checked', () => {
   git(dir, 'add', 'PLAN-x.md');
   git(dir, 'commit', '-q', '-m', 'plan');
   put(dir, 'sub/memory/b.md', TOPIC_B);
-  assert.strictEqual(verdict(dir, '').allow, true, 'without the plan the root has no memory to check');
-  const v = verdict(dir, plan);
-  assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /sub\/memory\/b\.md|memory\/b\.md/);
-  assert.match(v.reason, /memory index/);
+  assert.strictEqual(warned(verdict(dir, '')), '', 'without the plan the root has no memory to check');
+  const text = warned(verdict(dir, plan));
+  assert.match(text, /sub\/memory\/b\.md|memory\/b\.md/);
+  assert.match(text, /memory index/);
 });
 
 // ---- when the check runs, and when it cannot ---------------------------------------------------
@@ -188,7 +186,7 @@ test('a commit that touches none of the memory files does not run the check; one
 test('an internal error in the memory check allows the commit', () => {
   const dir = project();
   put(dir, 'AGENTS.md', `${AGENTS}See [gone](gone.md).\n`);
-  assert.strictEqual(verdict(dir).allow, false, 'the check works on this repository');
+  assert.match(warned(verdict(dir)), /gone\.md/, 'the check works on this repository');
   // A start marker with no end marker makes the index check throw.
   put(dir, 'memory.md', `${SEED}\n<!-- uw:memory-index:start generated -->\n- [memory/a.md](memory/a.md) - x.\n`);
   const v = verdict(dir);
@@ -213,7 +211,7 @@ test('with a memory root, a link that leaves the root and is broken by this comm
   const m = evidence(dir, plan).memory;
   assert.deepStrictEqual(m.added.map((p) => p.target).sort(), ['../../docs/', '../../docs/x.md']);
   assert.deepStrictEqual(m.existing, []);
-  assert.strictEqual(verdict(dir, plan).allow, false);
+  assert.match(warned(verdict(dir, plan)), /\.\.\/\.\.\/docs\/x\.md/);
 });
 
 test('workingProblems reads the memory files only: an unreadable folder elsewhere in the project does not matter', () => {

@@ -27,7 +27,7 @@
 //   node experts.js read    --plan P                        the plan's experts
 //   node experts.js select  --plan P --add a,b              add experts to the plan (never removes)
 //   node experts.js prepare [--range working|A..B]          save the diff, fingerprint the tree
-//   node experts.js check --range A..B                       was that range reviewed, with no high finding open (before merging a run branch)
+//   node experts.js check --range A..B                       was that range reviewed, with no blocking finding open (before merging a run branch)
 //   node experts.js record  --stage S [--plan P] < result   record a workflow result as evidence
 //   node experts.js record  --stage S [--plan P] --result R  the same, read from the Workflow output file R (never retype the result)
 //   node experts.js present --result R --field F --out P [--append] [--confirm plan_confirmed|tests_confirmed]
@@ -35,8 +35,9 @@
 //                                                           write a text field of the Workflow output file R (or the text file T) to P, whole and
 //                                                           entity-decoded; --append adds it to the end of P; --confirm sets that front matter
 //                                                           line to true in the file written
+//   node experts.js code-confirm --plan P --result R        code confirms the tests of P from the tests phase result R, or says what stands
 //   node experts.js check   [--plan P]                    would the commit gate allow a commit now
-//   node experts.js findings                                high-confidence findings still open, and which are dismissed
+//   node experts.js findings                                blocking findings (high confidence and high severity), and which are dismissed
 //   node experts.js attribution                             per expert: skills loaded, findings by basis, skills never cited
 //   node experts.js resolve --id ID --reason "..."          dismiss one, on the user's word and in their words
 //   node experts.js fingerprint                             hash of the uncommitted changes
@@ -53,6 +54,9 @@ const gates = require('../hooks/lib/gates.js');
 const stateLib = require('../hooks/lib/state.js');
 const { setFrontLine } = stateLib;
 const runRules = require('../lib/run-rules.js');
+const confirmLib = require('../lib/confirm.js');
+const { rowOf } = require('../lib/holds.js');
+const { blocking } = require('../lib/blocking.js');
 
 const PLUGIN_ROOT = path.join(__dirname, '..');
 const STAGES = ['plan', 'tests', 'review'];
@@ -473,7 +477,7 @@ function looksEscaped(text) {
  * the test plan was confirmed is a plan the user has not seen (2026-11-09).
  */
 const RUN_FIELD = /^[ \t]+(status|committed|parked|carried|decision|accepted):/i;
-function confirmHash(text) {
+function confirmedLines(text) {
   const fm = stateLib.splitFrontMatter(text);
   const body = (fm ? fm.after : String(text)).replace(/^﻿/, '');
   const lines = body.split(/\r?\n/);
@@ -506,8 +510,12 @@ function confirmHash(text) {
     }
     kept.push(l.replace(/\s+$/, ''));
   }
+  return kept;
+}
+
+function confirmHash(text) {
   // Blank lines are not content: a card the run adds or removes moves them around.
-  const norm = kept.filter((l) => l.trim() !== '').join('\n');
+  const norm = confirmedLines(text).filter((l) => l.trim() !== '').join('\n');
   return require('node:crypto').createHash('sha256').update(norm).digest('hex').slice(0, 16);
 }
 
@@ -590,26 +598,77 @@ function settingsChanged(text) {
   return changed;
 }
 
+const CONFIRM_AGAIN = 'show the user the change, and on their yes run present --confirm plan_confirmed and then present --confirm tests_confirmed';
+
 /**
- * Whether the plan is confirmed: both confirmations, and the plan unchanged since the test plan was
- * confirmed (its `confirmed_hash`). The reason names what the user has to do. The run asks strictly: no hash, or a
- * hash that no longer matches, is refused. At a commit (`{ atCommit: true }`, owner decision 2026-11-13) a missing hash
- * is still refused (it proves the plan went through the confirm step, not a hand-typed flag), but a hash that no longer
- * matches is allowed, with `changedSince: true` so the commit check can remind: re-confirm when convenient.
+ * What stands between the plan and what the user confirmed of it (rules 1 and 8): a changed goal, need or run command,
+ * or an open big question the user has not seen. Nothing here changes with a confirmation by code. A plan with no usable
+ * record of the user's confirmation can show none of this, so it stands only while its confirmed hash still matches.
  */
-function checkConfirmed(text, { atCommit = false } = {}) {
+function userStanding(text) {
   const data = stateLib.parseFrontMatter(text).data || {};
-  if (data.plan_confirmed !== true) return { ok: false, missing: 'plan', reason: 'the plan is not confirmed (plan_confirmed is not true): the user confirms the plan first' };
-  if (data.tests_confirmed !== true) return { ok: false, missing: 'tests', reason: 'the test plan is not confirmed (tests_confirmed is not true): the user confirms the Tests section next' };
+  const user = confirmLib.userOf(confirmLib.recordOf(text));
+  if (user) {
+    const changes = confirmLib.userChanges(user, confirmLib.userNow(text, confirmedLines(text)));
+    if (changes.length > 0) {
+      const missing = changes.some((c) => /^setup(@|$)/.test(c.command || '')) ? 'setup' : 'unchanged';
+      return { ok: false, missing, reason: `the plan changed after the user confirmed it: ${changes.map((c) => c.text).join(', ')}. ${CONFIRM_AGAIN}` };
+    }
+  } else if (data.plan_confirmed === true || !confirmLib.isLight(text)) {
+    const want = String(data.confirmed_hash || '').trim();
+    const have = confirmHash(text);
+    if (want !== have) return { ok: false, missing: 'unchanged', reason: `the plan changed after the user confirmed it, or has no record of what the user confirmed (confirmed_hash ${want || 'none'}, now ${have}): ${CONFIRM_AGAIN}` };
+    return { ok: true };
+  }
+  const questions = confirmLib.newQuestions(text, user);
+  if (questions.length > 0) return { ok: false, missing: 'question', reason: `the plan has an open question that only the user can answer: ${questions.join(' | ')}. Ask the user, write the answer into the plan, and take the question out of "Open questions"` };
+  return { ok: true };
+}
+
+/** The tests check that stands before code confirms a test plan: `{ ok, reasons }`. A plan with no Tests section fails it. */
+function testsReady(text, readFile) {
+  if (require('../lib/plan-state.js').sectionsNamed(text, 'Tests').length === 0) return { ok: false, reasons: ['the plan has no Tests section'] };
+  return require('./needs.js').testsCheck(text, { readFile, makeRegExp: globToRegExp });
+}
+
+const readerIn = (cwd) => (rel) => {
+  try {
+    return fs.readFileSync(path.resolve(cwd, rel), 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+};
+
+/**
+ * The one reading of the confirmation, for the run and the commit check (rules 1 and 8): both judge a plan the same way.
+ * The reason names what is missing.
+ *
+ * Larger work needs the user's confirmation of the plan; a plan that says `tier: light` does not. The tests need a
+ * confirmation and its hash. A plan that changed since is refused only for what is the user's (`userStanding`), or for
+ * changed tests that fail the tests check. Otherwise the run answers `stale: true`, and code confirms it again; a commit
+ * (`{ atCommit: true }`) answers `changedSince: true`, so the commit check can list what changed.
+ */
+function checkConfirmed(text, { atCommit = false, readFile = () => null } = {}) {
+  const data = stateLib.parseFrontMatter(text).data || {};
+  if (data.plan_confirmed !== true && !confirmLib.isLight(text)) return { ok: false, missing: 'plan', reason: 'the plan is not confirmed (plan_confirmed is not true): the user confirms the plan first' };
+  if (data.tests_confirmed !== true) return { ok: false, missing: 'tests', reason: 'the test plan is not confirmed (tests_confirmed is not true): confirm the Tests section next' };
   const want = String(data.confirmed_hash || '').trim();
   const have = confirmHash(text);
   if (!want) {
     if (atCommit) return { ok: false, missing: 'hash', reason: 'the plan has no confirmed_hash, so nothing shows it went through the confirm step: confirm the plan and tests with the confirm step (present --confirm), then commit' };
     return { ok: false, missing: 'hash', reason: 'the plan has no confirmed_hash: it was confirmed by hand, not through experts.js present --confirm tests_confirmed, so nothing shows it is the plan the user saw. Show the user the plan and confirm it again' };
   }
-  if (have !== want && atCommit) return { ok: true, hash: have, changedSince: true, settingsChanged: settingsChanged(text), cards: cardsChanged(text) };
-  if (have !== want) return { ok: false, missing: 'unchanged', reason: `the plan changed after the user confirmed it (confirmed_hash ${want}, now ${have}): show the user what changed and confirm again` };
-  return { ok: true, hash: have, settingsChanged: settingsChanged(text) };
+  const standing = userStanding(text);
+  if (!standing.ok) return standing;
+  if (have === want) return { ok: true, hash: have, settingsChanged: settingsChanged(text) };
+  const record = confirmLib.recordOf(text);
+  if (!record || record.tests !== confirmLib.testsHash(confirmedLines(text))) {
+    const tests = testsReady(text, readFile);
+    if (!tests.ok) return { ok: false, missing: 'tests', reason: `the plan changed after its tests were confirmed, and the tests check does not pass, so code cannot confirm them again: ${tests.reasons.join('; ')}` };
+  }
+  if (!atCommit) return { ok: true, hash: have, stale: true, settingsChanged: settingsChanged(text) };
+  return { ok: true, hash: have, changedSince: true, settingsChanged: settingsChanged(text), cards: cardsChanged(text) };
 }
 
 /**
@@ -637,8 +696,33 @@ function withRepoSetups(record, from) {
   return next;
 }
 
-/** Turn the plan's `plan_confirmed: false` into true. Throws when the front matter has no such key. */
-function setConfirmed(text, key) {
+/**
+ * The record of a confirmation by code. It takes nothing that is the user's: the settings of an earlier record stay as
+ * the user saw them, and a `setup` command or a `volatile_paths` line that no record holds is not recorded, so it is not
+ * run or obeyed.
+ */
+function recordByCode(now, was) {
+  const record = { ...now };
+  for (const k of [...SETTING_KEYS, 'setup']) {
+    if (was && k in was) record[k] = was[k];
+    else if (k === 'volatile_paths' || k === 'setup') delete record[k];
+  }
+  // An expert added since is expected from now on; one taken away is still named.
+  record.experts = [...new Set([...String((was && was.experts) || '').split(','), ...now.experts.split(',')].filter(Boolean))].sort().join(',');
+  const perRepo = { ...Object.fromEntries(Object.entries(now.perRepo || {}).filter(([k]) => !/^(setup|volatile_paths)@/.test(k))), ...((was && was.perRepo) || {}) };
+  if (Object.keys(perRepo).length > 0) record.perRepo = perRepo;
+  else delete record.perRepo;
+  return record;
+}
+
+// One front-matter line. A `$` in it would be read by the replacement that writes the line.
+const recordLine = (record) => JSON.stringify(record).replace(/\$/g, '\\u0024');
+
+/**
+ * Turn the plan's `plan_confirmed: false` into true. Throws when the front matter has no such key. `byCode` is the
+ * confirmation of the tests that code makes.
+ */
+function setConfirmed(text, key, { byCode = false } = {}) {
   const fm = stateLib.splitFrontMatter(text);
   const line = new RegExp(`^${key}[ \\t]*:[ \\t]*(true|false)[ \\t]*$`, 'm');
   if (!fm || !line.test(fm.block)) throw new Error(`the document has no \`${key}:\` line in its front matter to confirm`);
@@ -649,25 +733,89 @@ function setConfirmed(text, key) {
     was = JSON.parse(String(data.confirmed_settings || ''));
   } catch {}
   if (!was || typeof was !== 'object') was = null;
-  // `setup:` and each `setup@<name>:` run on the user's machine, so their hashes are recorded only when the user
-  // confirms the plan. The tests confirmation can be run by code, and it keeps those hashes as they are.
+  const lines = confirmedLines(next);
+  // The confirmation of the plan is the user's alone. It records what the user saw: the goals, the needs, the commands,
+  // the open questions and the settings. `setup:` and each `setup@<name>:` run on the user's machine, so their hashes
+  // are recorded only here.
   if (key === 'plan_confirmed') {
-    const command = String(data.setup || '').trim();
-    const repoSetups = settingsNow(next).perRepo;
-    const names = (map) => Object.keys(map || {}).some((k) => k.startsWith('setup@'));
-    if (!command && !(was && was.setup) && !names(repoSetups) && !names(was && was.perRepo)) return next;
-    const record = withRepoSetups(was || {}, repoSetups);
-    if (command) record.setup = sha8(command);
-    else delete record.setup;
-    return setFrontLine(next, 'confirmed_settings', JSON.stringify(record));
+    const record = { ...(was || {}), ...settingsNow(next), user: confirmLib.userNow(next, lines), parts: confirmLib.partsOf(lines), lines: confirmLib.packed(confirmLib.lineHashes(lines)) };
+    const now = settingsNow(next);
+    if (!('setup' in now)) delete record.setup;
+    if (!('perRepo' in now)) delete record.perRepo;
+    delete record.testsSeen;
+    return setFrontLine(next, 'confirmed_settings', recordLine(record));
   }
-  // The test plan is the second and last confirmation: what the user saw then is what the run builds.
-  // The settings the hash leaves out are recorded with it, so a later change to one is shown.
+  // The test plan: what stood at this confirmation is what the run builds. The settings the hash leaves out are
+  // recorded with it, so a later change to one is shown.
   if (key !== 'tests_confirmed') return next;
-  const record = withRepoSetups(settingsNow(next), was && was.perRepo);
-  delete record.setup;
-  if (was && was.setup) record.setup = was.setup;
-  return setFrontLine(setFrontLine(next, 'confirmed_hash', confirmHash(next)), 'confirmed_settings', JSON.stringify(record));
+  let record;
+  if (byCode) record = recordByCode(settingsNow(next), was);
+  else {
+    record = withRepoSetups(settingsNow(next), was && was.perRepo);
+    delete record.setup;
+    if (was && was.setup) record.setup = was.setup;
+  }
+  const tests = confirmLib.testsHash(lines);
+  if (was && was.user) record.user = was.user;
+  record.parts = (byCode && was && was.parts) || confirmLib.partsOf(lines);
+  record.tests = tests;
+  record.testsSeen = (byCode && was && was.testsSeen) || tests;
+  // What approves a stop of a card: only what the user saw. Code adds none; the user's yes adds the Tests section.
+  const seen = [...confirmLib.unpacked(was && was.lines), ...(byCode ? [] : confirmLib.lineHashes(confirmLib.testLines(lines)))];
+  if (seen.length > 0) record.lines = confirmLib.packed(seen);
+  if (was && was.accepted) record.accepted = was.accepted;
+  return setFrontLine(setFrontLine(next, 'confirmed_hash', confirmHash(next)), 'confirmed_settings', recordLine(record));
+}
+
+/** The dry context pack of each card: the packs over their budget, and the input a card's build would not find. */
+function checkInputs(cwd, planRel, text) {
+  const auto = require('./autopilot.js');
+  const packWarnings = [];
+  const missingInput = [];
+  for (const c of require('./cards.js').parseCards(text)) {
+    try {
+      const r = auto.pack(cwd, { plan: planRel, card: c.name, feature: 'plan-check', dry: true });
+      if (!r.ok) missingInput.push({ card: c.name, problem: r.reason });
+      else if (r.overBudget) packWarnings.push(`card ${c.name}: its context pack is about ${r.tokens} tokens against a budget of ${r.budget}; the run goes on with a warning (raise pack_budget in the plan, or split the card)`);
+    } catch (err) {
+      missingInput.push({ card: c.name, problem: `its context pack could not be built: ${err.message}` });
+    }
+  }
+  return { ...(packWarnings.length ? { packWarnings } : {}), ...(missingInput.length ? { missingInput, repair: rowOf(5).agent } : {}) };
+}
+
+/**
+ * The confirmation of the tests by code (rule 4): the one step of it. It reads the result of the tests phase, so that a
+ * big question, or an answer that cannot be read, confirms nothing. A refusal writes nothing and says what stands.
+ */
+function codeConfirm(cwd, { plan, result: resultFile }) {
+  if (!plan) throw new Error('code-confirm needs --plan <plan file>');
+  if (!resultFile) throw new Error('code-confirm needs --result <the Workflow output file of the tests phase>');
+  const refuse = (needs, reason, extra = {}) => ({ ok: false, needs, reason, ...extra });
+  let result = null;
+  try {
+    result = require('./ledger.js').unwrapResult(fs.readFileSync(path.resolve(cwd, resultFile), 'utf8'));
+  } catch (err) {
+    return refuse('questions', `the result of the tests phase cannot be read: ${err.message}`);
+  }
+  if (!result || result.ok !== true || !Array.isArray(result.decisionGaps)) return refuse('questions', 'the result of the tests phase has no usable list of questions, so nothing shows that no big question is open');
+  const big = result.decisionGaps.filter((g) => !confirmLib.isSmall(g, 'kind'));
+  if (big.length > 0 || result.askUser !== false) return refuse('questions', `the tests phase has a question that only the user can answer: ${big.map((g) => (g && g.gap) || JSON.stringify(g)).join(' | ') || 'see its result'}. Ask the user; the user confirms the tests after the answer`);
+  const file = path.resolve(cwd, plan);
+  const text = fs.readFileSync(file, 'utf8');
+  if ((stateLib.parseFrontMatter(text).data || {}).plan_confirmed !== true && !confirmLib.isLight(text)) return refuse('plan', 'the plan is larger work and the user has not confirmed it: the user confirms the plan first');
+  const standing = userStanding(text);
+  if (!standing.ok) return refuse(standing.missing === 'question' ? 'questions' : 'user', standing.reason);
+  const cardsLib = require('./cards.js');
+  if (cardsLib.parseCards(text).length > 0 || cardsLib.parseNeeds(text).needs.length > 0) {
+    const map = cardsLib.checkMap(text);
+    if (!map.ok) return refuse('map', map.reasons.join('; '));
+  }
+  const tests = testsReady(text, readerIn(cwd));
+  if (!tests.ok) return refuse('tests-check', `the tests check does not pass: ${tests.reasons.join('; ')}`, { reasons: tests.reasons, repair: rowOf(4).agent });
+  const next = setConfirmed(text, 'tests_confirmed', { byCode: true });
+  fs.writeFileSync(file, next);
+  return { ok: true, confirmed: 'tests_confirmed', by: 'code', ...checkInputs(cwd, path.relative(cwd, file).split(path.sep).join('/'), next) };
 }
 
 /**
@@ -791,21 +939,10 @@ function present(opts) {
   fs.mkdirSync(path.dirname(at(outFile)), { recursive: true });
   fs.writeFileSync(at(outFile), text);
   const headings = text.split(/\r?\n/).filter((l) => /^#{1,6}\s/.test(l));
-  // Confirming the test plan shows, now, the warning the run would show for a card whose pack is over its budget (fault 22).
-  let packWarnings = [];
-  if (confirm === 'tests_confirmed') {
-    try {
-      const auto = require('./autopilot.js');
-      const planRel = path.relative(cwd, at(outFile)).split(path.sep).join('/');
-      for (const c of require('./cards.js').parseCards(text)) {
-        const r = auto.pack(cwd, { plan: planRel, card: c.name, feature: 'plan-check', dry: true });
-        if (r.overBudget) packWarnings.push(`card ${c.name}: its context pack is about ${r.tokens} tokens against a budget of ${r.budget}; the run goes on with a warning (raise pack_budget in the plan, or split the card)`);
-      }
-    } catch {
-      packWarnings = [];
-    }
-  }
-  return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...(packWarnings.length ? { packWarnings } : {}), ...(planReports.length ? { planReports } : {}) };
+  // Confirming the test plan shows, now, the warning the run would show for a card whose pack is over its budget (fault
+  // 22), and the input a card would not find.
+  const inputs = confirm === 'tests_confirmed' ? checkInputs(cwd, path.relative(cwd, at(outFile)).split(path.sep).join('/'), text) : {};
+  return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...inputs, ...(planReports.length ? { planReports } : {}) };
 }
 
 /** Add to a plan's experts. Returns what changed; a human's entries are always kept. */
@@ -1305,13 +1442,11 @@ function writeJson(file, data) {
 
 // ---- findings that must be resolved before a commit ----
 //
-// A high-confidence finding from an expert, confirmed by the skeptic (or never ruled on), keeps
-// the commit blocked until it is resolved. Resolved means one of two things: the code was fixed
-// and the next review no longer reports it, or the user dismissed it and said why. The first
-// needs nothing here: a fix changes the fingerprint, the review runs again, and a new record
-// replaces the old one. The second is a waiver, which only a person should write.
-
-const blocking = (f) => f.confidence === 'high';
+// A finding with high confidence and high severity from an expert, confirmed by the skeptic (or never
+// ruled on), keeps the commit blocked until it is resolved (lib/blocking.js). Resolved means one of two
+// things: the code was fixed and the next review no longer reports it, or the user dismissed it and said
+// why. The first needs nothing here: a fix changes the fingerprint, the review runs again, and a new
+// record replaces the old one. The second is a waiver, which only a person should write.
 
 /**
  * The file of a finding as the diff names it (5.2.1). An expert gives a path any way: absolute, with backslashes, or
@@ -1367,7 +1502,7 @@ function allFindings(cwd, hash, names) {
 }
 
 /**
- * Whether a range was reviewed and has no high finding open: the question before merging a run branch. The range is
+ * Whether a range was reviewed and has no blocking finding open: the question before merging a run branch. The range is
  * fingerprinted by its own diff, so only a review of this very range answers it, and a later commit makes it unreviewed.
  */
 function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
@@ -1377,16 +1512,35 @@ function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
   const waivers = readWaivers(cwd);
   const open = records.flatMap((r) => (Array.isArray(r.findings) ? r.findings : []).map((f) => ({ ...f, waived: Boolean(waivers[f.id]) }))).filter((f) => blocking(f) && !f.waived);
   if (records.length === 0) return { ok: false, range, reviewed: false, open: [], reason: `the range ${range} was not reviewed by the experts (no review of exactly this range is on record)` };
-  return open.length === 0 ? { ok: true, range, reviewed: true, open: [], experts: records.map((r) => r.name) } : { ok: false, range, reviewed: true, open, reason: `${open.length} high-confidence finding(s) of the review of ${range} are open` };
+  return open.length === 0 ? { ok: true, range, reviewed: true, open: [], experts: records.map((r) => r.name) } : { ok: false, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
 }
+
+/** The findings of every range review on record: a run records its review of its range, never of the working tree. */
+function rangeFindings(cwd, names) {
+  let hashes = [];
+  try {
+    hashes = fs.readdirSync(path.join(cwd, EVIDENCE, 'ranges'));
+  } catch {}
+  return hashes.flatMap((hash) => names.flatMap((name) => {
+    const r = readJson(rangeEvidenceFile(cwd, hash, name));
+    return r && Array.isArray(r.findings) ? r.findings : [];
+  }));
+}
+
+const WHERE_IDS = 'experts.js findings lists the blocking findings of the working tree; for a finding of a run, take the id from experts.js check --range <base>..<head>, and for one of a general review lens from the report of the run';
+
+// The record of the blocking findings of the general review lenses, beside the records of the experts. No commit check
+// and no check of a range reads it: it holds the ids, so that `resolve` can dismiss one.
+const GENERAL = '_general';
 
 /** Dismiss one finding. The reason is the user's, kept as given, and shows up wherever findings do. */
 function resolve(cwd, id, reason, pluginRoot = PLUGIN_ROOT) {
-  if (!id) throw new Error('resolve needs --id <finding id> (experts.js findings lists them)');
+  if (!id) throw new Error(`resolve needs --id <finding id> (${WHERE_IDS})`);
   if (!reason || String(reason).trim().length < 5) throw new Error('resolve needs --reason with the user\'s words: a dismissal nobody can read the reason for is not a resolution');
   const names = list(pluginRoot).experts.map((e) => e.name);
-  const known = allFindings(cwd, null, names).find((f) => f.id === id);
-  if (!known) throw new Error(`no recorded finding has id ${id} (experts.js findings lists them)`);
+  const general = (readJson(evidenceFile(cwd, 'review', GENERAL)) || {}).findings || [];
+  const known = [...allFindings(cwd, null, names), ...general, ...rangeFindings(cwd, [...names, GENERAL])].find((f) => f.id === id);
+  if (!known) throw new Error(`no recorded finding has id ${id} (${WHERE_IDS})`);
   const waivers = readWaivers(cwd);
   waivers[id] = { reason: String(reason).trim(), at: new Date().toISOString(), expert: known.expert, file: known.file, what: known.what };
   writeJson(waiversFile(cwd), waivers);
@@ -1418,7 +1572,32 @@ function countChangedLines(diff) {
   return count;
 }
 
+/**
+ * Rule 31: the experts check rebuilds an old memory index before it takes the review hash, so that the review stays
+ * current; the commit hook writes no file. `{}` when there is nothing to say, else what was done and what is left.
+ */
+function rebuildMemoryIndex(cwd) {
+  const memory = require('../lib/memory.js');
+  const warnings = [];
+  let rebuilt = false;
+  try {
+    const state = stateLib.readState(cwd);
+    const planText = state.stage === 'feature' && state.file ? fs.readFileSync(state.file, 'utf8') : '';
+    const root = path.resolve(cwd, planText ? memory.rootOfPlan(planText) : '');
+    if (!fs.existsSync(path.join(root, 'memory.md'))) return {};
+    if (memory.workingProblems(root).some((p) => p.kind === 'index')) {
+      memory.cli(['index', '--root', root], cwd, () => {}, (m) => { throw new Error(m); });
+      rebuilt = true;
+    }
+    warnings.push(...memory.workingProblems(root).map((p) => p.text));
+  } catch (err) {
+    warnings.push(`the memory index could not be rebuilt: ${err.message}`);
+  }
+  return { ...(rebuilt ? { memoryIndex: 'rebuilt' } : {}), ...(warnings.length ? { memoryWarnings: warnings } : {}) };
+}
+
 function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = false, feature = '', fromHeads = {} } = {}) {
+  const memoryDone = delta && range === 'working' ? rebuildMemoryIndex(cwd) : {};
   const changes = workingChanges(cwd);
   let diff = range === 'working' ? changes.diff : git(cwd, ['diff', ...DIFF_FORMAT, range]);
   // 5.2.0, a run of several repositories (lib/repos.js): one review reads the changes of all of them. The diff of
@@ -1484,6 +1663,7 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
     ...(keep ? { keep } : {}),
     ...(heavy ? { untrackedHeavy: heavy } : {}),
     ...(Object.keys(reposCovered).length ? { repos: reposCovered } : {}),
+    ...memoryDone,
   };
 }
 
@@ -1583,11 +1763,14 @@ function record(cwd, stage, result, { planFile = '', pluginRoot = PLUGIN_ROOT } 
   const at = new Date().toISOString();
   // Findings are kept only for experts that ran: an expert that failed has no review, so it has
   // no findings and no record, and the gate asks for the review again.
+  // 5.2.1: the path of the diff first, so the id is the same however the expert wrote the path.
+  const identified = (f) => {
+    const named = typeof f.file === 'string' ? { ...f, file: findingFile(cwd, f.file) } : f;
+    return { ...named, id: findingId(named) };
+  };
   const found = (lane.findings || [])
     .filter((f) => (lane.ran || []).includes(f.expert))
-    // 5.2.1: the path of the diff first, so the id is the same however the expert wrote the path.
-    .map((f) => (typeof f.file === 'string' ? { ...f, file: findingFile(cwd, f.file) } : f))
-    .map((f) => ({ ...f, id: findingId(f) }))
+    .map(identified)
     .map((f) => (stage === 'review' ? { ...f, basisCheck: checkBasis(f, (lane.skillsLoaded && Array.isArray(lane.skillsLoaded[f.expert]) ? lane.skillsLoaded[f.expert] : []), pluginRoot) } : f));
   // A changed-only review: the expert saw only `delta.files`, so its findings on every other file
   // carry forward from the review it builds on, with their ids (and so their waivers). That base
@@ -1624,10 +1807,23 @@ function record(cwd, stage, result, { planFile = '', pluginRoot = PLUGIN_ROOT } 
     writeJson(evidenceFile(cwd, 'review', '_recheck'), { hash, final: lane.selected || [], added: lane.added || [], at, ...(lane.recheckFailed === true ? { recheckFailed: true } : {}) });
   }
   const all = found.concat(...Object.values(carried));
-  const open = all.filter((f) => blocking(f) && !readWaivers(cwd)[f.id]);
+  const waivers = readWaivers(cwd);
+  const open = all.filter((f) => blocking(f) && !waivers[f.id]);
+  // Which findings of this result the user dismissed (`resolve`), for the run's own review: it cannot make an id itself.
+  // `index` is the place of the finding in the result, and file and line are as the result wrote them.
+  const dismissed = (lane.findings || []).flatMap((f, index) => {
+    const waiver = (lane.ran || []).includes(f.expert) ? waivers[identified(f).id] : null;
+    return waiver ? [{ index, file: f.file, line: f.line, reason: waiver.reason }] : [];
+  });
+  // The blocking findings of the general lenses, with their ids by the same rule (the lens stands where the expert does).
+  const general = (stage === 'review' && Array.isArray(lane.general) ? lane.general : [])
+    .map((f, index) => ({ index, f, kept: identified(f) }))
+    .filter((x) => blocking(x.f));
+  if (general.length > 0) writeJson(reviewedRange ? rangeEvidenceFile(cwd, hash, GENERAL) : evidenceFile(cwd, stage, GENERAL), { stage, name: GENERAL, at, hash, ...(reviewedRange ? { range: reviewedRange } : {}), findings: general.map((x) => x.kept) });
+  const generalAnswers = general.map(({ index, f, kept }) => ({ index, id: kept.id, file: f.file, line: f.line, ...(waivers[kept.id] ? { reason: waivers[kept.id].reason } : {}) }));
   const basisProblems = found.filter((f) => f.basisCheck && f.basisCheck !== 'ok').map((f) => `${f.id} ${f.expert} ${f.file}:${f.line}: basis ${f.basis ? `"${f.basis}"` : '(none)'} is ${f.basisCheck}`);
   const concerns = stage === 'review' ? (Array.isArray(lane.concerns) ? lane.concerns.filter((c) => c && (lane.ran || []).includes(c.expert)) : []) : [];
-  return { stage, recorded: lane.ran || [], failed: lane.failed || [], hash, plan, findings: found.length, open, ...(stage === 'review' ? { concerns: concerns.length, ...(concerns.length > 0 ? { concernList: concerns } : {}) } : {}), ...(basisProblems.length > 0 ? { basisProblems } : {}) };
+  return { stage, recorded: lane.ran || [], failed: lane.failed || [], hash, plan, findings: found.length, open, ...(dismissed.length > 0 ? { dismissed } : {}), ...(generalAnswers.length > 0 ? { general: generalAnswers } : {}),...(stage === 'review' ? { concerns: concerns.length, ...(concerns.length > 0 ? { concernList: concerns } : {}) } : {}), ...(basisProblems.length > 0 ? { basisProblems } : {}) };
 }
 
 /**
@@ -1725,16 +1921,38 @@ function testsPart(cwd, planFile, changes, options) {
   // 5.2.0: a card of the unattended run is committed on a passing run of its related tests; the run makes the full run
   // one time after all the cards.
   const atEnd = options.fullAtEnd ? { fullAtEnd: true, related: readRelatedRecord(cwd) } : {};
-  if (!command) return { command: '', noCommand: true, script: options.script || '', ...atEnd, ...testsEvidence(cwd, changes, planFile) };
-  return { command: String(command), script: options.script || '', ...atEnd, ...testsEvidence(cwd, changes, planFile) };
+  const own = options.run ? atEnd : { ...atEnd, ...handTests(cwd, String(command || ''), planFile) };
+  if (!command) return { command: '', noCommand: true, script: options.script || '', ...own, ...testsEvidence(cwd, changes, planFile) };
+  return { command: String(command), script: options.script || '', ...own, ...testsEvidence(cwd, changes, planFile) };
 }
 
-/** The confirmation part: the plan is confirmed and unchanged since (feature work, the plan it was given). */
+/** What only a commit by hand is told of the tests: whether related tests ran, and the old failures on record (rule 9). */
+function handTests(cwd, command, planFile) {
+  const verify = require('../hooks/verify.js');
+  const record = verify.readBaseline(cwd);
+  const applies = verify.baselineApplies(record, cwd, command.trim(), path.basename(planFile));
+  return { related: readRelatedRecord(cwd), ...(applies && record.failures.length > 0 ? { old: record.failures } : {}) };
+}
+
+/** The sections and cards that changed since the confirmation, by name, for the commit by hand (rule 8). */
+function changedParts(text) {
+  const record = confirmLib.recordOf(text);
+  const lines = confirmedLines(text);
+  if (!record || !record.parts) return [];
+  const tests = record.testsSeen && record.testsSeen !== confirmLib.testsHash(lines) ? ['the test plan changed'] : [];
+  return [...confirmLib.partChanges(record.parts, confirmLib.partsOf(lines)), ...tests];
+}
+
+/** The confirmation part: the confirmation still stands for the plan (feature work, the plan it was given). */
 function confirmationPart(cwd, planFile, options) {
   if (options.stage !== 'feature' || !planFile) return undefined;
   try {
-    const c = checkConfirmed(fs.readFileSync(path.resolve(cwd, planFile), 'utf8'), { atCommit: true });
-    return c.ok ? { ok: true, settingsChanged: c.settingsChanged || [], ...(c.changedSince ? { changedSince: true, cards: c.cards } : {}) } : { ok: false, missing: c.missing, reason: c.reason };
+    const text = fs.readFileSync(path.resolve(cwd, planFile), 'utf8');
+    const c = checkConfirmed(text, { atCommit: true, readFile: readerIn(cwd) });
+    if (!c.ok) return { ok: false, missing: c.missing, reason: c.reason };
+    // Rule 1: the commit shows that the agent judged the work small, and whether the user was asked.
+    const light = confirmLib.isLight(text) ? { light: { asked: stateLib.parseFrontMatter(text).data.plan_confirmed === true } } : {};
+    return { ok: true, settingsChanged: c.settingsChanged || [], ...light, ...(c.changedSince ? { changedSince: true, cards: c.cards, parts: changedParts(text) } : {}) };
   } catch (err) {
     return { error: `the plan could not be read (${err.code || err.message})` };
   }
@@ -1744,6 +1962,7 @@ function confirmationPart(cwd, planFile, options) {
  * What the commit decision needs, gathered once. `options`: { card } (the run's card, which narrows the
  * experts), { stage: 'feature', script } (adds the confirmation and full-suite parts; the hook, card-commit,
  * status and `check` pass it), { staleIndexOk } (a stale memory index is regenerated by the caller),
+ * { run } (card-commit: the run's own levels of lib/holds.js apply; without it the commit is judged as work by hand),
  * { fullAtEnd } (card-commit of the unattended run: a passing run of the related tests covers the card).
  *
  * Each guarantee is read on its own, so one failure cannot switch the others off: a guarantee whose
@@ -1762,13 +1981,15 @@ function commitEvidence(cwd, planFile, pluginRoot = PLUGIN_ROOT, options = {}) {
     // The memory check runs before the skips below: a commit of memory files alone is documentation only.
     let memory = memoryEvidence(cwd, planFile, changes.files);
     let staleIndex = false;
-    if (memory && options.staleIndexOk && !memory.error && memory.added.some((p) => p.kind === 'index')) {
+    // Rule 31: an old index is rebuilt by the caller, also one that was already old at HEAD.
+    if (memory && options.staleIndexOk && !memory.error && [...memory.added, ...memory.existing].some((p) => p.kind === 'index')) {
       staleIndex = true;
-      memory = { ...memory, added: memory.added.filter((p) => p.kind !== 'index') };
+      const rest = (list) => list.filter((p) => p.kind !== 'index');
+      memory = { added: rest(memory.added), existing: rest(memory.existing) };
     }
     const tests = testsPart(cwd, planFile, changes, options);
     const confirmation = confirmationPart(cwd, planFile, options);
-    const wrap = (ev) => ({ ...ev, ...(options.deferExperts ? { expertsDeferred: true } : {}), ...(memory ? { memory } : {}), ...(tests ? { tests } : {}), ...(confirmation ? { confirmation } : {}), ...(staleIndex ? { staleIndex } : {}) });
+    const wrap = (ev) => ({ ...ev, ...(options.run ? { run: true } : {}), ...(options.deferExperts ? { expertsDeferred: true } : {}),...(memory ? { memory } : {}), ...(tests ? { tests } : {}), ...(confirmation ? { confirmation } : {}), ...(staleIndex ? { staleIndex } : {}) });
     if (available.length === 0) return wrap({ skip: 'no experts are installed' });
     if (changes.files.length === 0) return wrap({ skip: changes.merge ? 'a merge that adds nothing beyond its parents' : 'nothing to commit' });
     if (changes.files.every((f) => gates.isDocPath(f))) return wrap({ skip: 'only documentation changed' });
@@ -1794,8 +2015,9 @@ function commitEvidence(cwd, planFile, pluginRoot = PLUGIN_ROOT, options = {}) {
         expertsError = `could not work out which experts apply (${err.code || err.message})`;
       }
     }
-    const open = allFindings(cwd, hash, available).filter((f) => f.current && blocking(f) && !f.waived);
-    return wrap({ hash, recheck: recheck ? { hash: recheck.hash, final: recheck.final || [] } : null, records, planExperts, cards, available, open, ...(expertsError ? { expertsError } : {}) });
+    const current = allFindings(cwd, hash, available).filter((f) => f.current && !f.waived);
+    const others = current.filter((f) => !blocking(f));
+    return wrap({ hash, recheck: recheck ? { hash: recheck.hash, final: recheck.final || [] } : null, records, planExperts, cards, available, open: current.filter(blocking), ...(others.length > 0 ? { others } : {}), ...(expertsError ? { expertsError } : {}) });
   } catch (err) {
     return { couldNotCheck: `the commit evidence could not be gathered (${err.message})` };
   }
@@ -1822,7 +2044,8 @@ function planCommitEvidence(cwd, planFile) {
  * `// @@end <name>` lines. Read from the plugin only, never from the project.
  */
 function sharedSections(pluginRoot) {
-  const text = fs.readFileSync(path.join(pluginRoot, 'lib', 'phase-shared.js'), 'utf8');
+  // The sections of lib/phase-shared.js, and the code a phase script shares with the commands, marked where it lives.
+  const text = [['lib', 'phase-shared.js'], ['experts', 'cards.js'], ['lib', 'confirm.js'], ['lib', 'blocking.js']].map((p) => path.join(pluginRoot, ...p)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
   const out = {};
   let key = null;
   let body = [];
@@ -1837,6 +2060,9 @@ function sharedSections(pluginRoot) {
       key = null;
     } else if (key) body.push(line);
   }
+  // `hold-words` is not written in that file: it is the agent words of each row of lib/holds.js, the one home of them.
+  const { ROWS } = require(path.resolve(pluginRoot, 'lib', 'holds.js'));
+  out['hold-words'] = `const HOLD_WORDS = ${JSON.stringify(Object.fromEntries(ROWS.map((r) => [r.rule, r.agent])))}`;
   return out;
 }
 
@@ -2341,6 +2567,13 @@ function main(argv) {
       if (!verdict.ok) process.exitCode = 1;
       return undefined;
     }
+    if (o.cmd === 'code-confirm') {
+      // One JSON line, a refusal included, and exit 1 when not ok: an agent does not see the exit code.
+      const answer = codeConfirm(o.cwd, { plan: needPlan(), result: o.result });
+      out(answer);
+      if (!answer.ok) process.exitCode = 1;
+      return undefined;
+    }
     // A card is never held for a file outside its paths (5.3.0), so there is nothing to name; kept so an old script still runs.
     if (o.cmd === 'scope') return out({ ok: true, card: o.card, outOfScope: [] });
     if (o.cmd === 'use') {
@@ -2365,12 +2598,14 @@ function main(argv) {
   } catch (err) {
     fail(err.message);
   }
-  return fail(`unknown command: ${o.cmd || '(none)'} (expected list, brief, skills, read, select, prepare, record, check, findings, resolve, attribution, fingerprint, script, ledger, card-add, scope, present, plan-state, resume-target)`);
+  return fail(`unknown command: ${o.cmd || '(none)'} (expected list, brief, skills, read, select, prepare, record, check, findings, resolve, attribution, fingerprint, script, ledger, card-add, scope, present, code-confirm, plan-state, resume-target)`);
 }
 
 module.exports = {
   confirmHash,
+  confirmedLines,
   checkConfirmed,
+  codeConfirm,
   setConfirmed,
   settingsChanged,
   cardsChanged,

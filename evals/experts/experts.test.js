@@ -631,12 +631,12 @@ function reviewed(findings) {
   return { dir, plan, out };
 }
 
-test('an open high-confidence finding blocks the commit, and the reason lists it with its id, file and line', () => {
+test('an open blocking finding blocks the commit, and the reason lists it with its id, file and line', () => {
   const { dir, plan, out } = reviewed([found()]);
   assert.strictEqual(out.open.length, 1);
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /1 high-confidence finding is still open/);
+  assert.match(v.reason, /1 blocking finding is still open/);
   assert.ok(v.reason.includes(`[${out.open[0].id}]`));
   assert.ok(v.reason.includes('src/a.js:3'));
   assert.match(v.reason, /Do not dismiss one on your own authority/);
@@ -709,7 +709,7 @@ test('a dismissal covers that finding only', () => {
   ex.resolve(dir, out.open[0].id, 'accepted by the user', PLUGIN);
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /1 high-confidence finding is still open/);
+  assert.match(v.reason, /1 blocking finding is still open/);
   assert.match(v.reason, /written to the log/);
 });
 

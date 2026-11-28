@@ -138,17 +138,17 @@ function render(r) {
       say(`         card ${e.effective.cards.join(', ')}: [${e.effective.experts.join(', ')}] (plan: ${e.effective.planExperts.length}) -- the commit is held to these`);
     }
     say(`         available: ${e.available.join(', ') || 'none'}`);
-    if (e.openFindings > 0) say(`         open high-confidence findings: ${e.openFindings} (${gates.EXPERTS_CLI} findings)`);
+    if (e.openFindings > 0) say(`         open blocking findings: ${e.openFindings} (${gates.EXPERTS_CLI} findings)`);
     say(`         commit: ${e.commit.allowed ? 'allowed now' : `BLOCKED -- ${e.commit.reason}`}`);
     if (e.commit.outcome) say(`         this commit would not be checked: ${e.commit.outcome}${e.commit.why ? ` (${e.commit.why})` : ''}`);
   }
 
   if (r.fullVerify && r.fullVerify !== 'n/a') {
     const says = {
-      never: 'NONE yet for these changes -- a commit is refused until `node hooks/verify.js --full` passes',
+      never: 'NONE yet for these changes -- a commit by hand warns until `node hooks/verify.js --full` passes; a commit of the run needs it',
       fresh: 'passed, and covers the current changes',
-      stale: 'passed, but the changes moved since -- a commit is refused until it runs again',
-      failed: 'FAILED -- a commit is refused until it passes',
+      stale: 'passed, but the changes moved since -- a commit by hand warns until it runs again',
+      failed: 'FAILED -- a commit by hand warns until it passes',
     };
     say('');
     say(`Full test run: ${says[r.fullVerify]}`);

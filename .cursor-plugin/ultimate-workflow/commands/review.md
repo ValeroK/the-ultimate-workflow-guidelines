@@ -1,5 +1,5 @@
 ---
-description: Review the diff through four parallel lenses plus the domain experts that apply, then adversarially try to refute each finding. Writes nothing.
+description: Review the diff through four parallel lenses plus the domain experts that apply, then adversarially try to refute each finding. The review itself writes no code.
 argument-hint: "[--experts-only | --no-experts] [--lenses security,performance]"
 ---
 
@@ -38,14 +38,15 @@ Record the evidence, in code. The experts' lane is read from that file, not rety
 `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" record --stage review [--plan <plan file>] --result <the output file>`.
 It writes one record per expert that ran, against the fingerprint from step 3, and adds any expert the recheck found to the plan's `experts:` line. If `expertLane.recheckFailed` is true, say so: the recheck answered nothing, so the planned experts reviewed and no expert was added. The commit is not refused for it (decided 2026-11-13), and the failure is stored in the recheck record so a later changed-only review does not narrow from it.
 
-## High-confidence findings are raised and resolved
+## Blocking findings
 
-The commit gate refuses while an expert's high-confidence finding is open, so raise each one now. `record` prints them as `open`, each with an `id`; `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" findings` lists them again at any time. For every open finding, tell the user, in plain words, what it is, where it is, and how it fails, then **stop and ask**: fix it, or dismiss it.
+Only a finding with high confidence and high severity blocks. A finding with high confidence whose severity is missing or unknown blocks too, and so does one with high severity whose confidence is missing or unknown: a broken finding is never a passed one. The commit gate refuses while an expert's blocking finding is open. `record` prints them as `open`, each with an `id`; `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" findings` lists those of the working-tree review again. It does not list the findings of a run: take their ids from `experts.js check --range <base>..<head>`. A blocking finding of a general review lens (no expert) blocks no commit, but it holds the unattended run as not ready: the report of the run names its id, and `resolve` dismisses it in the same way.
 
-- **Fix it.** Change the code, then run the experts check again. The finding is resolved when the next review no longer reports it.
+- **Repair it without a question.** Change the code, then run the experts check again. The finding is resolved when the next review no longer reports it. Tell the user, in plain words, what it was, where it was and how it failed.
+- **Ask the user only to leave it open.** When you propose not to repair one, or you cannot, tell the user what it is, where it is and how it fails, then stop and ask.
 - **Dismiss it.** Only when the user says to, in their words: `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" resolve --id <id> --reason "<the user's words>"`. The reason is kept and shown wherever findings are listed. Never dismiss a finding on your own authority, never write a reason the user did not give, and never edit the evidence files by hand.
 
-Findings below high confidence are reported with the others but do not block.
+**Repair or list** each of the other findings: they do not block, and you do not ask about them.
 
 ## When it returns
 

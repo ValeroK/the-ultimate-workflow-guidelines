@@ -20,7 +20,11 @@
 // `status`, every transition of the card (see STATUS below). A command
 // writes the entry (`experts.js card-add`), `brief --card` reads it, and `scope` compares the files
 // git says changed with `paths`. Nothing here reads a file or runs git: the caller passes text in.
+//
+// The part between the `plan-structure` marks is pasted into the plan phase script too, which cannot import this file,
+// so that the structure check runs before the user sees the plan (rule 3).
 
+// @@section plan-structure
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ITEM = /^[-*]\s+([A-Za-z0-9][A-Za-z0-9._-]*):(?:\s+(.*))?$/;
 const FIELD = /^[ \t]+(paths|carried|experts|depends|parked|committed|status|decision|accepted):\s*(.*)$/i;
@@ -92,16 +96,27 @@ function parseCards(planText) {
   return out;
 }
 
+/** For each line, whether it is a fence or inside one: a `# comment` in a code block is no heading (the rule of autopilot.js `sections`). */
+function fencedLines(all) {
+  let fence = false;
+  return all.map((l) => {
+    const mark = /^\s*(```|~~~)/.test(l);
+    if (mark) fence = !fence;
+    return mark || fence;
+  });
+}
+
 /** The first `## <name>` section's line range, to the next heading of any level (the same rule as the Cards section). */
 function sectionRange(all, name) {
-  const at = all.findIndex((l) => {
-    const m = HEADING.exec(l);
-    return m && m[2].toLowerCase() === name;
+  const fenced = fencedLines(all);
+  const at = all.findIndex((l, i) => {
+    const m = !fenced[i] && HEADING.exec(l);
+    return Boolean(m) && m[2].toLowerCase() === name;
   });
   if (at === -1) return null;
   let end = all.length;
   for (let i = at + 1; i < all.length; i++) {
-    if (HEADING.test(all[i])) {
+    if (!fenced[i] && HEADING.test(all[i])) {
       end = i;
       break;
     }
@@ -214,6 +229,7 @@ function checkMap(planText) {
   }
   return { ok: reasons.length === 0, reasons };
 }
+// @@end plan-structure
 
 // A folder whose entries are migrations, and the entry in it: `db/migrations/001_x.sql`, `prisma/migrations/<n>_x/...`.
 const MIGRATION = /^((?:.*\/)?(?:(?:migrations?|alembic)(?:\/versions)?|db\/migrate)\/)([^/]+)/i;
@@ -484,4 +500,4 @@ function outOfScope(files, paths, makeRegExp) {
   return files.map(cleanPath).filter((f) => !covers(paths, f, makeRegExp));
 }
 
-module.exports = { splitPath, cardsRange, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, outOfScope, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };
+module.exports = { splitPath, cardsRange, sectionRange, fencedLines, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, outOfScope, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };

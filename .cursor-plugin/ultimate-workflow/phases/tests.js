@@ -37,6 +37,8 @@ const angles = [...CORE_ANGLES, ...extraAngles.filter((a) => !CORE_ANGLES.includ
 
 // @shared selection
 // @shared lane-helpers
+// @shared hold-words
+// @shared small-question
 
 const TESTS_INPUT = {
   type: 'object',
@@ -61,17 +63,16 @@ const TESTS_INPUT = {
   },
 }
 
-// A gap only a human can decide. Code, not the agent, decides whether it stops the session: see STOP_KINDS.
-const STOP_KINDS = ['dependency', 'schema', 'external-service', 'security', 'contradiction']
+// Each question about the tests. Code, not the agent, decides which goes to the user: see isSmall (rule 2).
 const DECISION_GAPS = {
   type: 'array',
-  description: `Each thing the tests need that a human must decide. kind is one of ${STOP_KINDS.join(', ')} for a new dependency, a schema or migration, a new external service, security or permission settings, or a requirement that contradicts another; any other kind (a name, a style) does not stop the session`,
-  items: { type: 'object', required: ['gap', 'kind'], properties: { gap: { type: 'string' }, kind: { type: 'string' } } },
+  description: 'Each open question about what the tests need, with its kind. An empty list when there is none',
+  items: { type: 'object', required: ['gap', 'kind', 'decision'], properties: { gap: { type: 'string' }, kind: { type: 'string', description: CLASS_TEXT }, decision: { type: 'string', description: 'For a small question: what you decided. For a big one: what you recommend' } } },
 }
 
 const DRAFT = {
   type: 'object',
-  required: ['testsMarkdown', 'testCommand'],
+  required: ['testsMarkdown', 'testCommand', 'decisionGaps'],
   properties: {
     testsMarkdown: { type: 'string', description: 'The Tests section as markdown' },
     testCommand: { type: 'string', description: "The project's real verification command" },
@@ -109,7 +110,7 @@ const CRITIQUE = {
 
 const MERGED = {
   type: 'object',
-  required: ['testsMarkdown', 'testCommand', 'expectedTestNames', 'changesMade', 'gapsDeclined'],
+  required: ['testsMarkdown', 'testCommand', 'expectedTestNames', 'changesMade', 'gapsDeclined', 'decisionGaps'],
   properties: {
     testsMarkdown: { type: 'string' },
     testCommand: { type: 'string' },
@@ -128,21 +129,6 @@ const MERGED = {
 }
 
 phase('Draft')
-
-// The plan's size claims (4.8.0): the section states each size or count a test relies on as a
-// `measure:` line, and `experts.js claims` measures them before the user confirms. This script has no
-// file access, so it only reads the lines out of the final section and says which it cannot read; the
-// rule is the one in lib/claims.js (a test holds the two equal).
-// @shared measure-parser
-function claimsOf(text) {
-  const lines = parseMeasures(text).map((m) => ({ line: m.line, understood: m.understood }))
-  return {
-    lines,
-    stop: lines.some((l) => !l.understood),
-    command: `node "${(args && args.expertsDir) || '<plugin>/experts'}/experts.js" claims --plan <the file the section was written to>`,
-    note: 'Run the command after the section is written and before the confirmation. When its `stop` is true, or `stop` here is true, ask the user before confirming: a line not understood is never shown as passing.',
-  }
-}
 
 // The plan's cards, read from the plan by experts.js `script` (5.2.0). The unattended run builds each card against its own
 // section of the Tests, found by a heading that starts with the card's name. A test plan written by test file, with
@@ -169,7 +155,7 @@ In a card's part of the section, ONLY a test or an expert case is a list item: t
 
 Read the plan's \`## Situation\`. new: the harness task is green before any verify test, and tests of new behaviour must fail first. change: first list the existing tests that cover the touched behaviour, and mark each keep, extend or change; changing one needs a plan line. Write unit tests for new behaviour only and reuse the existing harness; a test that passes before the code exists is marked \`pinned\`, and a plan line names it. bugfix: write one failing reproduction test and little else; its failure text must contain the symptom named in the plan's diagnosis.
 
-Return in \`decisionGaps\` each thing a human must decide before these tests can be written (a new dependency, a schema or migration, a new external service, security or permission settings, a requirement that contradicts another), and nothing else: an empty list when there is none.`
+Return in \`decisionGaps\` each open question about these tests, each with its kind and your decision or recommendation: an empty list when there is none. ${HOLD_WORDS[4]} ${HOLD_WORDS[2]}`
 
 const locate = planFile
   ? `Read ${planFile}.`
@@ -186,7 +172,7 @@ Also determine the project's real verification command by looking at how tests a
 
 Name the specific tests that must exist and pass. That turns "is this done" from a judgement into something anyone can check.
 
-For each size or count a test relies on (a byte budget, a file that must stay under a limit), also write one list line in the section, exactly in this form, so code can measure it before the tests are confirmed: \`- measure: bytes <glob> <= <number>\` (the glob is relative to the project root; \`*\` stays in one folder, \`**\` crosses folders).
+${HOLD_WORDS[5]}
 
 If the plan splits the work into cards, put the cases that need the running system (a browser capture, an integration or end-to-end harness) in the first card's harness and list them before the source-level checks, so every later card is verified against them.${NEEDS_RULE}${CARD_RULE}`,
   { agentType: agentName('uw-critic'), label: 'draft', phase: 'Draft', schema: DRAFT }
@@ -330,18 +316,36 @@ if (failedAngles.length === angles.length) {
   }
 }
 
-// A session stops to ask only for a gap in a stop class; a gap of any other kind is shown and does not stop it.
-const gapResult = (list) => {
-  const decisionGaps = Array.isArray(list) ? list : []
-  return { decisionGaps, askUser: decisionGaps.some((g) => g && STOP_KINDS.includes(g.kind)) }
+// Rules 2 and 4: only a big question goes to the user. A question of the draft stays one when the merge leaves it out.
+// An answer with no list of questions is no pass: the result then has no list, and code cannot confirm from it.
+const oneLine = (value) => String(value).replace(/\s*[\r\n]+\s*/g, ' ').replace(/^[-*]\s+/, '').trim()
+const gapText = (g) => oneLine((g && typeof g.gap === 'string' && g.gap.trim() && g.gap) || (typeof g === 'string' ? g : JSON.stringify(g)))
+const questionsOf = (answers, section) => {
+  const missing = answers.some((a) => !Array.isArray(a.decisionGaps))
+  const all = []
+  const seen = new Set()
+  for (const g of answers.flatMap((a) => (Array.isArray(a.decisionGaps) ? a.decisionGaps : []))) {
+    const key = JSON.stringify(g)
+    if (seen.has(key)) continue
+    seen.add(key)
+    all.push(g)
+  }
+  const openQuestions = [...new Set(all.filter((g) => !isSmall(g, 'kind')).map(gapText))]
+  const decided = all.filter((g) => isSmall(g, 'kind') && !openQuestions.includes(gapText(g)))
+  // Paragraphs, not list items: the tests check reads a list item of this section as a test.
+  const listed = decided.length ? `\n\n### Decided by the agent\n\n${decided.map((g) => `Decided: ${gapText(g)} -- ${oneLine(g.decision)}`).join('\n\n')}\n` : ''
+  return {
+    testsMarkdown: section + listed,
+    ...(missing ? { questionsMissing: true } : { decisionGaps: all }),
+    openQuestions,
+    askUser: missing || openQuestions.length > 0,
+  }
 }
 
 if (gaps.length === 0) {
   return {
     ok: true,
-    ...gapResult(draft.decisionGaps),
-    testsMarkdown: draft.testsMarkdown + expertCases,
-    claims: claimsOf(draft.testsMarkdown + expertCases),
+    ...questionsOf([draft], draft.testsMarkdown + expertCases),
     ...cardNote(draft.testsMarkdown),
     expertLane,
     testCommand: draft.testCommand,
@@ -374,7 +378,7 @@ For each gap, either close it -- by adding or strengthening a test, and say what
 
 Do not simply append every suggested test. A test plan that grows to cover every hypothetical is one nobody runs and nobody maintains. Prefer strengthening a weak assertion over adding a new case: an existing test with a real oracle catches more than two tests with none.
 
-Return the full revised Tests section, the verification command, and the specific test names that must exist and pass.${CARD_RULE ? `${CARD_RULE}\nKeep these headings as they are, and put a test you add under the card it belongs to.` : ''}`,
+Return the full revised Tests section, the verification command, the specific test names that must exist and pass, and in \`decisionGaps\` each question that is open after your revision, each with its kind and your decision or recommendation (an empty list when there is none).${CARD_RULE ? `${CARD_RULE}\nKeep these headings as they are, and put a test you add under the card it belongs to.` : ''}`,
   { agentType: agentName('uw-critic'), label: 'merge', phase: 'Merge', schema: MERGED }
 )
 
@@ -389,9 +393,7 @@ if (!merged) {
 
 return {
   ok: true,
-  ...gapResult(merged.decisionGaps || draft.decisionGaps),
-  testsMarkdown: merged.testsMarkdown + expertCases,
-  claims: claimsOf(merged.testsMarkdown + expertCases),
+  ...questionsOf([draft, merged], merged.testsMarkdown + expertCases),
   ...cardNote(merged.testsMarkdown),
   expertLane,
   testCommand: merged.testCommand,

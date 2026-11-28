@@ -2,16 +2,19 @@
 
 // Gate predicates. Pure functions of (state, input) -> decision.
 //
-// Nothing here touches the filesystem, the environment, or stdout. That is what
+// Nothing here touches the filesystem, the environment, or stdout. The one module it reads is the table of
+// checks (lib/holds.js), which is data. That is what
 // makes the gate table in PRD-graph-orchestration.md sections 5 and 5.1
 // testable row by row, and it keeps the vendor adapters trivial: they translate
 // wire formats, these decide.
+
+const { rowOf } = require('../../lib/holds.js');
 
 /**
  * The command that runs the plugin's experts.js, with its full path (5.0.2). A hint that gave the path
  * from the plugin folder ran only in this repository: in a project the shell resolves it from the
  * project folder, where the file is not. Computed from this file's place (hooks/lib) with string work
- * alone: this module requires nothing and reads nothing from disk.
+ * alone: this module reads nothing from disk.
  */
 const EXPERTS_CLI = `node "${__dirname.replace(/\\/g, '/').replace(/\/hooks\/lib\/?$/, '')}/experts/experts.js"`;
 
@@ -143,6 +146,8 @@ function isCommitCommand(command) {
   return false;
 }
 
+const findingText = (f) => `[${f.id}] ${f.expert}: ${f.file}${f.line ? `:${f.line}` : ''} ${f.what}`;
+
 /**
  * G6 -- no commit until the domain experts have been re-checked and have reviewed
  * these exact changes.
@@ -177,14 +182,14 @@ function expertsGate(ev) {
     return deny(`Gate G6: no review from ${missing.join(', ')} covers these changes. ${how}`);
   }
 
-  // A high-confidence finding is raised and resolved before the commit, not reported and left.
+  // A blocking finding (rule 30) is repaired before the commit, or the user says to leave it open.
   // The agent that wrote the code cannot dismiss one: the message says so, and who can.
   const open = ev.open || [];
   if (open.length > 0) {
-    const shown = open.slice(0, 5).map((f) => `  - [${f.id}] ${f.expert}: ${f.file}${f.line ? `:${f.line}` : ''} ${f.what}`);
+    const shown = open.slice(0, 5).map((f) => `  - ${findingText(f)}`);
     const more = open.length > shown.length ? `\n  ...and ${open.length - shown.length} more (${EXPERTS_CLI} findings lists them all)` : '';
     return deny(
-      `Gate G6: ${open.length} high-confidence finding${open.length === 1 ? ' is' : 's are'} still open:\n${shown.join('\n')}${more}\nTell the user what each one is. Fix it and run /ultimate-workflow:experts again, or, only if the user says to, dismiss it with: ${EXPERTS_CLI} resolve --id <id> --reason "<the user's words>". Do not dismiss one on your own authority.`
+      `Gate G6: ${open.length} blocking finding${open.length === 1 ? ' is' : 's are'} still open:\n${shown.join('\n')}${more}\n${rowOf(30).agent} To repair one, change the code and run /ultimate-workflow:experts again: no question is needed. To leave one open, tell the user what it is and ask; only if the user says to, dismiss it with: ${EXPERTS_CLI} resolve --id <id> --reason "<the user's words>". Do not dismiss one on your own authority.`
     );
   }
   return ALLOW;
@@ -195,6 +200,9 @@ function expertsGate(ev) {
  * status report and `experts.js check` all ask this and nothing else. `ev` is gathered by experts.js
  * commitEvidence. It lists everything missing, not just the first thing, each with one fix command,
  * in the order confirmation, tests, experts, memory.
+ *
+ * A commit is work by hand unless the evidence says `run` (card-commit): the level of a row of lib/holds.js then says
+ * whether the item refuses or only warns (rules 28 and 31). Every warning is in `warnings`.
  *
  * Returns { allow, reason, warnings?, missing: [{ kind, text, fix }] } for a refusal. An allow carries no
  * `reason` and no `missing` (the 4.8.0 shape, pinned by gates.test.js); it carries `outcome` only when
@@ -207,11 +215,10 @@ function expertsGate(ev) {
  * `reason` is the item texts joined, so with one item it is exactly that item's wording. `notices` lists
  * plan settings changed since the confirmation (shown, never a refusal).
  *
- *   confirmation: plan and tests confirmed, and the plan unchanged since (feature work).
- *   tests:        a passing full run on exactly these changes (G7).
- *   experts:      the domain experts reviewed exactly these changes, no open high finding (G6).
- *   memory:       this commit does not leave memory newly broken. Judged even for a documentation-only
- *                 commit.
+ *   confirmation: plan and tests confirmed, and nothing changed since that only the user may change (feature work).
+ *   tests:        a passing full run on exactly these changes (G7). By hand a warning.
+ *   experts:      the domain experts reviewed exactly these changes, no open blocking finding (G6).
+ *   memory:       never missing: each problem is a warning. Judged even for a documentation-only commit.
  *
  * `planOnly` (the commit-plan command): the commit holds the plan file alone, so the confirmation and the memory are
  * judged, and no test run and no review is asked.
@@ -222,15 +229,27 @@ function commitGate(ev) {
   // A memory that cannot be read at all (a malformed index) lets the commit through, as in 4.8.0 (memory-gate.test.js
   // pins it); the check says it did not run, as a warning.
   const unread = memoryError ? [`the memory check did not run: the memory could not be read (${memoryError})`] : [];
-  const warned = [...existing.map((p) => p.text), ...unread];
-  const warnings = warned.length > 0 ? { warnings: warned } : {};
+  const rebuild = [...added, ...existing].some((p) => p.kind === 'index') ? [`rebuild the index with: ${EXPERTS_CLI} memory index (the experts check does it before its review)`] : [];
+  const memoryWarned = [...[...added, ...existing].map((p) => p.text), ...rebuild, ...unread].map((text) => `${rowOf(31).user}: ${text}`);
   // A commit that is only documentation, or empty, is exempt from confirmation, tests and experts together.
   const exemptAll = Boolean(ev && ev.skip && (!ev.tests || ev.tests.skip));
+  const byHand = !(ev && ev.run);
+  const warned = [];
   const missing = [];
   const confirmation = exemptAll ? null : confirmationItem(ev);
   if (confirmation) missing.push(confirmation);
+  const light = byHand && !exemptAll && ev && ev.confirmation && ev.confirmation.light;
+  if (light) warned.push(`${rowOf(1).user}: ${light.asked ? '' : 'not asked. '}The plan says \`tier: light\`: the agent judged the work small`);
+  const old = (byHand && ev && ev.tests && !ev.tests.skip && ev.tests.old) || [];
+  if (old.length > 0) warned.push(`${rowOf(9).user}: ${old.join(', ')}`);
   const tests = testsItem(ev);
-  if (tests) missing.push(tests);
+  if (tests) {
+    if (rowOf(28)[byHand ? 'hand' : 'run'] === 'stop') missing.push(tests);
+    else warned.push(`Commit check warning, ${rowOf(28).user}: ${tests.found}. This does not block a commit by hand. To check the changes: ${tests.fix}${/is old:/.test(tests.found) ? `. ${VOLATILE_HINT}` : ''}`);
+  }
+  for (const f of (byHand && ev && ev.others) || []) warned.push(`Review finding that does not block: ${findingText(f)} (confidence ${f.confidence}, severity ${f.severity})`);
+  warned.push(...memoryWarned);
+  const warnings = warned.length > 0 ? { warnings: warned } : {};
   // The unattended run reviews once, at its end: the card commit on the run branch leaves the experts part to that review.
   const deferExperts = Boolean(ev && ev.expertsDeferred && !exemptAll);
   if (deferExperts || (ev && ev.planOnly)) {
@@ -240,16 +259,12 @@ function commitGate(ev) {
     const verdict = expertsGate(ev);
     if (!verdict.allow) missing.push({ kind: 'experts', text: verdict.reason, fix: '/ultimate-workflow:experts' });
   }
-  if (added.length > 0) {
-    const stale = added.some((p) => p.kind === 'index');
-    const hint = stale ? `\nFix the index with: ${EXPERTS_CLI} memory index` : '';
-    missing.push({ kind: 'memory', text: `Memory check: this commit leaves memory broken:\n${added.map((p) => `  - ${p.text}`).join('\n')}${hint}`, fix: stale ? `${EXPERTS_CLI} memory index` : 'fix the files named above' });
-  }
   const changed = (ev && ev.confirmation && ev.confirmation.settingsChanged) || [];
   const planChanged = Boolean(ev && ev.confirmation && ev.confirmation.changedSince);
   const cardNotes = (ev && ev.confirmation && ev.confirmation.cards) || {};
   const cardLines = [...((cardNotes.added || []).length > 0 ? [`cards added after the confirmation: ${cardNotes.added.join(', ')}`] : []), ...((cardNotes.changed || []).length > 0 ? [`cards whose experts or paths changed: ${cardNotes.changed.join(', ')}`] : [])];
-  const noticeList = [...(planChanged ? ['the plan changed after you confirmed it; re-confirm when convenient'] : []), ...cardLines, ...(changed.length > 0 ? [`${changed.join(', ')} changed since the plan was confirmed`] : [])];
+  const parts = (ev && ev.confirmation && ev.confirmation.parts) || [];
+  const noticeList = [...(planChanged ? [`the plan changed after it was confirmed, and no new confirmation is needed${parts.length > 0 ? ` (${parts.join(', ')})` : ''}`] : []),...cardLines, ...(changed.length > 0 ? [`${changed.join(', ')} changed since the plan was confirmed`] : [])];
   const notices = noticeList.length > 0 ? { notices: noticeList } : {};
   if (missing.length > 0) return { allow: false, reason: missing.map((m) => m.text).join('\n'), missing, ...notices, ...warnings };
   if (exemptAll) return { allow: true, outcome: 'exempt', why: ev.skip, ...notices, ...warnings };
@@ -270,24 +285,38 @@ function checkRecord(verdict) {
 /** Where a user confirms: the same command for both flags, named per flag. */
 const confirmFix = (flag) => `${EXPERTS_CLI} present --confirm ${flag}`;
 
-/** The confirmation part of commitGate: both confirmations given, and the plan text unchanged since. */
+/** The confirmation part of commitGate: what experts.js checkConfirmed said of the plan (rules 1 and 8). */
 function confirmationItem(ev) {
   const c = ev && ev.confirmation;
   if (!c) return null;
   if (c.error) return { kind: 'confirmation', text: `Confirmation: ${c.error}, so it cannot be shown to be confirmed. Fix: ${confirmFix('tests_confirmed')}`, fix: confirmFix('tests_confirmed') };
   if (c.ok) return null;
-  const fix = confirmFix(c.missing === 'plan' ? 'plan_confirmed' : 'tests_confirmed');
+  // Only the confirmation of the plan records what is the user's: the goals, the needs, the commands, the questions.
+  const fix = confirmFix(['plan', 'unchanged', 'setup', 'question'].includes(c.missing) ? 'plan_confirmed' : 'tests_confirmed');
   return { kind: 'confirmation', text: `Confirmation: ${c.reason}. Once the user agrees: ${fix}`, fix };
 }
 
-/** The full-suite part of commitGate (G7): feature work with a test_command, unless the evidence says to skip. */
+/** What stands in the way of a full test result, in words for the warning by hand. */
+function testsFound(t, r) {
+  if (t.problem) return `no full test result can be read (${t.problem})`;
+  const full = r && r.mode === 'full';
+  if (full && r.passed !== true) return 'the last full test run failed';
+  if (full && typeof r.fingerprint === 'string') return 'the last passing full test run is old: the changes have changed since';
+  if (!r && t.related) return 'only the related tests ran: no full test run is on record';
+  return 'no full test run is on record';
+}
+
+/**
+ * The full-suite part of commitGate (G7): feature work with a test_command, unless the evidence says to skip.
+ * `text` is the refusal of a run commit, `found` the same thing as the warning by hand says it.
+ */
 function testsItem(ev) {
   const t = ev && ev.tests;
   if (!t || t.skip) return null;
   const run = t.script ? `\`${t.script} --full\`` : `\`${t.command}\``;
   const fix = t.script ? `${t.script} --full` : t.command;
-  if (t.unreadable) return { kind: 'tests', text: `Gate G7: ${t.unreadable}, so the test command is unknown. Fix the plan, then run ${run}.`, fix };
-  if (t.noCommand) return { kind: 'tests', text: "Gate G7: the plan has no test_command, so no full test run can cover these changes. Fix: set test_command in the plan's front matter, then run the full suite with the verify script, then commit again.", fix: "set test_command in the plan's front matter, then run the full suite" };
+  if (t.unreadable) return { kind: 'tests', text: `Gate G7: ${t.unreadable}, so the test command is unknown. Fix the plan, then run ${run}.`, found: `${t.unreadable}, so the test command is unknown`, fix: 'fix the plan, then run the full suite' };
+  if (t.noCommand) return { kind: 'tests', text: "Gate G7: the plan has no test_command, so no full test run can cover these changes. Fix: set test_command in the plan's front matter, then run the full suite with the verify script, then commit again.", found: 'the plan has no test_command, so no full test run can cover these changes', fix: "set test_command in the plan's front matter, then run the full suite" };
   if (!t.command) return null;
   const r = t.record;
   const full = r && r.mode === 'full' && r.passed === true;
@@ -301,8 +330,9 @@ function testsItem(ev) {
     return { kind: 'tests', text: `Gate G7: no passing test run covers these changes (the related tests did not run after the last change, or they failed). Run ${once} once, then commit again. ${VOLATILE_HINT}`, fix: t.script || t.command };
   }
   const why = t.problem ? ` (${t.problem})` : '';
-  if (full && typeof r.fingerprint === 'string') return { kind: 'tests', text: `Gate G7: the changes have changed since the last passing full test suite run. Run ${run} once, then commit again. ${VOLATILE_HINT}`, fix };
-  return { kind: 'tests', text: `Gate G7: no passing full test suite run covers these changes (only related tests ran, or none, or the last full run failed)${why}. Run ${run} once, then commit again.`, fix };
+  const found = testsFound(t, r);
+  if (full && typeof r.fingerprint === 'string') return { kind: 'tests', text: `Gate G7: the changes have changed since the last passing full test suite run. Run ${run} once, then commit again. ${VOLATILE_HINT}`, found, fix };
+  return { kind: 'tests', text: `Gate G7: no passing full test suite run covers these changes (only related tests ran, or none, or the last full run failed)${why}. Run ${run} once, then commit again.`, found, fix };
 }
 
 /**
@@ -357,7 +387,8 @@ function reminders(state, input = {}) {
     if (state.several && state.several.length > 1) out.push(`Several plans are open and none is chosen, so commits are not checked: pick one with ${EXPERTS_CLI} use --plan <file>.`);
     return out;
   }
-  if (data.plan_confirmed !== true) out.push(`The plan is not confirmed yet. When the user agrees: ${confirmFix('plan_confirmed')}`);
+  // Rule 1: a light plan waits for no confirmation of the plan.
+  if (data.plan_confirmed !== true && data.tier !== 'light') out.push(`The plan is not confirmed yet. When the user agrees: ${confirmFix('plan_confirmed')}`);
   if (data.tests_confirmed !== true) out.push(`The test plan is not confirmed yet. When the user agrees: ${confirmFix('tests_confirmed')}`);
   if (input.codeChanged && data.test_command) out.push(`Code changed since the last full test run: run ${input.script ? `\`${input.script} --full\`` : `\`${data.test_command}\``} before committing.`);
   return out;

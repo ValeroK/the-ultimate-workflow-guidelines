@@ -6,15 +6,14 @@
 // choices of this card, written down here so the code and the tests agree):
 //
 //   experts.js loop-step --feature F --card C --round N [--kind task|verify] --status green|red
-//                        [--failure-file P] [--files a,b] [--test NAME] [--noted]
+//                        [--failure-file P] [--noted]
 //     prints one JSON line with `outcome` (continue, resolved, resolved-note or decision), `round`,
-//     `rounds`, `hash` (of the normalized failure), `failure` (cut) and `cut`. A task card has 3 rounds,
-//     a verify card 4. State is `.ultimate-workflow/run/F/cards/C/loop.json`. Every error, a missing
-//     card, a missing or corrupt state, an empty failure, an unknown status, answers outcome `decision`.
-//   experts.js loop-note --feature F --card C --round N --kind fix|test-correction|wiring|env --text T
-//                        [--plan P --plan-line L] [--file F]
-//     prints one JSON line with `ok` and, when ok, `file` (the decision log). A test correction names a
-//     plan line that is in the plan, and does not lower the number of assertion calls of --file.
+//     `rounds`, `hash` (of the normalized failure), `failure` (cut) and `cut`. There is no round limit;
+//     what a repeated failure does is rule 11 (holds-loop.test.js). State is
+//     `.ultimate-workflow/run/F/cards/C/loop.json`. Every error, a missing card, a missing or corrupt
+//     state, an empty failure, an unknown status, answers outcome `decision`.
+//   experts.js loop-note --feature F --card C --round N --kind K (--text T | --text-file P)
+//     prints one JSON line with `ok` and, when ok, `file` (the decision log).
 //   run-report prints a section `## Decisions made by the agent` from that log, and no "Out of scope".
 //   `scope` is a no-op, and `decisions` no longer reads the card's paths for a deleted or renamed file.
 
@@ -27,6 +26,7 @@ const { spawnSync } = require('node:child_process');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
+const { failedRun } = require('./lib/run-harness.js');
 
 const made = [];
 process.on('exit', () => {
@@ -109,9 +109,17 @@ function world({ plan = PLAN, files = {} } = {}) {
   return { dir, box, env, run };
 }
 
+/** A real failed run of verify.js in the folder of the world, with these failing tests: what loop-step compares. */
+function failed(w, names) {
+  const plan = '.ultimate-workflow/PLAN-run.md';
+  write(w.dir, plan, '---\ntest_command: node --test\n---\n');
+  failedRun({ main: { write: (rel, text) => write(w.dir, rel, text) }, planFile: plan }, names, { sh: (command) => spawnSync(command, { cwd: w.dir, shell: true, encoding: 'utf8', env: w.env }) });
+}
+
 let counter = 0;
 /** One loop-step call. `failure` is written to a file inside the run folder, as the phase script does. */
-function step(w, { feature = 'flow', card = '1', round, kind = 'task', status, failure, files, testName, noted = false, omit = [] }) {
+function step(w, { feature = 'flow', card = '1', round, kind = 'task', status, failure, ran, noted = false, omit = [] }) {
+  if (ran) failed(w, ran);
   const args = ['loop-step', '--feature', feature, '--card', card, '--round', String(round), '--kind', kind, '--status', status];
   if (failure !== undefined) {
     counter += 1;
@@ -119,8 +127,6 @@ function step(w, { feature = 'flow', card = '1', round, kind = 'task', status, f
     write(w.dir, rel, failure);
     args.push('--failure-file', rel);
   }
-  if (files) args.push('--files', files.join(','));
-  if (testName) args.push('--test', testName);
   if (noted) args.push('--noted');
   for (const flag of omit) {
     const at = args.indexOf(flag);
@@ -139,7 +145,7 @@ test('loop-step returns exactly one of continue, resolved, resolved-note, decisi
     ['a green task in round 1', (w) => step(w, { round: 1, status: 'green' }), 'resolved'],
     ['a green task, noted, with a note of the round', (w) => (note(w, { round: 1, kind: 'wiring' }), step(w, { round: 1, status: 'green', noted: true })), 'resolved-note'],
     ['a green task, noted, with no note', (w) => step(w, { round: 1, status: 'green', noted: true }), 'decision'],
-    ['a red task in round 3', (w) => (step(w, { round: 1, status: 'red', failure: 'one' }), step(w, { round: 2, status: 'red', failure: 'two', files: ['b.js'] }), step(w, { round: 3, status: 'red', failure: 'three', files: ['c.js'] })), 'decision'],
+    ['the same failing tests for the third time', (w) => [1, 2, 3].map((round) => step(w, { round, status: 'red', failure: 'one', ran: ['one'] })).pop(), 'decision'],
   ];
   for (const [name, fn, want] of rows) {
     const r = fn(world());
@@ -148,35 +154,15 @@ test('loop-step returns exactly one of continue, resolved, resolved-note, decisi
   }
 });
 
-test('loop-step returns decision at the round cap of 3 for a task', () => {
-  const w = world();
-  assert.equal(step(w, { round: 1, status: 'red', failure: 'first failure' }).outcome, 'continue');
-  const two = step(w, { round: 2, status: 'red', failure: 'second failure', files: ['x.js'] });
-  assert.equal(two.outcome, 'continue');
-  assert.equal(two.rounds, 2);
-  const three = step(w, { round: 3, status: 'red', failure: 'third failure', files: ['y.js'] });
-  assert.equal(three.outcome, 'decision');
-  assert.equal(three.rounds, 3);
-});
-
-test('loop-step allows 4 rounds for a verify card', () => {
-  const w = world();
-  const run = (round) => step(w, { card: 'v', kind: 'verify', round, status: 'red', failure: `failure number ${round}`, files: [`f${round}.js`] });
-  assert.equal(run(1).outcome, 'continue');
-  assert.equal(run(2).outcome, 'continue');
-  assert.equal(run(3).outcome, 'continue');
-  assert.equal(run(4).outcome, 'decision');
-  assert.equal(run(5).outcome, 'decision', 'past the cap it is never continue');
-});
-
 test('loop-step keeps the state of each card apart', () => {
   const w = world();
-  assert.equal(step(w, { card: '1', round: 1, status: 'red', failure: 'same trouble' }).outcome, 'continue');
-  const a2 = step(w, { card: '1', round: 2, status: 'red', failure: 'same trouble' });
-  assert.equal(a2.outcome, 'decision', 'a repeat on card 1');
+  const same = { status: 'red', failure: 'same trouble', ran: ['same trouble'] };
+  assert.equal(step(w, { card: '1', round: 1, ...same }).outcome, 'continue');
+  const a2 = step(w, { card: '1', round: 2, ...same });
+  assert.equal(a2.analyse, 'list', 'a repeat on card 1');
   const before = read(w.dir, stateFile('flow', '1'));
-  const b1 = step(w, { card: '2', round: 1, status: 'red', failure: 'same trouble' });
-  assert.equal(b1.outcome, 'continue', 'the same hash is not a repeat on card 2');
+  const b1 = step(w, { card: '2', round: 1, ...same });
+  assert.equal(b1.analyse, undefined, 'the same tests are no repeat on card 2');
   assert.equal(b1.rounds, 1);
   assert.equal(read(w.dir, stateFile('flow', '1')), before, 'the state of card 1 did not change');
   assert.ok(fs.existsSync(path.join(w.dir, stateFile('flow', '2'))));
@@ -191,59 +177,17 @@ test('loop-step does not count a repeated call for the same round twice', () => 
   assert.equal(again.outcome, 'continue', 'the same round is not a repeat of the failure');
 });
 
-test('loop-step returns decision on the same normalized failure twice', () => {
-  const w = world();
-  assert.equal(step(w, { round: 1, status: 'red', failure: 'AssertionError: 3 !== 4 at /home/u/x.js:40:2 (12ms)' }).outcome, 'continue');
-  const r = step(w, { round: 2, status: 'red', failure: 'AssertionError: 3 !== 4 at C:\\Users\\runner\\work\\x.js:12:5 (340ms)', files: ['other.js'] });
-  assert.equal(r.outcome, 'decision');
-  assert.match(r.reason, /same failure/i);
-});
-
-test('loop-step normalizes paths, timings and line numbers', () => {
-  const hashOf = (text) => {
-    counter += 1;
-    return step(world(), { feature: `h${counter}`, round: 1, status: 'red', failure: text }).hash;
-  };
-  const same = [
-    ['a POSIX path and a Windows path', 'Error: boom at /home/u/x.js:40:2', 'Error: boom at C:\\Users\\runner\\work\\x.js:12:5'],
-    ['two timings', 'not ok 1 - adds (12ms)', 'not ok 1 - adds (340ms)'],
-    ['CRLF and LF', 'line one\r\nline two\r\n', 'line one\nline two\n'],
-  ];
-  for (const [name, a, b] of same) {
-    const ha = hashOf(a);
-    assert.ok(typeof ha === 'string' && ha.length > 0, `${name}: a hash is returned`);
-    assert.equal(ha, hashOf(b), name);
-  }
-  const different = [
-    ['a different message', 'Error: boom at /home/u/x.js:40:2', 'Error: bang at /home/u/x.js:40:2'],
-    ['different values', 'expected 3, got 4', 'expected 3, got 5'],
-  ];
-  for (const [name, a, b] of different) assert.notEqual(hashOf(a), hashOf(b), name);
-});
-
-test('loop-step returns decision on the same changed-file set with the same failing test across two rounds', () => {
-  const rows = [
-    ['the same set in another order', ['a.js', 'b.js'], ['b.js', 'a.js'], 'one', 'one', 'decision'],
-    ['the same files, another failing test', ['a.js', 'b.js'], ['a.js', 'b.js'], 'one', 'two', 'continue'],
-    ['another file set, the same failing test', ['a.js', 'b.js'], ['a.js', 'c.js'], 'one', 'one', 'continue'],
-  ];
-  for (const [name, f1, f2, t1, t2, want] of rows) {
-    const w = world();
-    assert.equal(step(w, { round: 1, status: 'red', failure: 'first message', files: f1, testName: t1 }).outcome, 'continue', name);
-    const r = step(w, { round: 2, status: 'red', failure: 'a different message', files: f2, testName: t2 });
-    assert.equal(r.outcome, want, `${name}: ${JSON.stringify(r)}`);
-  }
-});
-
 test('loop-step count survives a resume', () => {
   const w = world();
-  step(w, { round: 1, status: 'red', failure: 'a' });
+  const a = { status: 'red', failure: 'a', ran: ['a'] };
+  step(w, { round: 1, ...a });
   const state = JSON.parse(read(w.dir, stateFile('flow', '1')));
   assert.ok(JSON.stringify(state).includes('1'), 'state is on disk after one round');
   // Each call is a new process: the next round reads the count from disk.
-  const two = step(w, { round: 2, status: 'red', failure: 'b', files: ['x.js'] });
+  const two = step(w, { round: 2, ...a });
   assert.equal(two.rounds, 2);
-  assert.equal(step(w, { round: 3, status: 'red', failure: 'c', files: ['y.js'] }).outcome, 'decision');
+  assert.equal(two.analyse, 'list', 'the failing tests of round 1 are known');
+  assert.equal(step(w, { round: 3, ...a }).outcome, 'decision');
 });
 
 test('loop-step treats a missing or malformed state or input as decision', () => {
@@ -371,9 +315,8 @@ test('loop-note appends to the decision log before the next round', () => {
 
 test('loop-note rejects an unknown kind', () => {
   const w = world();
-  for (const kind of ['fix', 'test-correction', 'wiring', 'env']) {
-    const extra = kind === 'test-correction' ? ['--plan', 'PLAN-flow.md', '--plan-line', 'the flow works'] : [];
-    assert.equal(note(w, { kind, text: `a ${kind} note`, extra }).ok, true, kind);
+  for (const kind of ['fix', 'test-correction', 'wiring', 'env', 'unproven', 'dispute', 'input']) {
+    assert.equal(note(w, { kind, text: `a ${kind} note` }).ok, true, kind);
   }
   const r = note(w, { kind: 'refactor', text: 'tidied up' });
   assert.equal(r.ok, false);
@@ -387,50 +330,6 @@ test('loop-note rejects empty text', () => {
     const r = note(w, { text });
     assert.equal(r.ok, false, JSON.stringify(text));
     assert.match(r.reason, /text/);
-  }
-});
-
-test('a test correction must name a plan line', () => {
-  const w = world();
-  const none = note(w, { kind: 'test-correction', text: 'the expected value was wrong' });
-  assert.equal(none.ok, false);
-  assert.match(none.reason, /plan line/);
-  const absent = note(w, { kind: 'test-correction', text: 'the expected value was wrong', extra: ['--plan', 'PLAN-flow.md', '--plan-line', 'a line that the plan does not hold'] });
-  assert.equal(absent.ok, false);
-  assert.match(absent.reason, /plan line/);
-  const named = note(w, { kind: 'test-correction', text: 'the expected value was wrong', extra: ['--plan', 'PLAN-flow.md', '--plan-line', 'the flow works'] });
-  assert.equal(named.ok, true, JSON.stringify(named));
-});
-
-test('a plan line with markup is matched the way it travels on a command line (quotes and markup dropped)', () => {
-  const w = world({ plan: '# Plan\n\nThe `flow` must work: "a title" is matched as a substring.\n' });
-  const r = note(w, { kind: 'test-correction', text: 'the test asserted an exact match', extra: ['--plan', 'PLAN-flow.md', '--plan-line', 'The flow must work: a title is matched as a substring.'] });
-  assert.equal(r.ok, true, JSON.stringify(r));
-  const wrong = note(w, { kind: 'test-correction', text: 'x', extra: ['--plan', 'PLAN-flow.md', '--plan-line', 'The flow must never work'] });
-  assert.equal(wrong.ok, false);
-});
-
-test('a test correction may not remove an assertion without a replacement', () => {
-  const TEST_HEAD = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('adds', () => {\n  assert.strictEqual(add(1, 2), 3);\n});\ntest('negative', () => {\n  assert.strictEqual(add(-1, -2), -3);\n});\n";
-  const rows = [
-    ['an assertion replaced by a comment that says assert', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('adds', () => {\n  // assert.strictEqual(add(1, 2), 3) was wrong\n});\ntest('negative', () => {\n  assert.strictEqual(add(-1, -2), -3);\n});\n", true, 'assertion'],
-    ['an assertion removed outright', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('adds', () => {});\ntest('negative', () => {\n  assert.strictEqual(add(-1, -2), -3);\n});\n", true, 'assertion'],
-    ['an assertion moved to another test, with a plan line', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('adds', () => {});\ntest('negative', () => {\n  assert.strictEqual(add(1, 2), 3);\n  assert.strictEqual(add(-1, -2), -3);\n});\n", true, null],
-    ['an assertion moved to another test, with no plan line', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('adds', () => {});\ntest('negative', () => {\n  assert.strictEqual(add(1, 2), 3);\n  assert.strictEqual(add(-1, -2), -3);\n});\n", false, 'plan line'],
-    ['a plain replacement', TEST_HEAD.replace('add(1, 2), 3', 'add(1, 2), 4'), true, null],
-    ['an expect call replaced by a comment', null, true, 'assertion'],
-  ];
-  for (const [name, after, withLine, refusal] of rows) {
-    const head = after === null ? "test('x', () => {\n  expect(add(1, 2)).toBe(3);\n});\n" : TEST_HEAD;
-    const w = world({ files: { 'test/add.test.js': head } });
-    write(w.dir, 'test/add.test.js', after === null ? "test('x', () => {\n  // expect(add(1, 2)).toBe(3);\n});\n" : after);
-    const extra = ['--file', 'test/add.test.js', ...(withLine ? ['--plan', 'PLAN-flow.md', '--plan-line', 'the flow works'] : [])];
-    const r = note(w, { kind: 'test-correction', text: 'corrected the test', extra });
-    if (refusal === null) assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`);
-    else {
-      assert.equal(r.ok, false, `${name}: ${JSON.stringify(r)}`);
-      assert.match(r.reason, new RegExp(refusal), name);
-    }
   }
 });
 

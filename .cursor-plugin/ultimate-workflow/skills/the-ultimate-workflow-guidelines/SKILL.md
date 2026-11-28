@@ -94,9 +94,11 @@ These rules are for the text you write to the user. They do not change code, com
 
 **Plan first. Anchor in existing design. Confirm. Test-first. Confirm. Implement. Consult on blockers. Update project docs. Hand off.**
 
+The steps below are the loop by hand. With the phase commands, only larger work waits for the user to confirm the plan, only a big question goes to the user, and code confirms the tests.
+
 The Workflow *operationalizes* the Principles — each step cites the principle it applies instead of restating it.
 
-**Entry point:** for any feature request or PRD, run `/ultimate-workflow:feature <what you want>`. It picks the tier (see [*How much of the workflow*](#how-much-of-the-workflow-skip-light-or-full)), runs the phase commands in order, and stops only at the two confirmations, a blocking finding or a real failure. The phase commands stay available one at a time.
+**Entry point:** for any feature request or PRD, run `/ultimate-workflow:feature <what you want>`. It picks the tier (see [*How much of the workflow*](#how-much-of-the-workflow-skip-light-or-full)), runs the phase commands in order, and stops only where [`memory/holds.md`](../../memory/holds.md) says: the confirmation of the plan of larger work, a big question, a blocking finding or a real failure. Code confirms the tests, and light work does not wait. The phase commands stay available one at a time.
 
 **Tokens.** Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project. Test runs through `node hooks/verify.js` print a summary and the failures; the whole output is in `.ultimate-workflow/verify.log`. Past 600k tokens of context a reminder suggests `/handoff` and a new session.
 
@@ -188,12 +190,12 @@ Where `agents/uw-expert-*.md` exist (architect, softarch, developer, devops, qua
 
 The phase commands make ordering structural -- a phase you have not started cannot be skipped. Under them is one backstop for work done outside the phases, or when an agent drifts off them: since 5.0.0 exactly one thing refuses, **`git commit`**. No hook refuses an edit, no hook stops a turn from ending, and no hook writes the plan file. It is **on by default**; set `ULTIMATE_WORKFLOW_GATES=off` (or `0`, `false`, `no`) to turn it off.
 
-With a `PLAN-<feature>.md` open, a commit that changes source is refused until all four of these hold. The refusal lists every missing one, each with the command that fixes it:
+With a `PLAN-<feature>.md` open, a commit by hand that changes source is refused only for these two. The refusal lists each missing one with the command that fixes it:
 
-- The plan and the test plan are confirmed through the confirm step, and the plan text is unchanged since.
-- A full test run passed on exactly these changes (`verify.js --full`, or the plan's `test_command` typed whole). While iterating, the tests related to the change are enough; the full suite runs once at the end of a build and before a commit.
-- The domain experts the plan names reviewed exactly these changes (`/ultimate-workflow:experts`), with no high-confidence finding left open.
-- The memory files are not newly broken by this commit.
+- **Confirmation.** The tests are confirmed through the confirm step. Larger work also needs the user's confirmation of the plan (`tier: light` needs none). A new confirmation is asked only when the goals, the needs or a command that a run executes changed, or a new big question is open. A plan with no record of what the user confirmed asks again when it changed.
+- **Experts.** The domain experts the plan names reviewed exactly these changes (`/ultimate-workflow:experts`), with no blocking finding open. Only a finding with high confidence and high severity blocks. Repair it without a question; ask only to leave it open.
+
+Two things only warn by hand: a missing, old or failed full test run, and a memory problem. While iterating, the tests related to the change are enough; the full suite (`verify.js --full`) runs at the end of a build and in the experts check. Tests that failed before the work are recorded and shown. A commit of the unattended run still needs passing tests.
 
 Every commit ends in one printed outcome: **checked**; **exempt**, with the reason (documentation only, nothing to commit, no plan is open, several plans are open and none is chosen); or **could not check** (a git error). By hand the last two let the commit through and say so.
 
@@ -292,7 +294,7 @@ An open `PLAN-*.md` in the project matters only when the request is about it. On
 | Tier | When | Flow |
 |---|---|---|
 | **Skip** | Typo or formatting; a single-line fix with an obvious cause; a pure-doc edit; a rename or move with no behaviour change | Make the change directly. |
-| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `experts: []`, tests (critics and quality still run), build, experts check |
+| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `tier: light` and `experts: []` (no wait for a confirmation), tests (critics and quality still run), build, experts check |
 | **Full** | Real scope; a contract, schema, security or infrastructure change; work split into cards; a PRD or new project | plan with experts, tests, build per card, review, experts check, harvest |
 
 When unsure, choose the bigger tier. A PRD or a new project starts with `project-bootstrap-guidelines`, then runs the full tier once per roadmap milestone, never one plan for the whole PRD.

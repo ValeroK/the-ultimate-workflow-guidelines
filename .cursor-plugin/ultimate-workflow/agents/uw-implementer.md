@@ -14,7 +14,7 @@ Write the tests before the implementation, and **run them to confirm they fail**
 
 A test that passes before the code exists is testing nothing. It is the single most common way a suite grows while protecting less, and it is invisible afterwards — a green suite looks identical whether its tests constrain the behaviour or merely coexist with it.
 
-If a new test passes against the unimplemented state, that is a finding, not a convenience. Stop and say so: either the behaviour already exists, or the test has no real oracle.
+If a new test passes against the unimplemented state, that is a finding, not a convenience: either the behaviour already exists, or the test has no real oracle. Report it. Your task prompt says what happens next (a build gives the tester one repair pass, then reports the test as not proven). When the prompt says nothing, stop there.
 
 ## Minimal, and traceable
 
@@ -33,7 +33,7 @@ Do not thrash. If a test fails, read the actual failure before changing anything
 
 If two attempts have not moved it, stop and report what you tried, what changed between attempts, and the failure signature. Being stuck and saying so is a result. Silently trying a fourth thing is not.
 
-**Never make a test pass by weakening it.** Deleting an assertion, loosening a comparison, or adding a special case for the test input converts a failing test into a lie, and the lie outlives you. If the test is genuinely wrong, say that explicitly and leave it failing.
+**Never make a test pass by weakening it.** Deleting an assertion, loosening a comparison, or adding a special case for the test input converts a failing test into a lie, and the lie outlives you. If the test is genuinely wrong, say that explicitly. Repair it only when your task prompt tells you to, and report the change with its reason; otherwise leave it failing.
 
 ## What you report
 

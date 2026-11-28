@@ -62,15 +62,17 @@ function responder(o = {}) {
     if (role === 'tree-before') return steps({ ...harness.realTreeAnswers().before, runFiles: [], held: [] });
     if (role === 'tree-after') return steps({ ...harness.realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
     if (role === 'tree-hold') return steps({ ...harness.realTreeAnswers().hold, held: [] });
-    if (role === 'tests-before') return steps({ ok: true, files: 1 });
+    // Two commands: the count of the tests, and the record of the tests as written.
+    if (role === 'tests-before') return steps({ ok: true, files: 1 }, { ok: true });
     if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: [], before: {} });
     if (role === 'write-tests') return { filesWritten: [`test/${who}.test.js`], testsFailAsExpected: true, summary: 'red' };
     // No fullSuiteGreen: a card of the run never makes a full run.
     if (/^attempt-/.test(role)) return (o.red || []).includes(who) ? { green: false, filesChanged: [`src/${who}/x.js`], failureOutput: `fail ${role}`, summary: role } : { green: true, ...(o.fullGreen && o.fullGreen.includes(who) ? { fullSuiteGreen: true } : {}), filesChanged: [`src/${who}/x.js`], summary: 'done' };
     if (/^diagnose-/.test(role)) return { cause: 'wrong', signature: `sig-${role}`, suggestedFix: 'fix', confidence: 'medium' };
     // PLAN-needs-driven-flow.md, card 4: every loop command is a step `<card>:loop-<round>` or `<card>:note-<round>`; the run has no scope step.
-    if (/^loop-\d+$/.test(role)) return steps({ ok: true, outcome: /--status red/.test(call.prompt) ? 'continue' : 'resolved', round: Number(role.slice(5)), rounds: Number(role.slice(5)) });
-    if (/^(note|test-edit)-\d+(-\d+)?$/.test(role)) return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
+    // As the real loop-step answers a failure that stays: the third red round of it ends the loop.
+    if (/^loop-\d+$/.test(role)) return steps({ ok: true, outcome: !/--status red/.test(call.prompt) ? 'resolved' : Number(role.slice(5)) < 3 ? 'continue' : 'decision', round: Number(role.slice(5)), rounds: Number(role.slice(5)) });
+    if (/^(note|dispute|unproven)-\d+(-\d+)?$/.test(role)) return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
     if (role === 'prepare') return steps({ ok: true });
     if (role === 'recheck') return { experts: [] };
     if (role === 'commit') return steps({ ok: true, card: who, commit: `c-${who}`, files: 1, handoff: 'h', missingClaims: [] });
@@ -86,6 +88,7 @@ function responder(o = {}) {
     if (role === 'pack') return steps({ ok: true, contextFile: `.ultimate-workflow/run/f/cards/${who}/context.md` });
     if (who === 'settle' && role === 'state') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '' });
     if (who === 'settle' && role === 'record') return steps({ ok: true, head: 'head2', reviewed: { head: 'head2', at: 'now', open: 0 } });
+    if (who === 'settle' && role === 'hold-review') return steps({ ok: true, head: 'head2' });
     if (/^review/.test(who) && role === 'refute') return { verdicts: (o.reviewFindings || []).map((_, index) => ({ index, verdict: 'confirmed', reason: 'yes' })) };
     if (/^review/.test(who)) return { lensVerdict: 'ok', findings: role === 'correctness' && who === 'review' ? o.reviewFindings || [] : [] };
     if (call.label === 'harvest') return { proposals: [], discarded: [] };
@@ -149,14 +152,6 @@ test('a full run that fails is fixed in the loop, with no card: the failures and
   assert.deepStrictEqual(result.fullSuite.runs.map((x) => [x.at, x.passed]), [['full-suite', false], ['full-suite-again', false], ['full-suite-2', true]]);
   assert.equal(result.fullSuite.text, 'Full suite: passed after 1 fix round');
   assert.ok(labels.findIndex((l) => /^review:/.test(l)) < labels.indexOf('full-suite:run'), 'the review ran before it');
-});
-
-test('a fix that reports green while the full run still fails is not green: the suite stays red after three fix rounds', async () => {
-  const r = responder({ fullRun: () => ({ passed: false, failures: ['t::x'], summary: 'fails' }) });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.equal(r.labels().filter((l) => /^full-suite:fix-\d+$/.test(l)).length, 3, 'one fix agent for each of the three rounds, then it stops');
-  assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: the full run still fails after 3 fix rounds/);
-  assert.deepStrictEqual(result.fullSuite.runs.map((x) => x.passed), [false, false, false, false, false]);
 });
 
 test('a full suite that stays red is said in the result, and no card is parked for it', async () => {
@@ -224,7 +219,7 @@ test('the build by hand is not changed: green needs the full run, and a failed f
 
 // ---- the commit check ----
 
-const ev = (tests) => ({ tests: { command: 'npm test', script: 'verify.js', hash: 'h1', record: null, ...tests }, confirmation: { ok: true }, expertsDeferred: true, hash: 'h1', records: {}, planExperts: [], available: [], open: [] });
+const ev = (tests) => ({ run: true, tests:{ command: 'npm test', script: 'verify.js', hash: 'h1', record: null, ...tests }, confirmation: { ok: true }, expertsDeferred: true, hash: 'h1', records: {}, planExperts: [], available: [], open: [] });
 
 test('G7 for a card of the run: a passing related run on exactly these changes is enough', () => {
   const g = gates.commitGate(ev({ fullAtEnd: true, related: { mode: 'related', passed: true, fingerprint: 'h1' } }));
@@ -249,11 +244,11 @@ test('G7 for a card of the run: a passing full run on these changes counts too (
   assert.equal(g.allow, true, g.reason);
 });
 
-test('G7 by hand is not changed: a related run never covers a commit', () => {
-  const g = gates.commitGate({ ...ev({ related: { mode: 'related', passed: true, fingerprint: 'h1' } }), expertsDeferred: false });
-  assert.equal(g.allow, false);
-  assert.match(g.reason, /no passing full test suite run covers these changes/);
-  assert.match(g.reason, /verify\.js --full/);
+test('by hand a related run never counts as the full run: the commit is warned, not refused', () => {
+  const g = gates.commitGate({ ...ev({ related: { mode: 'related', passed: true, fingerprint: 'h1' } }), run: false, expertsDeferred: false });
+  assert.doesNotMatch(String(g.reason), /Gate G7/);
+  assert.match(g.warnings.join('\n'), /only the related tests ran/);
+  assert.match(g.warnings.join('\n'), /verify\.js --full/);
 });
 
 // ---- verify.js and the evidence, in a real repository ----
@@ -290,7 +285,8 @@ const json = (dir, name) => {
 };
 // The fixture's plan never went through the confirm step, so only the tests part of the decision is read here.
 const needsTests = (dir, extra) => (gates.commitGate(evidence(dir, extra)).missing || []).some((m) => m.kind === 'tests');
-const evidence = (dir, extra) => experts.commitEvidence(dir, 'PLAN-x.md', undefined, { stage: 'feature', script: 'verify.js', deferExperts: true, ...extra });
+const evidence = (dir, extra) => experts.commitEvidence(dir, 'PLAN-x.md', undefined, { stage: 'feature', script: 'verify.js', deferExperts: true, run: true, ...extra });
+const warnedByHand = (dir) => (gates.commitGate(evidence(dir, { run: false, deferExperts: false })).warnings || []).some((w) => /Missing or old full test result/.test(w));
 
 test('a run of the related tests is recorded in its own file and never replaces the record of a full run', () => {
   const dir = repo();
@@ -311,7 +307,8 @@ test('in a repository: the related run lets the card commit of the run through, 
   assert.equal(v(dir).status, 0);
   assert.equal(json(dir, 'verify.json'), null, 'no full run was made');
   assert.equal(needsTests(dir, { fullAtEnd: true }), false, 'the card commit of the run asks for no more tests');
-  assert.equal(needsTests(dir, {}), true, 'a commit by hand still needs the full run');
+  assert.equal(needsTests(dir, {}), true, 'a run commit with no --full-at-end still needs the full run');
+  assert.equal(warnedByHand(dir), true, 'by hand it is a warning');
 });
 
 test('in a repository: a change after the related run, or a related run that failed, refuses the card commit', () => {
@@ -383,26 +380,38 @@ const FIXED = {
   summary: 'Two tests now follow the plan; the quotes test was right.',
 };
 /** Card 1 fails round 1 and passes round 2. `diagnosis` answers diagnose-1; `fixed` is the test writer's answer; `kept` the guard's. */
-const correcting = ({ diagnosis = WRONG, fixed = FIXED, kept = { ok: true, kept: true, problems: [] }, snapshot = { ok: true, files: 1 } } = {}) =>
+const correcting = ({ diagnosis = WRONG, fixed = FIXED, kept = { ok: true, kept: true, problems: [] }, snapshot = { ok: true, files: 1 }, written = { ok: true } } = {}) =>
   responder({
     on: (call, who, role) => {
       if (who !== '1') return undefined;
       if (role === 'attempt-1') return { green: false, filesChanged: ['src/1/x.js'], failureOutput: 'title mismatch', summary: 'red' };
       if (role === 'diagnose-1') return diagnosis;
-      if (role === 'tests-before') return steps(snapshot);
+      if (role === 'tests-before') return steps(snapshot, written);
       if (role === 'correct-tests') return fixed;
       if (role === 'tests-kept') return steps(kept);
       return undefined;
     },
   });
 
+test('rule 12: a record of the written tests that was not taken is flagged, and one that was taken is not', async () => {
+  const flagged = async (written) => {
+    const { result } = await run(baseArgs([card('1')]), correcting({ written }));
+    return result.flags.filter((f) => f.kind === 'test-record');
+  };
+  assert.deepStrictEqual(await flagged({ ok: true }), []);
+  const failed = await flagged({ ok: false, reason: 'the disk is full' });
+  assert.deepStrictEqual([failed.length, failed[0] && failed[0].card], [1, '1']);
+  assert.match(failed[0].text, /was not taken/);
+});
+
 test('wrong tests: the diagnosis names every one, all go back to the tester in one pass, and the card goes on', async () => {
   const r = correcting();
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels().filter((l) => /^1:/.test(l));
   // The tests are recorded before the first code round; after the tester's pass they are counted and recorded again.
-  // The loop step judges every code round: after the red round 1, and after the tester has verified the green round 2.
-  assert.deepStrictEqual(labels.slice(2, 12), ['1:tests-before', '1:attempt-1', '1:loop-1', '1:diagnose-1', '1:correct-tests', '1:tests-kept', '1:tests-before', '1:attempt-2', '1:tests-kept', '1:loop-2'], labels.join(' '));
+  // The loop step judges every code round, and the dispute is flagged.
+  assert.deepStrictEqual(labels.slice(2, 12), ['1:tests-before', '1:attempt-1', '1:loop-1', '1:diagnose-1', '1:correct-tests', '1:tests-kept', '1:tests-before', '1:dispute-1', '1:attempt-2', '1:loop-2'], labels.join(' '));
+  assert.doesNotMatch(r.calls.filter((c) => c.label === '1:tests-before')[1].prompt, /test-snapshot/, 'the record of the tests as written is not taken again after the tester');
   assert.equal(labels.filter((l) => l === '1:correct-tests').length, 1, 'one pass for all the tests');
   assert.match(r.prompt('1:tests-before'), /node "\/p\/lib\/test-guard\.js" snapshot "\.ultimate-workflow\/run\/f\/cards\/1\/tests-before\.json" "test\/1\.test\.js"/);
   assert.match(r.prompt('1:tests-kept'), /test-guard\.js" check /);
@@ -501,23 +510,7 @@ test('the test writer writes the tests the section names, and no others', async 
   assert.match(r.prompt('1:write-tests'), /the tests it names, and no others/);
 });
 
-test('no line of the plan, no correction: the card is parked as before', async () => {
-  const r = correcting({ diagnosis: { ...WRONG, wrongTests: WRONG.wrongTests.map((w) => ({ ...w, planReference: '' })) } });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.ok(!r.labels().includes('1:correct-tests'));
-  assert.equal(result.cards[0].status, 'parked');
-  assert.match(result.cards[0].reason, /the tests expect a reordered title/);
-});
-
-test('the test writer that finds the test agrees with the plan changes nothing, and the card is parked', async () => {
-  const r = correcting({ fixed: { changed: false, tests: WRONG.wrongTests.map((w) => ({ test: w.test, verdict: 'agrees with the plan' })), summary: 'the tests agree with the plan' } });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.ok(!r.labels().includes('1:tests-kept'), 'nothing changed, nothing to check');
-  assert.ok(!r.labels().includes('1:attempt-2'));
-  assert.equal(result.cards[0].status, 'parked');
-});
-
-test('one correction for each build: a second "the test is wrong" parks the card', async () => {
+test('one correction for each build: a second "the test is wrong" gets no second pass of the tester', async () => {
   const r = responder({
     on: (call, who, role) => {
       if (who !== '1') return undefined;
@@ -532,7 +525,7 @@ test('one correction for each build: a second "the test is wrong" parks the card
   });
   const { result } = await run(baseArgs([card('1')]), r);
   assert.equal(r.labels().filter((l) => l === '1:correct-tests').length, 1);
-  assert.equal(result.cards[0].status, 'parked');
+  assert.equal(result.cards[0].status, 'committed', 'the dispute does not stop the build');
 });
 
 test('by hand the build still stops for the user on a wrong test: the build phase gives no guard', async () => {
@@ -648,38 +641,23 @@ test('the code round of the run is told a test that disagrees with the plan is i
   const r = responder();
   await run(baseArgs([card('1')]), r);
   const p = r.prompt('1:attempt-1');
-  assert.match(p, /A test that does not agree with the plan is yours to correct, in any test file/);
-  assert.match(p, /list the file in testEdits with that plan line copied word for word/);
+  assert.match(p, /A test that is wrong \(it does not agree with the plan, or it is wrong where the plan does not settle it\) is yours to repair, in any test file/);
+  assert.match(p, /List each test file you change in testEdits with the reason/);
   assert.doesNotMatch(p, /The tests are not yours/);
 });
 
-test('a code round that corrects a test with a plan line: loop-note checks the line, no tester pass, the card commits', async () => {
+test('a code round that corrects a test: no tester pass, the card commits, and the commit gets the reason', async () => {
   const r = codeRoundEdits([EDIT]);
   const { result } = await run(baseArgs([card('1')]), r);
   const labels = r.labels().filter((l) => /^1:/.test(l));
-  assert.ok(labels.includes('1:test-edit-1-1'), labels.join(' '));
   assert.ok(!labels.includes('1:correct-tests'), 'the code round resolved it, so the tester has no pass');
   assert.ok(!labels.includes('1:attempt-2'), 'the round stands');
-  const p = r.prompt('1:test-edit-1-1');
-  assert.match(p, /loop-note .*--kind test-correction/);
-  assert.match(p, /--plan "PLAN-f\.md" --plan-line "the title is matched as a substring" --file "test\/1\.test\.js"/);
+  const p = r.prompt('1:commit');
+  assert.match(p, /card-commit [^\n]*--test-reasons "\.ultimate-workflow\/run\/f\/cards\/1\/test-reasons\.json"/);
+  assert.ok(p.includes(JSON.stringify([{ file: EDIT.file, why: EDIT.why }])), p);
   assert.deepStrictEqual(result.counts, { committed: 1 });
   assert.equal(result.testCorrections[0].byCodeRound, true);
   assert.equal(result.testCorrections[0].citedPlan, true);
-});
-
-test('a refused test edit (loop-note says no): the card is held for a decision with the reason', async () => {
-  const r = codeRoundEdits([EDIT], (call, role) => (/^test-edit-/.test(role) ? steps({ ok: false, reason: 'a test correction must name a plan line that is in the plan' }) : undefined));
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.strictEqual(result.cards[0].status, 'needs-decision');
-  assert.match(result.cards[0].reason, /The test edit of test\/1\.test\.js was refused: a test correction must name a plan line/);
-});
-
-test('a changed test file with no testEdits entry: the card is held for a decision, never committed on those tests', async () => {
-  const r = codeRoundEdits([]);
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.strictEqual(result.cards[0].status, 'needs-decision');
-  assert.match(result.cards[0].reason, /changed test files \(test\/1\.test\.js\) and named no plan line/);
 });
 
 test('a card whose code round changed no test file gets no pass of the tester', async () => {
@@ -694,7 +672,7 @@ test('a card whose code round changed no test file gets no pass of the tester', 
 
 const modelOf = (r, label) => (r.calls.find((c) => c.label === label) || {}).model;
 // A step whose commands may all run a second time. A step that changes state is not one of them (see below).
-const COMMAND_STEPS = ['1:start', '1:tests-before', '1:tests-kept', '1:decisions', 'full-suite:proof', 'settle:state', 'review:prepare'];
+const COMMAND_STEPS = ['1:start', '1:tests-before', '1:decisions', 'full-suite:proof', 'settle:state', 'review:prepare'];
 const STATE_STEPS = ['1:commit', 'review:record', 'harvest:branch', 'finished:notify', 'settle:record'];
 
 test('runner-model 1-2: a step that only runs commands is on haiku; the tests, the code and the journal are on the build model', async () => {
@@ -933,55 +911,21 @@ test('ledger-fixed 3: a low finding, and a finding outside the files of the run,
   assert.deepStrictEqual(result.review.fixed.map((f) => f.what), ['off by one']);
 });
 
-// --- PLAN-needs-driven-flow.md, card 6: G10 is kept by the Tests stop of the run, the revert is real, an unsafe test file is refused ---
+// --- pinned tests count only in a plan that changes behaviour -----------------------------------------------------------
 
-const writes = (extra) => (call, who, role) => (role === 'write-tests' ? { filesWritten: ['test/1.test.js'], summary: 'written', ...extra } : undefined);
-const PASSING = { testsFailAsExpected: false, unexpectedlyPassing: ['test/1.test.js'] };
-const heldAtTests = (result, r) => {
-  assert.notEqual(result.cards[0].status, 'committed');
-  assert.match(result.cards[0].reason, /did not fail before implementation/);
-  assert.ok(!r.labels().includes('1:attempt-1'), 'no code round');
-};
-
-test('G10: a bugfix plan whose tests all pass before the code stops at Tests, even with a pinned list in the arguments', async () => {
-  const r = responder({ on: writes(PASSING) });
-  const { result } = await run(baseArgs([card('1')], { situation: 'bugfix', pinned: ['test/1.test.js'] }), r);
-  heldAtTests(result, r);
+test('G10: a new-feature or bugfix plan has no pinned tests whatever the arguments say', async () => {
+  for (const situation of ['new', 'bugfix']) {
+    const r = responder({
+      on: (call, who, role) => {
+        if (role === 'write-tests') return { filesWritten: ['test/1.test.js'], testsFailAsExpected: false, unexpectedlyPassing: ['test/1.test.js'], summary: 'written' };
+        if (role === 'repair-tests') return { filesWritten: ['test/1.test.js'], testsFailAsExpected: true, unexpectedlyPassing: [], summary: 'repaired' };
+        return undefined;
+      },
+    });
+    await run(baseArgs([card('1')], { situation, pinned: ['test/1.test.js'] }), r);
+    assert.ok(r.labels().includes('1:repair-tests'), `${situation}: ${r.labels().join(' ')}`);
+  }
 });
-
-test('G10: a bugfix plan with one failing reproduction test goes on to the code round', async () => {
-  const r = responder({ on: writes({ testsFailAsExpected: true, unexpectedlyPassing: ['test/2.test.js'] }) });
-  const { result } = await run(baseArgs([card('1')], { situation: 'bugfix', pinned: ['test/2.test.js'] }), r);
-  assert.ok(r.labels().includes('1:attempt-1'), r.labels().join(' '));
-  assert.strictEqual(result.cards[0].status, 'committed');
-});
-
-test('G10: a change plan lets a pinned test pass before the code, and an unpinned one stops the card', async () => {
-  const pinned = responder({ on: writes(PASSING) });
-  const a = await run(baseArgs([card('1')], { situation: 'change', pinned: ['test/1.test.js'] }), pinned);
-  assert.ok(pinned.labels().includes('1:attempt-1'), pinned.labels().join(' '));
-  assert.strictEqual(a.result.cards[0].status, 'committed');
-  const unpinned = responder({ on: writes(PASSING) });
-  const b = await run(baseArgs([card('1')], { situation: 'change', pinned: ['test/other.test.js'] }), unpinned);
-  heldAtTests(b.result, unpinned);
-});
-
-test('G10: a new-feature plan has no pinned tests whatever the arguments say', async () => {
-  const r = responder({ on: writes(PASSING) });
-  const { result } = await run(baseArgs([card('1')], { situation: 'new', pinned: ['test/1.test.js'] }), r);
-  heldAtTests(result, r);
-});
-
-// G6: a test edit whose file name the shell could read as more than a path is refused, never sent without --file.
-for (const file of ['test/my test.test.js', 'test/a"b.test.js']) {
-  test(`G6: a test edit of ${JSON.stringify(file)} is refused in loop mode, not sent without --file`, async () => {
-    const r = codeRoundEdits([{ ...EDIT, file }], (call, role) => (role === 'attempt-1' ? { green: true, filesChanged: ['src/1/x.js', file], testEdits: [{ ...EDIT, file }], summary: 'done' } : role === 'tests-kept' ? steps({ ok: true, kept: true, problems: [], changed: [file], before: {} }) : undefined));
-    const { result } = await run(baseArgs([card('1')]), r);
-    assert.strictEqual(result.cards[0].status, 'needs-decision');
-    assert.match(result.cards[0].reason, new RegExp(`${file.replace(/[.*+?^${}()|[\]\\"]/g, '\\$&')}`));
-    assert.ok(!r.calls.some((c) => /loop-note/.test(c.prompt)), 'no loop-note command was sent');
-  });
-}
 
 // --- found by the first real run (2026-11-25): a verify card comes after its tasks, so its test can pass the first time -----------
 const wroteGreen = (passing) => (call, who, role) => (who === 'v1' && role === 'write-tests' ? { filesWritten: ['test/v1.test.js'], testsFailAsExpected: false, unexpectedlyPassing: passing, summary: 'already green' } : undefined);
@@ -1001,10 +945,7 @@ test('a verify card that ran no test (nothing failed and nothing passed) still s
   assert.match(result.cards[0].reason, /did not fail before implementation/);
 });
 
-test('a task card whose tests pass before the code still stops, and a normal run says nothing about first-run passes', async () => {
-  const r = responder({ on: (call, who, role) => (role === 'write-tests' ? { filesWritten: ['test/1.test.js'], testsFailAsExpected: false, unexpectedlyPassing: ['test/1.test.js::a'], summary: 'green' } : undefined) });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.notEqual(result.cards[0].status, 'committed');
+test('a normal run says nothing about first-run passes', async () => {
   const ok = responder();
   const clean = await run(baseArgs([card('1')]), ok);
   assert.deepStrictEqual(clean.result.verifyPassedFirst, []);
@@ -1074,22 +1015,24 @@ test('a parked verify card whose new tests all failed first writes an empty reco
 // --- the same real run: the diagnosis said the machine was at fault, and the run spent two more rounds on it ----------------
 const envCause = { cause: 'dashboard/node_modules is not in this worktree.', signature: 'no-node-modules', suggestedFix: 'Add setup: npm ci to the plan header.', confidence: 'high', kind: 'env' };
 
-test('a diagnosis of kind env ends the card at once, names what is missing, asks no decision and stops the run', async () => {
+// PLAN-lighter-flow.md, card start (rule 14): one round tries the repair before the stop.
+test('a second diagnosis of kind env ends the card, names what is missing, asks no decision and stops the run', async () => {
   const r = responder({ red: ['1'], on: (call, who, role) => (/^diagnose-/.test(role) ? envCause : undefined) });
   const { result } = await run(baseArgs([card('1'), card('2')]), r);
-  assert.ok(!r.labels().includes('1:attempt-2'), r.labels().join(' '));
+  assert.ok(r.labels().includes('1:attempt-2'), r.labels().join(' '));
+  assert.ok(!r.labels().includes('1:attempt-3'), r.labels().join(' '));
   assert.equal(result.cards[0].status, 'parked', JSON.stringify(result.cards[0]));
   assert.match(result.cards[0].reason, /the environment is not ready: dashboard\/node_modules is not in this worktree\. Fix: Add setup: npm ci/);
   assert.ok(!r.labels().includes('2:write-tests'), 'the next card meets the same machine, so it does not start');
   assert.match(String(result.stopped), /the environment is not ready/);
 });
 
-test('a diagnosis of another kind still gets its next round, and the code round is told not to repair the machine', async () => {
+test('a diagnosis of another kind still gets its next round, and the code round is told the limits of a repair', async () => {
   const r = responder({ red: ['1'] });
   await run(baseArgs([card('1')]), r);
   assert.ok(r.labels().includes('1:attempt-2'), r.labels().join(' '));
-  assert.match(r.prompt('1:attempt-1'), /install nothing, download nothing, and create no link or copy of anything outside this working folder/);
-  assert.match(r.prompt('1:diagnose-1'), /The run stops on env/);
+  assert.match(r.prompt('1:attempt-1'), /create no link or copy to anything outside this working folder/);
+  assert.doesNotMatch(r.prompt('1:attempt-2'), /the one round that repairs it/);
 });
 
 // --- the same real run: nine faults --------------------------------------------------------------------------------------
@@ -1101,24 +1044,6 @@ test('real 1: a full run that fails and then passes by itself changes nothing an
   const { result } = await run(baseArgs([card('1')]), r);
   assert.ok(!r.labels().some((l) => /full-suite[^:]*:(fix-\d+|diagnose)$/.test(l)), r.labels().join(' '));
   assert.match(result.fullSuite.text, /^Full suite: passed\. UNSTABLE: failed one time and passed the next, nothing was changed for it: t::docker$/);
-});
-
-test('real 1: a second failure diagnosed as not from this change stops the run, and no fix agent starts', async () => {
-  const r = responder({ fullRun: () => failOnce, fullWhy: () => ({ cause: 'a Docker timing test of code this branch does not touch.', signature: 's', suggestedFix: 'run it again later', confidence: 'medium', kind: 'env' }) });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.ok(!r.labels().includes('full-suite:fix-1'), r.labels().join(' '));
-  assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: not from this change: a Docker timing test/);
-  assert.match(String(result.stopped), /nothing was changed to make it pass/);
-});
-
-test('real 1: a fix of the full run that changes a file the run had not changed is not committed, and the edit stays', async () => {
-  const outside = ['shared/screen/relay.py'];
-  const r = responder({ fullRun: () => failOnce, fix: () => ({ green: true, filesChanged: outside, summary: 'changed the relay' }), on: (call, who, role) => (role === 'tree-after' ? steps({ ...harness.realTreeAnswers().after, changed: outside, commits: [], conflicts: [], outside, held: outside }) : undefined) });
-  const { result } = await run(baseArgs([card('1')]), r);
-  assert.ok(!r.labels().includes('full-suite:commit'), r.labels().join(' '));
-  assert.ok(!r.labels().some((l) => /revert/.test(l)), r.labels().join(' '));
-  assert.deepStrictEqual(result.uncommittedEdits, outside);
-  assert.match(result.fullSuite.text, /changed files this run had not changed \(shared\/screen\/relay\.py\), which needs your decision/);
 });
 
 const lineList = (n) => Array.from({ length: n }, (_, i) => `line ${i + 1}\n`).join('');

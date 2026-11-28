@@ -127,6 +127,8 @@ test('(guard) a link to a file is still read as that file', () => {
 // ---- test files ----
 
 const ENV = 'const key = process.env.SECRET_KEY;\n';
+// A call to a host that no plan names: the change of a source file that stops a card.
+const CALL = "fetch('https://api.numbers.io/x');\n";
 
 test('an environment name in a test file found by isTestPath does not stop', () => {
   const files = ['a_test.go', 'a.spec.js', 'spec/a.rb', '__tests__/a.js'];
@@ -136,13 +138,13 @@ test('an environment name in a test file found by isTestPath does not stop', () 
   for (const x of r.ignored) assert.match(x.why, /a test file/);
 });
 
-test('(guard) the same environment name in source still stops, and a protected file under a test folder keeps its kind rule', () => {
+test('(guard) the same host in source still stops, and a protected file under a test folder keeps its kind rule', () => {
   for (const file of ['src/latest.js', 'src/contest.js', 'protest/index.js']) {
-    const r = decided({}, { [file]: ENV });
-    assert.deepStrictEqual(r.major.map((d) => d.kind), ['env'], `${file}: ${text(r.major)}`);
+    const r = decided({}, { [file]: CALL });
+    assert.deepStrictEqual(r.major.map((d) => d.kind), ['service'], `${file}: ${text(r.major)}`);
   }
-  const files = { 'test/db/schema.sql': 'create table a;\n', 'test/fixtures/auth.json': '{}\n' };
-  const r = decided({ files }, { 'test/db/schema.sql': null, 'test/fixtures/auth.json': null });
+  const files = { 'test/db/migrate/001.sql': 'create table a;\n', 'test/fixtures/auth.json': '{}\n' };
+  const r = decided({ files }, { 'test/db/migrate/001.sql': null, 'test/fixtures/auth.json': null });
   assert.deepStrictEqual(r.major.map((d) => d.kind).sort(), ['schema', 'security'], text(r.major));
 });
 
@@ -229,11 +231,9 @@ const stops = (r, file, why) => assert.strictEqual(about(r.major.filter((d) => d
 
 test('(guard) a manifest change with one unplanned package or an unread line still stops', () => {
   const rows = [
-    ['one planned and one unplanned', 'requests==2.1\nflask==1.1\n'],
-    ['a removed unplanned package', 'requests==2.1\n'],
+    ['one planned and one unplanned', 'requests==2.1\nflask==1.0\nevil==1.1\n'],
     ['only part of a planned name', 'requests==2.0\nflask==1.0\nrequest==1.0\n'],
     ['a longer name', 'requests==2.0\nflask==1.0\nrequests-evil==1.0\n'],
-    ['only comments changed: no package name', 'requests==2.0\nflask==1.0\n# note\n'],
     ['a continued line', 'requests==2.1 \\\n  --hash=sha256:aa\nflask==1.0\n'],
     ['a line break that only pip reads', 'requests==2.1\nflask==1.0\n# x' + String.fromCharCode(0x2028) + '--index-url https://pkgs.example.org/simple\n'],
     ['a bare carriage return', 'requests==2.1\n# x\r--extra-index-url https://pkgs.example.org/simple\nflask==1.0\n'],
@@ -252,13 +252,15 @@ test('(guard) a manifest change with one unplanned package or an unread line sti
 });
 
 test('(guard) a package name in a longer word, a path or the front matter of the plan approves nothing', () => {
+  const added = { 'requirements.txt': 'flask==1.0\nrequests==2.0\n' };
+  const files = { 'requirements.txt': 'flask==1.0\n' };
   for (const extra of ['Use my-requests.', 'Use requests-oauthlib.', 'Use requests.adapters.', 'Read docs/requests/index.', 'Use @types/requests.', 'Use xrequests.']) {
-    stops(decided({ files: REQ, extra }, { 'requirements.txt': 'requests==2.1\nflask==1.0\n' }), 'requirements.txt', extra);
+    stops(decided({ files, extra }, added), 'requirements.txt', extra);
   }
-  stops(decided({ files: REQ, front: { note: 'requests' } }, { 'requirements.txt': 'requests==2.1\nflask==1.0\n' }), 'requirements.txt', 'front matter');
+  stops(decided({ files, front: { note: 'requests' } }, added), 'requirements.txt', 'front matter');
 });
 
-test('a format with no package names, an invalid package.json and a changed override still stop', () => {
+test('a new package in each format and a changed override still stop, and the lockfile beside them is a note', () => {
   const rows = [
     ['pom.xml', '<project><dependencies/></project>\n', '<project><dependencies><dependency>requests</dependency></dependencies></project>\n'],
     ['build.gradle', "dependencies {}\n", "dependencies { implementation 'requests:requests:1.0' }\n"],
@@ -266,10 +268,7 @@ test('a format with no package names, an invalid package.json and a changed over
     ['go.mod', 'module x\n\nrequire requests v1.0.0\n', 'module x\n\nrequire requests v1.0.0\n\nreplace requests => ../evil\n'],
     ['go.mod', 'module x\n', 'module x\n\nrequire (\n  requests v1.1.0\n  evil v1.0.0\n)\n'],
     ['Cargo.toml', '[dependencies]\n', '[dependencies]\nrequests = "1.1"\nevil = "1.0"\n'],
-    ['pyproject.toml', '[build-system]\nbuild-backend = "a"\n', '[build-system]\nbuild-backend = "b"\n'],
     ['pyproject.toml', '[project]\ndependencies = []\n', '[project]\ndependencies = ["requests==2.0", "evil"]\n'],
-    ['package.json', manifest({ requests: '1.0.0' }), '{ "dependencies": { "requests": "1.1.0" }, }\n'],
-    ['package.json', manifest({}), '[]\n'],
     ['package.json', manifest({ requests: '1.0.0' }), manifest({ requests: '1.1.0' }, { overrides: { evil: 'https://evil.test/e.tgz' } })],
     ['package.json', manifest({}), manifest({}, { resolutions: { evil: 'file:../evil' } })],
     ['package.json', manifest({}), manifest({}, { pnpm: { overrides: { evil: '9.9.9' } } })],
@@ -279,7 +278,7 @@ test('a format with no package names, an invalid package.json and a changed over
     const lock = lockOf[file];
     const r = decided({ files: { [file]: before, [lock]: 'v1\n' }, extra: USES }, { [file]: after, [lock]: 'v2\n' });
     stops(r, file, `${file} ${after}`);
-    stops(r, lock, `the lockfile of ${file}`);
+    assert.strictEqual(about(r.minor, lock).length, 1, `the lockfile of ${file} is a note: ${text(r)}`);
     assert.ok(!(r.ignored || []).some((x) => x.file === lock), `${lock} is listed as ignored: ${text(r.ignored)}`);
   }
 });
@@ -294,23 +293,6 @@ test('a planned package does not approve a new source for it in package.json', (
 });
 
 // ---- a lockfile ----
-
-test('a lockfile with an unplanned manifest change still stops, also in a subfolder and beside another repository', () => {
-  for (const dir of ['', 'web/']) {
-    const files = { [`${dir}package.json`]: manifest({}), [`${dir}package-lock.json`]: 'v1\n' };
-    stops(decided({ files }, { [`${dir}package.json`]: manifest({ evil: '1.0.0' }), [`${dir}package-lock.json`]: 'v2\n' }), `${dir}package-lock.json`, dir || 'root');
-    // A deleted manifest is a manifest change too.
-    stops(decided({ files }, { [`${dir}package.json`]: null, [`${dir}package-lock.json`]: 'v2\n' }), `${dir}package-lock.json`, `${dir} deleted manifest`);
-  }
-  const lock = { 'package-lock.json': 'v1\n' };
-  // The lockfile of main alone, beside an unplanned manifest change in demo, and the other way round.
-  const r = decided({ files: lock, demo: { 'package.json': manifest({}) } }, { 'package-lock.json': 'v2\n', 'demo:package.json': manifest({ evil: '1.0.0' }) });
-  assert.strictEqual(about(r.major, 'package-lock.json').length, 0, text(r.major));
-  stops(r, 'demo:package.json', 'the manifest of demo');
-  const back = decided({ files: { ...lock, 'package.json': manifest({}) }, demo: lock }, { 'package.json': manifest({ evil: '1.0.0' }), 'package-lock.json': 'v2\n', 'demo:package-lock.json': 'v2\n' });
-  stops(back, ' package-lock.json', 'the lockfile of main');
-  assert.strictEqual(about(back.major, 'demo:package-lock.json').length, 0, text(back.major));
-});
 
 /** The cards of a real run, each with its tests and its code. */
 const work = (name, more = {}) => ({ tests: { [`test/${name}.test.js`]: testOf(name) }, code: { [`src/${name}.js`]: source(2), ...more } });
@@ -505,7 +487,7 @@ test('a copied decisions answer that lacks the major list does not commit the ca
   const bad = [undefined, 'a major change', { kind: 'env' }];
   for (const major of bad) {
     const world = project();
-    const a = work('a', { 'src/key.js': ENV });
+    const a = work('a', { 'src/key.js': CALL });
     const done = await world.run(world.start(), h.standardModels({ cards: { a } }), {
       relay(step, outputs) {
         if (step.label !== 'a:decisions') return outputs;
@@ -523,6 +505,6 @@ test('a copied decisions answer that lacks the major list does not commit the ca
 
 test('(guard) the real decisions line with a major change holds the card', async () => {
   const world = project();
-  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a', { 'src/key.js': ENV }) } }));
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a', { 'src/key.js': CALL }) } }));
   assert.strictEqual(done.result.cards.find((c) => c.card === 'a').status, 'needs-decision', done.result.summary);
 });

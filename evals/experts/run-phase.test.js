@@ -28,7 +28,8 @@ const steps = (...lines) => ({ outputs: lines.map((l) => ({ command: '', output:
 
 /**
  * A responder that plays every role of a healthy run, with per-card overrides:
- *   red: cards whose every attempt fails;  findings: { card: [finding] } from the quality expert;
+ *   red: cards whose attempts fail until the implementer returns nothing, in round 3, so that the card is parked;
+ *   findings: { card: [finding] } from the quality expert;
  *   stillPresent: { card: [index] };  reviewFindings: [finding] from the correctness lens;
  *   commitFails: { card: reason }.
  */
@@ -47,13 +48,16 @@ function responder(o = {}) {
     if (role === 'tree-before') return steps({ ...realTreeAnswers().before, runFiles: [], held: [] });
     if (role === 'tree-after') return steps({ ...realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
     if (role === 'tree-hold') return steps({ ...realTreeAnswers().hold, held: [] });
-    if (role === 'tests-before') return steps({ ok: true, files: 1 });
+    if (role === 'tests-before') return steps({ ok: true, files: 1 }, { ok: true });
+    if (role === 'repair-input') return { repaired: false, summary: 'nothing to write it from' };
+    if (role === 'attempt-3' && (o.red || []).includes(who)) return null;
     if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: [], before: {} });
     if (role === 'write-tests') return { filesWritten: [`test/${who}.test.js`], testsFailAsExpected: true, summary: 'red' };
     if (/^attempt-/.test(role)) return (o.red || []).includes(who) ? { green: false, filesChanged: [`src/${who}/x.js`], failureOutput: `fail ${role}`, summary: role } : { green: true, fullSuiteGreen: true, filesChanged: [`src/${who}/x.js`], summary: 'done' };
     if (/^diagnose-/.test(role)) return { cause: 'wrong', signature: `sig-${role}`, suggestedFix: 'fix', confidence: 'medium' };
     // PLAN-needs-driven-flow.md, card 4: every loop command is a step `<card>:loop-<round>` or `<card>:note-<round>`; the run has no scope step.
-    if (/^loop-\d+$/.test(role)) return steps({ ok: true, outcome: /--status red/.test(call.prompt) ? 'continue' : 'resolved', round: Number(role.slice(5)), rounds: Number(role.slice(5)) });
+    // As the real loop-step answers a failure that stays: the third red round of it ends the loop.
+    if (/^loop-\d+$/.test(role)) return steps({ ok: true, outcome: !/--status red/.test(call.prompt) ? 'resolved' : Number(role.slice(5)) < 3 ? 'continue' : 'decision', round: Number(role.slice(5)), rounds: Number(role.slice(5)) });
     if (/^note-\d+$/.test(role)) return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
     if (role === 'prepare') return steps({ ok: true }); // the review's prepare of a range
     if (role === 'fix-round') return (o.fixRound && o.fixRound[who]) || { green: true, fullSuiteGreen: true, filesChanged: [`test/${who}.test.js`], testFiles: [`test/${who}.test.js`], newTests: [{ name: 'b guard', failedFirst: false, why: 'the code was right' }], summary: 'wrote the missing test' };
@@ -77,6 +81,7 @@ function responder(o = {}) {
     if (who === 'settle' && role === 'state') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '', ...(o.state || {}) });
     if (who === 'settle' && role === 'head') return steps({ ok: true, head: 'head1', ...(o.head || {}) });
     if (who === 'settle' && role === 'record') return steps({ ok: true, head: 'head2', reviewed: { head: 'head2', at: 'now', open: 0 } });
+    if (who === 'settle' && role === 'hold-review') return steps({ ok: true, head: 'head2' });
     if (/^review/.test(who) && role === 'refute') return { verdicts: (o.reviewFindings || []).map((_, index) => ({ index, verdict: 'confirmed', reason: 'yes' })) };
     if (/^review/.test(who)) return { lensVerdict: 'ok', findings: role === 'correctness' ? o.reviewFindings || [] : role === 'quality' ? (o.expertFindings || []) : [] };
     if (call.label === 'harvest') return { proposals: [{ destination: 'gotcha', path: 'AGENTS.md', text: '- Beware x.', source: 'card 1', rationale: 'r' }], discarded: [] };
@@ -852,7 +857,7 @@ test('one review: a card makes no recheck, expert, refute or record call; its st
   const { result } = await run(baseArgs([card('1'), card('2')], { planExperts: ['quality'] }), r);
   const perCard = r.seen.filter((l) => /^[12]:/.test(l));
   for (const l of perCard) assert.ok(!/:(recheck|quality|refute|record|prepare|fix-round|carry)/.test(l), `no per-card experts step: ${l}`);
-  assert.deepStrictEqual(perCard.filter((l) => /^1:/.test(l)), ['1:start', '1:write-tests', '1:tests-before', '1:attempt-1', '1:tests-kept', '1:loop-1', '1:decisions', '1:commit', '1:journal']);
+  assert.deepStrictEqual(perCard.filter((l) => /^1:/.test(l)), ['1:start', '1:write-tests', '1:tests-before', '1:attempt-1', '1:loop-1', '1:decisions', '1:commit', '1:journal']);
   assert.equal(result.counts.committed, 2);
 });
 
@@ -880,7 +885,7 @@ test('one review: the review is recorded with run.json, and the result, the noti
   const finished = calls.find((c) => c.label === 'finished:notify');
   assert.match(finished.prompt, /Reviewed by the experts at head2: 1 finding open/);
   assert.match(finished.prompt, /--action-file "\.ultimate-workflow\/run\/f\/finished-action\.txt"/);
-  assert.equal(written(finished.prompt, 'finished-action.txt'), 'read the report (1 finding open), then merge uw/run/f; before merging: experts.js check --range abc1234..head1');
+  assert.equal(written(finished.prompt, 'finished-action.txt'), 'read the report (1 finding open), then merge uw/run/f; before merging: node "/p/experts/experts.js" check --range abc1234..head1');
 });
 
 test('one review: a confirmed finding is fixed in the loop, then ONE experts-only check covers the fix, with no second fix round', async () => {
@@ -1052,9 +1057,10 @@ test('run.js runs the full suite once after the changed-only experts check', asy
 // Both rows: the first full run fails, an agent fixes it in the loop (no card), then the suite runs again.
 for (const row of [
   { name: 'a fix that changes code', files: ['src/1/x.js'], checkAgain: true },
-  { name: 'a fix that changes only a test', files: ['test/1.test.js'], checkAgain: false },
+  // Rule 25: a review of the fix of the full run checks it, also when it changed only a test.
+  { name: 'a fix that changes only a test', files: ['test/1.test.js'], checkAgain: true },
 ]) {
-  test(`a full-suite failure goes to the same loop; ${row.name} ${row.checkAgain ? 'runs the changed-only experts check again' : 'runs no check again'}`, async () => {
+  test(`a full-suite failure goes to the same loop; ${row.name} runs the changed-only experts check again`, async () => {
     // The responder calls fullRun for both the ':run' and the ':proof' step of one label, so a call counter is used up
     // twice by the first full run and the proof then reads a pass. The label decides instead: the first full run
     // ('full-suite') fails in both steps, and the run after the fix ('full-suite-2') passes in both.

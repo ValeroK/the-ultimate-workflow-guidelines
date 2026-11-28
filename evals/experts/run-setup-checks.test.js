@@ -406,7 +406,9 @@ test('links to a package store, inside the run folder, broken or looping do not 
 // ---- the prompts ----
 
 const SHARED = fs.readFileSync(path.join(h.PLUGIN, 'lib', 'phase-shared.js'), 'utf8');
-const ENVIRONMENT_RULE = new Function(`return ${/^const ENVIRONMENT_RULE = ('.*')\r?$/m.exec(SHARED)[1]}`)();
+// The environment rule of the run (rule 14), with the words of its row put in.
+const { rowOf } = require(path.join(h.PLUGIN, 'lib', 'holds.js'));
+const ENVIRONMENT_RULE = /^const RUN_ENVIRONMENT_RULE = `(.*)`\r?$/m.exec(SHARED)[1].replace('${HOLD_WORDS[14]}', rowOf(14).agent);
 
 test('the tester prompt has the same environment rule as the build and fix prompts', async () => {
   // The full run is green before the card, and red on the built value until its last line is there.

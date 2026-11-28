@@ -44,17 +44,17 @@ Say you ask for rate limiting on your public API.
 
 A file lands on disk: which files it looked at and why they matter, the patterns already in your codebase it intends to follow, anywhere it wants to deviate and the tradeoffs both ways, and what it's still unsure about. No code yet.
 
-**2. You say go. It writes a test plan and stops again.**
+**2. You say go. It writes a test plan.**
 
-What to test, how, and what "done" means. Four independent critics then attack that plan with one question: *could someone write code that passes all of this and still be wrong?* Arguing about how you'd know it works is much cheaper on paper than on code that already exists.
+What to test, how, and what "done" means. Four independent critics then attack that plan with one question: *could someone write code that passes all of this and still be wrong?* Arguing about how you'd know it works is much cheaper on paper than on code that already exists. Code confirms the tests; you are asked only a big question about them.
 
-**3. You say go. Now it writes the tests, runs them, and proves they fail.**
+**3. Now it writes the tests, runs them, and proves they fail.**
 
-A test that passes before the feature exists is testing nothing, and once everything is green you can't tell the difference. So it checks. Then it writes the smallest implementation that makes them pass, and loops until green.
+A test that passes before the feature exists is testing nothing, and once everything is green you can't tell the difference. So it checks: such a test gets one repair pass, and one that still passes is reported as not proven. Then it writes the smallest implementation that makes them pass, and loops until green. When the same tests fail again, it first works out why, then tries a different fix; it stops when failing tests it saw before come back after that.
 
-**4. When something doesn't add up, it stops and asks.**
+**4. When something big doesn't add up, it stops and asks.**
 
-A real example from building this repo: the hook payloads it recorded didn't match the vendor's documentation. Instead of guessing, it laid out the options and waited.
+A big question changes the goal or what you see, is about a new dependency, a schema, an external service or a security setting, or contradicts your request. The assistant decides the others and lists them. A real example from building this repo: the hook payloads it recorded didn't match the vendor's documentation. Instead of guessing, it laid out the options and waited.
 
 **5. When it lands, it writes down what it learned.**
 
@@ -66,7 +66,7 @@ Short warnings go somewhere always loaded. Longer explanations go in a topic fil
 /ultimate-workflow:feature add CSV export to the reports page
 ```
 
-It picks how much of the workflow the change needs, says which, and runs the phases below in order. It stops only for your two confirmations (the plan, then the test plan), an open high-confidence expert finding, a build that fails three rounds, or a real failure.
+It picks how much of the workflow the change needs, says which, and runs the phases below in order. It stops only for your confirmation of the plan of larger work (light work does not wait), a big question, a blocking finding it proposes to leave open (high confidence and high severity), a build in which the same failure comes back after a different approach, or a real failure. Each stop, warning and note, and the known limits, are in [`memory/holds.md`](.cursor-plugin/ultimate-workflow/memory/holds.md).
 
 | Tier | When | What runs |
 |---|---|---|
@@ -90,7 +90,7 @@ Four of the five hand you proposals instead of applying them. That's on purpose.
 
 You can still run them one at a time; `/ultimate-workflow:feature` is just the five in the right order at the right tier.
 
-For the Full tier on Claude Code, `/feature` runs **unattended** (there is no separate command): after your two confirmations it builds every card of the plan unattended in one background run. Each card is tested, implemented, expert-checked and committed to its own `uw/run/<feature>` branch, or parked on `uw/parked/<feature>/<card>` with its diagnosis. Then comes a review of the whole run, and the lessons are committed to `uw/harvest/<feature>`. You get one report and merge the branch yourself; nothing is pushed.
+For the Full tier on Claude Code, `/feature` runs **unattended** (there is no separate command): after the plan is confirmed it builds every card in one background run. Each card is tested, implemented and committed to the `uw/run/<feature>` branch, or parked on `uw/parked/<feature>/<card>` with its diagnosis. A card stops for you only for a risk you must decide, such as a new dependency or a new external host that the plan does not name. Then the experts review the whole run once, the findings are fixed, the full suite runs, and the lessons are committed to `uw/harvest/<feature>` (the review and the harvest wait while a card is held). You get one report with each note, warning and flag, and merge the branch yourself; nothing is pushed.
 
 Three more commands sit outside the loop. **`/ultimate-workflow:experts`** is the quick expert check before a commit: it asks again which experts apply to the real diff, runs them and records the evidence. **`/ultimate-workflow:expert-attribution`** reports, from that evidence, which skills each expert had at each stage and where its findings say they came from (a skill, its reference, or the model's own knowledge), with any citation that does not check out. **`/ultimate-workflow:value`** reports, from the value ledger every phase appends to (`.ultimate-workflow/ledger.jsonl`), what the workflow cost per phase and what the experts and skills contributed: catches by stage and origin, the experts' confirmed unique catches and their precision, skill citation rates and skills never cited, and the workarounds sessions needed. **`/handoff`** writes a handoff document when a session ends with work still in flight, so the next agent inherits the state that hasn't landed in any committed file yet. You run it; it is never invoked on your behalf.
 
@@ -104,11 +104,11 @@ A **domain expert** is an agent with a vetted checklist for one domain. Unlike a
  /plan     the plan is drafted
            a model is asked which of the available experts apply
            each expert chosen adds constraints, risks and questions to the plan
-           YOU confirm the plan, expert input included
+           YOU confirm the plan, expert input included (larger work)
               |
  /tests    the same experts, plus quality (it always joins), add the test cases
            their domain needs
-           YOU confirm the tests
+           code confirms the tests; you get only big questions
               |
  /build    the implementer treats the expert input as requirements, and gets the
            developer and quality briefs on every build (how to write, never what to
@@ -117,11 +117,11 @@ A **domain expert** is an agent with a vetted checklist for one domain. Unlike a
  commit    with the gates on, refused until /ultimate-workflow:experts has run:
              the question is asked again against the real diff (it can only ADD experts)
              each expert reviews the diff, and checks it against what it required in the plan
-             a high-confidence finding stays open until it is fixed, or YOU dismiss it
+             a high-confidence, high-severity finding blocks until repaired, or YOU dismiss it
              any change after the review makes the evidence stale, so it runs again
 ```
 
-What you see: ask for an order lookup route and the plan comes back with a security section that says, for example, "support staff are not let through, as the invoice route does, because an order carries a shipping address; the refusal body must be a fixed string". Ask for a button colour and no expert is involved. If the code later copies the invoice route's admin bypass, the review names it as a requirement the code does not honour, and the commit stays refused until you decide.
+What you see: ask for an order lookup route and the plan comes back with a security section that says, for example, "support staff are not let through, as the invoice route does, because an order carries a shipping address; the refusal body must be a fixed string". Ask for a button colour and no expert is involved. If the code later copies the invoice route's admin bypass, the review names it as a requirement the code does not honour, and a blocking finding of that kind keeps the commit refused until it is repaired or you say to leave it open.
 
 **What is code and what is a model.** Code decides which experts exist (it scans the agents folder), that the answer can only add, that an expert actually ran, that the evidence matches the code being committed, and whether the commit is allowed. A model decides which experts apply, what they advise, and what the review finds. The gate guarantees the question is asked and answered. It cannot guarantee the answer is right.
 
@@ -235,7 +235,7 @@ Claude Code can run the five commands as real scripts, so the ordering is guaran
 
 Cursor keeps most of what matters: separate jobs, clean context each time, and only one of them able to write. What it loses is the guarantee, and its rule file says so plainly rather than implying otherwise.
 
-There's an enforcement layer for Claude Code — hooks that block an edit before the plan is confirmed, a commit before the domain experts have reviewed it or before a full test run covers it, and so on. While working, only the tests related to the change run; the full suite runs at the end of a build and before a commit. It's **on by default** since 4.1.0 (`ULTIMATE_WORKFLOW_GATES=off` turns it off) and does nothing in a repo with no `PRD.md` or `PLAN-*.md`; details and the honest limits are in **[docs/gates.md](docs/gates.md)**.
+There's an enforcement layer for Claude Code — one check at `git commit`. By hand it refuses a commit of a plan that is not confirmed, or one the domain experts have not reviewed; a missing or failed full test run and a memory problem only warn. No edit is blocked. While working, only the tests related to the change run; the full suite runs at the end of a build and in the experts check. It's **on by default** since 4.1.0 (`ULTIMATE_WORKFLOW_GATES=off` turns it off) and does nothing in a repo with no `PRD.md` or `PLAN-*.md`; details and the honest limits are in **[docs/gates.md](docs/gates.md)**.
 
 ## Layout
 

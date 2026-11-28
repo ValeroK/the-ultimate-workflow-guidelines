@@ -17,7 +17,6 @@ const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
 const repos = require(path.join(PLUGIN, 'lib', 'repos.js'));
 const cards = require(path.join(PLUGIN, 'experts', 'cards.js'));
 const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
-const claims = require(path.join(PLUGIN, 'lib', 'claims.js'));
 
 const env = () => {
   const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
@@ -205,13 +204,6 @@ test('repos-core 9: a document cited with a prefix is looked for in that reposit
   assert.match(gone.reason, /the plan cites demo:docs\/api\.md, which does not exist/);
 });
 
-test('repos-core 9: a measure with a repository name is not understood, with the reason', () => {
-  const m = claims.parseMeasures('- measure: bytes demo:src/a.js <= 500\n- measure: bytes src/a.js <= 500\n');
-  assert.equal(m[0].understood, false);
-  assert.match(m[0].why, /a measure is of the main repository/);
-  assert.equal(m[1].understood, true);
-});
-
 test('repos-core: a plan with no repos line has one repository, and its pack says nothing of others', () => {
   const { main } = two({ plan: PLAN({ header: 'pack_budget: 15000', cardsText: '- main: a card of the main repository\n  paths: src/main/**' }).replace(' and `demo:docs/api.md`', '') });
   assert.deepStrictEqual(repos.resolve(main, read(main, 'PLAN-two.md')).repos.map((r) => r.name), ['']);
@@ -287,17 +279,24 @@ test('repos-start 5: a repository with cards and no test command is refused, and
   assert.equal(branches(t.demo), '');
 });
 
-test('repos-start 5-6: the baseline of each repository uses its own command; one that fails names the repository and its tests', () => {
+// PLAN-lighter-flow.md, card start (rule 9): named failures are recorded; the stop stays for a failure with no name.
+test('repos-start 5-6: the baseline of each repository uses its own command; a failure with no name stops and names the repository', () => {
   const t = two({ confirm: true });
-  write(t.demo, 'fail-demo', '');
-  commit(t.demo, 'a failing test');
+  write(t.demo, 't.test.js', "console.log('the machine is not ready'); process.exit(1);\n");
+  commit(t.demo, 'a failing suite');
   const r = start(t.main);
   assert.equal(r.ok, false);
   assert.equal(r.needs, 'baseline');
   assert.equal(r.repo, 'demo');
-  assert.deepStrictEqual(r.failing, ['demo::broken']);
-  assert.match(r.reason, /the suite of repository demo already fails before the run/);
-  assert.match(r.reason, /--accept-baseline --plan PLAN-two\.md --repo demo/);
+  assert.deepStrictEqual(r.failing, []);
+  assert.match(r.reason, /the suite of repository demo exits 1 before any change/);
+  assert.match(r.reason, /`setup@demo:`/);
+  assert.equal(fs.existsSync(path.join(t.demo, '.ultimate-workflow/baseline.json')), false);
+  write(t.demo, 't.test.js', "if (!require('fs').existsSync('never')) { console.log('not ok 1 - demo::broken'); process.exit(1); }\n");
+  commit(t.demo, 'a failing test');
+  const again = start(t.main);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepStrictEqual(again.repos[0].baseline, { taken: true, failures: 1, names: ['demo::broken'] });
   const base = JSON.parse(read(t.demo, '.ultimate-workflow/baseline.json'));
   assert.equal(base.command, 'node t.test.js');
 });
@@ -749,13 +748,13 @@ test('the accepted known failures of another repository have their own line and 
 
 // --- the second experts check of the whole change (2026-11-20): one test for each of its findings -----------------------
 
-test('a new migration in another repository under a card path that names the migrations folder there is minor', () => {
+test('a new additive migration in another repository is a note', () => {
   const t = two({ confirm: true, plan: PLAN({ cardsText: '- mig: a migration of the second repository\n  paths: demo:migrations/versions/**' }).replace(/### other:[\s\S]*$/, '').replace('### main: a card of the main repository', '### mig: a migration of the second repository') });
   assert.equal(start(t.main).ok, true);
   write(t.demo, 'migrations/versions/0002_new.py', 'NEW = 1\n');
   const d = json(cli(t.main, 'decisions', '--plan', 'PLAN-two.md', '--card', 'mig', '--feature', 'two'));
   assert.deepStrictEqual(d.major.filter((x) => x.kind === 'schema'), [], JSON.stringify(d.major));
-  assert.ok(d.minor.some((x) => x.kind === 'schema' && /demo:migrations\/versions\/0002_new\.py \(the paths of the card name this place\)/.test(x.what)), JSON.stringify(d.minor));
+  assert.ok(d.minor.some((x) => x.what === 'added the schema or migration demo:migrations/versions/0002_new.py'), JSON.stringify(d.minor));
 });
 
 test('the accepted known failures of another repository do not make the plan read as changed after the confirmation', () => {
@@ -763,9 +762,7 @@ test('the accepted known failures of another repository do not make the plan rea
   write(t.demo, 'fail-demo', '');
   commit(t.demo, 'a failing test');
   const first = start(t.main);
-  assert.equal(first.needs, 'baseline', JSON.stringify(first));
-  const acc = spawnSync(process.execPath, [VERIFY, '--plan', 'PLAN-two.md', '--accept-baseline', '--repo', 'demo'], { cwd: t.main, encoding: 'utf8', env: env() });
-  assert.equal(acc.status, 0, acc.stdout + acc.stderr);
+  assert.equal(first.ok, true, JSON.stringify(first));
   assert.match(read(t.main, 'PLAN-two.md'), /^## Known failures in demo$/m);
   const again = start(t.main);
   assert.equal(again.ok, true, JSON.stringify(again));

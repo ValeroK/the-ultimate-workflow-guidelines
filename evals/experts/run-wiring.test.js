@@ -120,15 +120,15 @@ test('run-start on a plan with no Needs and no Situation behaves as before', () 
   assert.deepStrictEqual(p.embedded().cards.map((c) => c.name), ['1', 'flow']);
 });
 
-// --- the rounds of a card named under verify -----------------------------------------------------------------------------
+// --- the loop kind of a card named under verify --------------------------------------------------------------------------
 
 const STEP_SCHEMA = (call) => Boolean(call.schema && Array.isArray(call.schema.required) && call.schema.required[0] === 'outputs');
 
-/** A step agent: writes the files its prompt names and runs each numbered command in a shell. Every code round is red, with a failure of its own. */
+/** A step agent: writes the files its prompt names and runs each numbered command in a shell. Every code round of a card is red with the same failure, so the loop ends. */
 function agentsFor(p) {
   const seen = [];
-  const attempts = {};
   const fn = async (call) => {
+    if (seen.length > 120) throw new Error(`more than 120 agent calls: the loop does not end (${call.label})`);
     seen.push(call);
     if (STEP_SCHEMA(call)) {
       for (const m of call.prompt.matchAll(/Write the file (\S+) with the Write tool[^\n]*\n<<<CONTENT\n([\s\S]*?)\nCONTENT>>>/g)) write(p.dir, m[1], m[2]);
@@ -141,24 +141,20 @@ function agentsFor(p) {
       write(p.dir, file, `// test of ${who}\n`);
       return { filesWritten: [file], testsFailAsExpected: true, summary: 'tests written' };
     }
-    if (/^attempt-/.test(role)) {
-      attempts[who] = (attempts[who] || 0) + 1;
-      return { green: false, filesChanged: [], failureOutput: `distinct failure ${who} ${attempts[who]} ${'x'.repeat(attempts[who])}`, summary: 'red' };
-    }
+    if (/^attempt-/.test(role)) return { green: false, filesChanged: [], failureOutput: `the failure of ${who}`, summary: 'red' };
     if (/^diagnose-/.test(role)) return { cause: 'unknown', signature: `sig-${who}-${role}`, suggestedFix: 'try again', confidence: 'low', kind: 'fix' };
     if (/^review/.test(who) || who === 'harvest') return role === 'recheck' ? { experts: [] } : role === 'refute' ? { verdicts: [] } : { lensVerdict: 'ok', findings: [] };
     throw new Error(`unexpected agent ${call.label}`);
   };
-  fn.attempts = (name) => seen.filter((c) => new RegExp(`^${name}:attempt-\\d+$`).test(c.label)).length;
+  fn.kinds = (name) => [...new Set(seen.filter((c) => new RegExp(`^${name}:loop-\\d+$`).test(c.label)).map((c) => / loop-step [^\n]*--kind (\w+)/.exec(c.prompt)[1]))];
   return fn;
 }
 
-test('a card named under verify gets 4 loop rounds and a task card gets 3 in a run set up by run-start', async () => {
+test('a card named under verify is judged as a verify card in a run set up by run-start', async () => {
   // Neither card is named like a verify card (v, v1), so only what run-start wrote can make `flow` one.
   const p = project(`${FRONT}${NEEDS}## Situation\n\nnew: a new part\n\n${CARDS}\n${TESTS}`);
   assert.strictEqual(p.start().ok, true);
   const agents = agentsFor(p);
   await loadWorkflow(RUN)(p.embedded(), agents);
-  assert.strictEqual(agents.attempts('1'), 3, 'a task card stops at its third round');
-  assert.strictEqual(agents.attempts('flow'), 4, 'a verify card has one more round');
+  assert.deepStrictEqual([agents.kinds('1'), agents.kinds('flow')], [['task'], ['verify']]);
 });

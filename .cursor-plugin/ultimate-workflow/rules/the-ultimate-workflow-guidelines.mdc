@@ -23,7 +23,7 @@ Understand → **plan** (confirm with the user) → **test plan** (confirm) → 
 
 On Claude Code, `/ultimate-workflow:feature <request>` runs the whole loop for a feature or PRD, choosing the tier below. Here, hold the same sequence by hand.
 
-Both confirmation points are real stops, not politeness. The plan lives on disk as `PLAN-<feature>.md`, which survives context compaction in a way chat history does not.
+A confirmation stop is real, not politeness. Only larger work waits for the user to confirm the plan, and only a big question goes to the user. On Claude Code code confirms the tests; here, show the tests and ask. The plan lives on disk as `PLAN-<feature>.md`, which survives context compaction in a way chat history does not.
 
 When a session ends with work still in flight, run `/handoff` (`commands/handoff.md`, shipped with this plugin). It writes `HANDOFF-<topic>.md` so the next agent inherits the in-flight state that no committed document carries. Where it is not installed, write the same document by hand.
 
@@ -46,7 +46,7 @@ Cursor has subagents but no scriptable orchestrator, so the phases are invoked r
 
 **What it keeps:** a fresh context per phase, one narrow job per agent, and write access confined to the implementer.
 
-Hold the sequence yourself: wait for every parallel agent before synthesising, stop at both confirmation points, and stop after three failed verification rounds rather than trying a fourth. A plan split into cards runs one card per session here (on Claude Code the Full tier of `/ultimate-workflow:feature` does them all in one unattended run): after each card's commit, leave the next session its handoff and journal lines with `experts.js handoff` and `journal add`, and tell the user the next card's command, as "Hosts without the Workflow tool" in `phases/run.md` says.
+Hold the sequence yourself: wait for every parallel agent before synthesising, and stop at each confirmation. There is no round limit while the failing tests change: when the same tests fail again, analyse the root cause and plan a different fix before you try again, and stop when failing tests seen before come back after that, showing the analysis. When you cannot tell which tests failed, stop after 5 failed rounds. A plan split into cards runs one card per session here (on Claude Code the Full tier of `/ultimate-workflow:feature` does them all in one unattended run): after each card's commit, leave the next session its handoff and journal lines with `experts.js handoff` and `journal add`, and tell the user the next card's command, as "Hosts without the Workflow tool" in `phases/run.md` says.
 
 Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project.
 

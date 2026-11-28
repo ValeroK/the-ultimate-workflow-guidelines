@@ -76,6 +76,8 @@ test('harness: a node test command in the temporary repository runs as a normal 
   const full = () => world.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --full`);
   const record = () => JSON.parse(world.main.read('.ultimate-workflow/verify.json'));
 
+  // The source is changed, so the failure is not recorded as old (rule 9).
+  world.main.write('src/a.js', source(3));
   const red = full();
   assert.notStrictEqual(red.status, 0, red.stdout + red.stderr);
   assert.match(red.stdout, /a is 2/);

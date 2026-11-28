@@ -24,7 +24,8 @@ const SUITE = [
   '  fs.mkdirSync(path.dirname(file), { recursive: true });',
   '  fs.writeFileSync(file, text);',
   '}',
-  "if (control.red) { console.log('not ok 1 - the machine is not ready'); process.exit(1); }",
+  // A failure with no test name: run start cannot record it as old, so it stops (rule 9).
+  "if (control.red) { console.log('the machine is not ready'); process.exit(1); }",
   '',
 ].join('\n');
 // The setup command: it notes that it ran and whether the held file was there, and does what its control file says.
@@ -230,7 +231,7 @@ test('a resume takes a baseline when none applies, and a red one stops with the 
     make(s);
     s.control('suite', { red: true });
     const stop = refused(s, s.resumeArgs('a'), /"needs":"baseline"/, label);
-    assert.deepStrictEqual(stop.failing, ['the machine is not ready'], label);
+    assert.match(stop.log, /the machine is not ready/, label);
     assert.ok(s.cardOf('a').parked, label);
     s.control('suite', {});
     const done = succeeds(s, s.resumeArgs('a'));
@@ -258,9 +259,11 @@ test('a setup that changes files stops every time until the tree is clean', () =
     s.park('a');
     if (before) s.main.write('left.txt', 'left\n');
     s.control('setup', { writes: { 'left.txt': 'left\n' } });
+    // This session works in the main checkout, which is not proven to be the run's own folder (rule 7): once the file
+    // is there before a call, that call stops on it before anything runs. holds-start.test.js has the run's own folder.
     for (let call = 1; call <= 3; call++) {
       const r = s.world.cli(s.resumeArgs('a'));
-      assert.deepStrictEqual([r.json.ok, r.json.needs], [false, 'setup'], `call ${call}, file there before ${before}: ${said(r)}`);
+      assert.deepStrictEqual([r.json.ok, r.json.needs], [false, before || call > 1 ? 'uncommitted' : 'setup'], `call ${call}, file there before ${before}: ${said(r)}`);
       assert.match(r.json.reason, /left\.txt/, `call ${call}`);
       assert.ok(!s.main.exists('src/held.js') && s.cardOf('a').parked, `call ${call}: the work is still held`);
     }
@@ -591,12 +594,18 @@ test('--accept never records a plan setting that the user did not confirm', () =
     return s;
   };
   const s = held();
-  s.main.write('PLAN-f.md', s.plan().replace('test_command: node suite.js', 'test_command: node suite.js --weaker').replace('volatile_paths: times.json', 'volatile_paths: times.json, src/**').replace('test_command@demo: node suite.js', 'test_command@demo: node suite.js --weaker'));
-  assert.deepStrictEqual(experts.settingsChanged(s.plan()).sort(), ['test_command', 'test_command@demo', 'volatile_paths']);
+  s.main.write('PLAN-f.md', s.plan().replace('volatile_paths: times.json', 'volatile_paths: times.json, src/**'));
+  assert.deepStrictEqual(experts.settingsChanged(s.plan()), ['volatile_paths']);
   succeeds(s, s.resumeArgs('a', true));
   assert.strictEqual(s.accepted(), 1);
-  assert.deepStrictEqual(experts.settingsChanged(s.plan()).sort(), ['test_command', 'test_command@demo', 'volatile_paths']);
+  assert.deepStrictEqual(experts.settingsChanged(s.plan()), ['volatile_paths']);
   assert.strictEqual(experts.checkConfirmed(s.plan()).ok, true);
+
+  // A changed run command asks the user, and --accept is no answer to that (rule 8).
+  const commands = held();
+  commands.main.write('PLAN-f.md', commands.plan().replace('test_command: node suite.js', 'test_command: node suite.js --weaker').replace('test_command@demo: node suite.js', 'test_command@demo: node suite.js --weaker'));
+  refused(commands, commands.resumeArgs('a', true), [/"needs":"confirmation"/, /test_command@demo/]);
+  assert.deepStrictEqual(experts.settingsChanged(commands.plan()).sort(), ['test_command', 'test_command@demo']);
 
   for (const change of [(t) => t.replace('setup: node setup.js', 'setup: node setup.js --again'), (t) => t.replace('setup: node setup.js', 'setup: node setup.js\nsetup@demo: node anything.js')]) {
     const t = held({ setup: 'node setup.js' });
@@ -742,7 +751,8 @@ function finishRun(world, result) {
 }
 
 test('a resume after a stop that came after the cards still runs the full suite', async () => {
-  const finding = { file: 'src/a.js', line: 1, what: 'the value is wrong', howItFails: 'it returns the wrong number', confidence: 'high', severity: 'high' };
+  // A finding the run fixes and that does not block (rule 30): with a blocking one open the resume reviews again.
+  const finding = { file: 'src/a.js', line: 1, what: 'the value is wrong', howItFails: 'it returns the wrong number', confidence: 'medium', severity: 'high' };
   for (const at of ['the full suite', 'a review fix', 'a review that did not finish']) {
     const s = session({ cards: [card('a'), card('b')], front: { test_related_command: 'node suite.js {tests}' }, files: { 'suite.js': MACHINE_SUITE }, start: false });
     const { world, main } = s;
@@ -757,6 +767,8 @@ test('a resume after a stop that came after the cards still runs the full suite'
           return { green: false, filesChanged: ['src/a.js'], summary: 'needs a decision', decisions: [{ what: 'adds a cache service', why: 'speed', major: true }] };
         }
         if (/:diagnose$/.test(agent.label) && /^full-suite/.test(agent.label)) return { cause: 'the service of the machine is down', signature: 'service-down', suggestedFix: 'start it', confidence: 'high', kind: 'env' };
+        // The one repair of the environment (rule 14): this service cannot be started from the folder of the run.
+        if (/^full-suite:fix-\d+$/.test(agent.label)) return { green: false, filesChanged: [], failureOutput: 'the service cannot be started', summary: 'cannot repair' };
         if (lensDown && /^review:correctness/.test(agent.label)) return null;
         return undefined;
       },
@@ -851,7 +863,7 @@ test('drop-card keeps the held branch, records the drop and blocks every card th
   assert.strictEqual(target.json.needs, 'folder', said(target));
 });
 
-test('a fix of the full run on a resume that builds no card is held to the card paths and committed on a committed card', async () => {
+test('a fix of the full run on a resume that builds no card is committed on a committed card, also with a file outside the card paths', async () => {
   for (const file of ['lib/outside.js', 'src/a.js']) {
     const s = session({ cards: [card('a'), card('b')], front: { test_related_command: 'node suite.js {tests}' }, files: { 'suite.js': MACHINE_SUITE, 'lib/outside.js': source(1) }, start: false });
     const { world, main } = s;
@@ -862,7 +874,10 @@ test('a fix of the full run on a resume that builds no card is held to the card 
         main.remove('.ultimate-workflow/machine-down');
         return agent.edit({ [file]: `// fixed\n${source(2)}` });
       },
-      override: (agent) => (/^full-suite.*:diagnose$/.test(agent.label) ? { cause: 'the full run fails', signature: 'full', suggestedFix: 'fix it', confidence: 'high', kind } : undefined),
+      override: (agent) => {
+        if (/^full-suite.*:diagnose$/.test(agent.label)) return { cause: 'the full run fails', signature: 'full', suggestedFix: 'fix it', confidence: 'high', kind };
+        return kind === 'env' && /^full-suite:fix-\d+$/.test(agent.label) ? { green: false, filesChanged: [], failureOutput: 'the service cannot be started', summary: 'cannot repair' } : undefined;
+      },
     });
     s.started = world.start();
     main.write('.ultimate-workflow/machine-down', '');
@@ -871,15 +886,12 @@ test('a fix of the full run on a resume that builds no card is held to the card 
     kind = 'fix';
     const second = await world.run(world.start({ resume: true }), models);
     const subject = main.git('log', '-1', '--format=%s');
-    if (file === 'src/a.js') {
-      assert.match(second.result.fullSuite.text, /^Full suite: passed after 1 fix round/, second.result.summary);
-      assert.strictEqual(subject, 'card b: card b', 'the fix is committed on a card of the earlier session');
-      assert.deepStrictEqual(main.filesOf('HEAD').filter((f) => !f.startsWith('PLAN-')), ['src/a.js']);
-    } else {
-      assert.match(second.result.stopped || '', /changed files this run had not changed \(lib\/outside\.js\)/, second.result.summary);
-      assert.strictEqual(main.read('lib/outside.js'), `// fixed\n${source(2)}`, 'the edit stays in the tree');
-      assert.strictEqual(main.show('HEAD', 'lib/outside.js'), source(1), 'and is not committed');
-    }
+    assert.match(second.result.fullSuite.text, /^Full suite: passed after 1 fix round/, second.result.summary);
+    assert.strictEqual(subject, 'card b: card b', 'the fix is committed on a card of the earlier session');
+    assert.deepStrictEqual(main.filesOf('HEAD').filter((f) => !f.startsWith('PLAN-')), [file]);
+    // Rule 25: only the file outside the branch and the cards is an extra one.
+    const listed = finishRun(world, second.result).split('\n').filter((l) => /extra file/i.test(l));
+    assert.strictEqual(listed.some((l) => l.includes('lib/outside.js')), file === 'lib/outside.js', listed.join('\n'));
   }
 });
 

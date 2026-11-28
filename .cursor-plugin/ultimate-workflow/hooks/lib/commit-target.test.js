@@ -236,11 +236,11 @@ test('a commit in another folder whose changed file uses a filter of that reposi
   assert.match(refused(hook(repo(), `git -C ${fwd(other)} commit -am x`)), /plan_confirmed/);
 });
 
-test('(guard) with no changed file that uses the filter, another folder is still refused as not tested', () => {
+test('(guard) with no changed file that uses the filter, another folder is still checked: refused, and told its tests are old', () => {
   const other = filtered();
   fs.writeFileSync(path.join(other, 'a.js'), 'one\n');
   fs.writeFileSync(path.join(other, 'b.js'), 'new\n');
-  assert.match(refused(hook(repo(), `git -C ${fwd(other)} commit -am x`)), /Gate G7/);
+  assert.match(refused(hook(repo(), `git -C ${fwd(other)} commit -am x`)), /Gate G6[\s\S]*the last passing full test run is old/);
 });
 
 test('a session path that goes through a symlink is the same folder as its real path', () => {

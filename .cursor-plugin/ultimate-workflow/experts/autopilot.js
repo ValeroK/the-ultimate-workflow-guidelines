@@ -18,12 +18,13 @@
 //   experts.js card-status --plan P --card C --status S               a card's status in the plan (running, blocked by C)
 //   experts.js run-branch --feature F                                 create and check out uw/run/F from the current tip
 //   experts.js harvest-branch --feature F --from FILE                 harvest proposals as commits on uw/harvest/F
-//   experts.js claims --plan P [--feature F]                          each card's pack size against the budget, and each `measure:` line of the plan measured
 //   experts.js ensure-ignored                                         add .ultimate-workflow/ to the project's .gitignore
-//   experts.js loop-step  --feature F --card C --round N [--kind task|verify] --status green|red [--failure-file P] [--files a,b] [--test T] [--noted]
+//   experts.js loop-step  --feature F --card C --round N [--kind task|verify] --status green|red [--failure-file P] [--plan P] [--noted]
 //                                                                     the outcome of one round of a card's loop: continue, resolved, resolved-note or decision
-//   experts.js loop-note  --feature F --card C --round N --kind fix|test-correction|wiring|env --text T [--plan P --plan-line L] [--file F]
-//                                                                     one entry of the log of decisions the agent made alone
+//                                                                     (a repeat is judged on the failing test names that verify.js recorded, not on --failure-file)
+//   experts.js loop-note  --feature F --card C --round N --kind fix|test-correction|wiring|env|unproven|dispute|input|root-cause (--text T | --text-file P)
+//                                                                     one entry of the log of what the agent decided alone or flagged
+//   experts.js test-snapshot --plan P --card C --feature F            the new tests of a card as written, so that card-commit finds each later test change
 //   experts.js run-report --result R [--out P]                        the final report, written from the Workflow output file
 //   experts.js run-start --plan P --feature F [--resume | --resume-card C --resume-reason T]
 //                                                                     branch, ignore line, baseline and script, as one step
@@ -41,9 +42,9 @@ const cardsLib = require('./cards.js');
 const memoryLib = require('../lib/memory.js');
 const packLib = require('../lib/pack.js');
 const runRules = require('../lib/run-rules.js');
-const claimsLib = require('../lib/claims.js');
 const heldLib = require('../lib/held-edits.js');
 const { activeFile, folderFields, folderRefusal } = require('../lib/run-folder.js');
+const { blocking } = require('../lib/blocking.js');
 
 const FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const JOURNAL_CARD_LINES = 15;
@@ -52,6 +53,8 @@ const JOURNAL_MAX_LINES = 200;
 const EXCLUDES = [':(exclude).ultimate-workflow', ':(exclude,glob)**/PLAN-*.md', ':(exclude)PLAN-*.md'];
 
 const fwd = (p) => String(p).replace(/\\/g, '/');
+// A command that a user is told to run names this plugin's own file: the project that is built has no such file.
+const SELF = `node "${fwd(path.join(__dirname, 'experts.js'))}"`;
 
 function checkFeature(feature) {
   if (!FEATURE.test(String(feature || ''))) throw new Error(`--feature "${feature || ''}" must be letters, digits, dot, dash or underscore (it names a branch and a folder)`);
@@ -612,6 +615,34 @@ function onDisk(cwd, file) {
   return true;
 }
 
+/**
+ * The files a new manifest can have been before it came here: its source for a rename, else every manifest of its kind
+ * that went away. Their dependencies are not new, and one that could not be read before is not broken by the move.
+ */
+function movedSources(file, renamedFrom, deleted) {
+  const gates = require('../hooks/lib/gates.js');
+  const kindOf = (x) => x.slice(x.lastIndexOf('/') + 1).toLowerCase();
+  const went = renamedFrom.has(file) ? [renamedFrom.get(file)] : deleted;
+  return went.filter((x) => kindOf(x) === kindOf(file) && (!gates.isTestPath(x) || gates.isTestPath(file)));
+}
+
+/** The texts HEAD of a folder held for a file: its own, or when it is new there, those of what moved to it. */
+function textsBefore(dir, file) {
+  const show = (name) => git(dir, ['show', `HEAD:${name}`], { allowFail: true });
+  const own = show(file);
+  if (own.status === 0) return [own.stdout];
+  const parts = namesOf(dir, ['diff', '--name-status', '-M', '-z', 'HEAD', '--', '.', ...EXCLUDES]);
+  const renamedFrom = new Map();
+  const deleted = [];
+  for (let i = 0; i < parts.length; ) {
+    const status = parts[i++][0];
+    const from = parts[i++];
+    if (status === 'R' || status === 'C') renamedFrom.set(fwd(parts[i++]), fwd(from));
+    else if (status === 'D') deleted.push(fwd(from));
+  }
+  return movedSources(fwd(file), renamedFrom, deleted).map((name) => show(name).stdout);
+}
+
 const inHead = (cwd, file) => git(cwd, ['cat-file', '-e', `HEAD:${file}`], { allowFail: true }).status === 0;
 
 /** Put these files, as they are in the working tree, into the index: a file that is gone leaves it. */
@@ -754,25 +785,32 @@ function fixBefore(cwd, { plan, feature, base = '', pendingFile = '' }) {
 
 /**
  * What a fix changed since `fix-before`, from git and the file contents; the agent's own report is not read. A file a
- * test run wrote and that still holds that content is not the fix's, and neither is a volatile file.
- *   commits    commits the fix agent made itself.
+ * test run wrote and that still holds that content is not the fix's, and neither is a volatile file. A commit can still
+ * take such a file (a tracked one, or a new one in the paths of a card), so code judges each of those too.
+ *   commits   commits the fix agent made itself.
  *   conflicts  files it changed that already held uncommitted work it may not commit.
- *   outside    with `full`, files that the branch had not committed and that no card's paths cover.
- * When the fix did not resolve, or any of the three is not empty, what it changed is held: no commit takes it, and it
- * stays in the tree as it is. A second call gives the same answer.
+ *   outside    with `full`, files that the branch had not committed and that no card's paths cover: the extra files of
+ *              rule 25, which the run lists with their reasons.
+ *   major      rule 27: what the changed files hold that rules 15 to 20 stop for and the plan does not state, found by
+ *              code whatever the agent declared. `check`: the files of its notes that the review has to read.
+ * When the fix did not resolve, or there is a commit, a conflict or a major entry, what it changed is held: no commit
+ * takes it, and it stays in the tree as it is. A second call gives the same answer. `fix` is the key of the repair.
  */
-function fixAfter(cwd, { plan, feature, base = '', full = false, unresolved = false }) {
+function fixAfter(cwd, { plan, feature, base = '', full = false, unresolved = false, fix = '' }) {
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const before = JSON.parse(fs.readFileSync(fixBeforeFile(cwd, feature), 'utf8'));
   const places = placesOf(cwd, planText);
   const changed = [];
   const commits = [];
+  // A folder that is on another branch than before the fix: named as that, with a commit or with none.
+  const moved = [];
   const mine = [];
   for (const r of places) {
     const was = before.repos.find((x) => x.name === r.name);
     if (!was) throw new Error(`fix-before holds no record of ${r.name ? `repository ${r.name}` : 'the main repository'}`);
     const head = headOf(r.dir);
     let inCommits = [];
+    if (branchName(r.dir) !== was.branch) moved.push(`${r.name ? `repository ${r.name}` : 'main repository'}: ${branchName(r.dir)}, not ${was.branch}`);
     if (head !== was.head || branchName(r.dir) !== was.branch) {
       const made = git(r.dir, ['rev-list', `${was.head}..${head}`]).stdout.split(/\r?\n/).filter(Boolean);
       commits.push(...namedIn(r.name, (made.length ? made : [head]).map((c) => c.slice(0, 12))));
@@ -789,8 +827,11 @@ function fixAfter(cwd, { plan, feature, base = '', full = false, unresolved = fa
       return Object.hasOwn(was.files, f) ? !open.has(f) || heldLib.stateOf(r.dir, f) !== was.files[f] : true;
     }).sort();
     changed.push(...namedIn(r.name, its));
-    mine.push({ ...r, files: its });
+    // What a test run wrote and the next commit would take: leftOutOfCommit, which the commit asks too, says which.
+    const written = leftOutOfCommit(r.dir, planText, [...open], r.name).keep.filter((f) => left.has(f) && !its.includes(f));
+    mine.push({ ...r, files: its, written });
   }
+  const testWritten = mine.flatMap((r) => namedIn(r.name, r.written));
   const blocked = new Set([...before.held, ...(unresolved ? before.pending : [])]);
   const conflicts = changed.filter((f) => blocked.has(f));
   let outside = [];
@@ -798,10 +839,16 @@ function fixAfter(cwd, { plan, feature, base = '', full = false, unresolved = fa
     const globRe = require('./experts.js').globToRegExp;
     const inside = new Set(runFilesOf(cwd, places, feature, base));
     const cards = cardsLib.parseCards(planText);
-    outside = changed.filter((f) => !inside.has(f) && !cards.some((c) => c.paths.length > 0 && cardsLib.covers(c.paths, f, globRe)));
+    outside = [...changed, ...testWritten].filter((f) => !inside.has(f) && !cards.some((c) => c.paths.length > 0 && cardsLib.covers(c.paths, f, globRe)));
   }
-  if (unresolved || commits.length > 0 || conflicts.length > 0 || outside.length > 0) for (const r of mine) heldLib.hold(r.dir, r.files, 'fix');
-  return { ok: true, changed, commits, conflicts, outside, held: heldIn(places) };
+  // A repair that would be committed is judged first. The files of one that is held anyway need no judging, but what its
+  // test runs wrote is not held with it, so the commit of another fix could take that.
+  const committable = !unresolved && commits.length === 0 && conflicts.length === 0;
+  const toJudge = committable ? [...changed, ...testWritten] : commits.length === 0 ? testWritten : [];
+  const judged = toJudge.length > 0 ? detectDecisions(cwd, { plan, feature, fix: fix || 'final-repair', files: toJudge }) : null;
+  const major = judged ? judged.major : [];
+  if (!committable || major.length > 0) for (const r of mine) heldLib.hold(r.dir, [...r.files, ...(major.length > 0 ? r.written : [])], 'fix');
+  return { ok: true, changed, commits, ...(moved.length > 0 ? { moved } : {}), conflicts, outside, major,...(judged && judged.check ? { check: judged.check } : {}), held: heldIn(places) };
 }
 
 /** Hold files (a JSON list of names) that fixes changed and that the run does not commit after all. */
@@ -876,7 +923,7 @@ function filesPart(cwd, feature) {
   try {
     log = readFilesLog(cwd, feature);
   } catch (err) {
-    return ['## Files the run deleted or left out', '', `The file record could not be read, so this part is missing: ${err.message}.`];
+    return ['## Files the run deleted or left out', '', `The file record could not be read, so this part is missing: ${inert(err.message)}.`];
   }
   const part = (title, kind) => {
     const byFile = new Map();
@@ -887,7 +934,7 @@ function filesPart(cwd, feature) {
         if (!seen.includes(where)) byFile.set(f, [...seen, where]);
       }
     }
-    return [`### ${title}`, '', ...(byFile.size ? [...byFile].map(([f, where]) => `- \`${f}\` (${where.join('; ')})`) : ['- none'])];
+    return [`### ${title}`, '', ...(byFile.size ? [...byFile].map(([f, where]) => `- ${codeSpan(f)} (${inert(where.join('; '))})`) : ['- none'])];
   };
   // Each file and reason once, whatever number of cards or checks met it.
   const unread = new Map();
@@ -912,7 +959,7 @@ function filesPart(cwd, feature) {
     '',
     `### Not read by the decisions check: ${unread.size}`,
     '',
-    ...(unread.size ? [...unread.values()].map((x) => `- \`${x.file}\`: ${x.why} (card ${[...x.cards].join(', ')})`) : ['- none']),
+    ...(unread.size ? [...unread.values()].map((x) => `- ${codeSpan(x.file)}: ${inert(x.why)} (card ${inert([...x.cards].join(', '))})`) : ['- none']),
   ];
 }
 
@@ -1051,35 +1098,27 @@ function desktopNotify(title, body, { platform = process.platform, spawn = spawn
 }
 
 /**
- * The decisions a card's work took that the plan does not state (2026-11-09). Some are found in
- * code from the diff against HEAD; the rest are the ones the implementer declared. A major one is
- * a change the user has to agree to: a dependency, a schema or migration, an external service or
- * environment variable, a removed or renamed exported name, security or permission configuration.
- * Anything else is minor: recorded in the handoff and the report, never escalated. A deletion or a
- * rename the work needs is normal work, wherever the file is; only that of a schema or migration, of
- * security configuration or of a dependency manifest is a decision. A finding is planned when the
- * plan names it (the package, the variable, the host, the name, the file), and such a deletion only
- * when a line of the plan says to remove, rename, drop, delete or replace that file. So a decision
- * written into the plan, by the user or by `--resume <card> --accept`, is no longer one.
+ * What a card's work changed that the user chose to be asked about (rules 15 to 21 of memory/holds.md, and the function
+ * rule). Code reads the diff against HEAD; the implementer declares its own choices. Each finding has a rule, and it
+ * stops (`major`) only when it is that rule's risk, the run level of the rule's row in lib/holds.js is `stop`, and
+ * nothing approves it. Everything else is a note (`minor`).
  *
- * 5.3.0, fewer false stops. The plan names a file by its path, or by its file name when one file of the run's
- * repositories has that name (`./name` is the file at the top). A change of a requirements file is also planned when
- * each changed line is a plain requirement and the plan names its package. A lockfile with no manifest change is a
- * note. What the check does not read (an entry that is not a file, a test file, a volatile file, that lockfile) is
- * listed in `ignored` with its reason.
+ * Approval comes only from text the user confirmed or a decision the user accepted with `--accept` (lib/confirm.js
+ * approvedLines). Text added to the plan since approves nothing, and a plan whose record cannot tell approves nothing.
+ * A finding is planned when that text names it (the package and any other source, the variable, the host, the file), and
+ * a deletion of a migration or a sensitive file only when a line says to remove, rename, drop, delete or replace it.
+ *
+ * The plan names a file by its path, or by its file name when one file of the run's repositories has that name
+ * (`./name` is the file at the top). What the check does not read (an entry that is not a file, a test file, a volatile
+ * file, a lockfile with no manifest change) is listed in `ignored` with its reason. A manifest that is not a valid file
+ * of its kind is listed in `broken`: the run has it repaired, and no commit takes it.
  */
-const MANIFEST = /(^|\/)(package\.json|requirements[^/]*\.txt|pyproject\.toml|Pipfile|setup\.py|setup\.cfg|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|[^/]+\.csproj|packages\.config)$/i;
 const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|Pipfile\.lock|poetry\.lock|go\.sum|Cargo\.lock|Gemfile\.lock|composer\.lock)$/i;
-const SCHEMA = /(^|\/)(migrations?|db\/migrate|alembic)\/|\.sql$|\.prisma$|(^|\/)schema\.(graphql|gql|json|ya?ml)$/i;
-const SECURITY = /(^|\/)(\.env[^/]*|\.npmrc|CODEOWNERS|Dockerfile|docker-compose[^/]*\.ya?ml)$|(^|\/)\.github\/workflows\/|(^|\/)[^/]*(auth|security|permission|policy|cors|csp|iam|rbac|secret)[^/]*\.(json|ya?ml|toml|ini|conf|config)$/i;
 const DOC = /\.(md|txt)$/i;
 
-// 5.2.0, from three runs: a URL that is a name and not a call held cards for the user.
-const IDENTIFIER_HOSTS = /^(json-schema\.org|(www\.)?w3\.org|schemas\.openxmlformats\.org|schemas\.microsoft\.com|schemas\.xmlsoap\.org|purl\.org|xmlns\.com|ns\.adobe\.com|docs\.oasis-open\.org|(www\.)?omg\.org|schema\.org|(www\.)?apache\.org|(www\.)?gnu\.org|opensource\.org|creativecommons\.org|spdx\.org)$/;
 const REMOVAL_VERB = /\b(remove[sd]?|removing|rename[sd]?|renaming|drop(s|ped|ping)?|delete[sd]?|deleting|replace[sd]?|replacing)\b/gi;
 const SAID_AFTER = /^[`'")\]]*\s+(is|are|gets|will be|must be|should be|can be)\s+(removed|renamed|dropped|deleted|replaced)\b/i;
 const OTHER_OBJECT = /\b(not|never|from|in|inside|of|to|into|with|within|by|for|but|keep|then|update|edit|add|change|read|check|see|after|before|when|if|so|that|which)\b/i;
-const IDENTIFIER_LINE = /["']\$(schema|id)["']\s*:|\bxmlns(:[\w.-]+)?\s*=|<!DOCTYPE\b|\bSPDX-License-Identifier\b/i;
 
 function commonExports(text) {
   const names = new Set(require('./experts.js').exportedNames(text));
@@ -1089,56 +1128,76 @@ function commonExports(text) {
   return names;
 }
 
-/** The object a package.json holds, or null when the text is none. */
-function packageJson(text) {
-  try {
-    const j = JSON.parse(text);
-    return j && typeof j === 'object' && !Array.isArray(j) ? j : null;
-  } catch {
-    return null;
-  }
-}
-const packageDeps = (j) => Object.assign({}, j.dependencies, j.devDependencies, j.peerDependencies, j.optionalDependencies);
-/** The parts of a package.json that change what is installed and are no dependency list. */
-const forcedVersions = (j) => JSON.stringify([j.overrides, j.resolutions, j.pnpm && j.pnpm.overrides, j.pnpm && j.pnpm.patchedDependencies]);
-
-// A version or a range of the registry. A URL, a git or file source, an alias (each has `:` or `/`) and an archive are not.
-const plainVersion = (v) => typeof v === 'string' && /^[0-9A-Za-z.*^~<>=| +-]*$/.test(v) && !/\.(tgz|tar|tar\.gz)\s*$/i.test(v);
-
-const REQUIREMENTS = /(^|\/)requirements[^/]*\.txt$/i;
-const COMPARE = '(?:===|==|~=|!=|<=|>=|<|>)\\s*[A-Za-z0-9.*+!_-]+\\s*';
-// One whole line that asks the package index for a package: a name, extras, versions and a marker. Nothing else.
-const REQUIREMENT = new RegExp(`^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\\s*(?:\\[[A-Za-z0-9._,\\s-]*\\])?\\s*(?:${COMPARE}(?:,\\s*${COMPARE})*)?(?:;(?!.*(?:\\s-|--|://))[^@\\\\]*)?$`);
-
-// pip also ends a line at these two characters, which a split at \n does not.
-const UNICODE_BREAKS = new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`);
+// Where the function rule reads names: source files only.
+const CODE_FILE = /\.([cm]?[jt]sx?|vue|svelte|py|go|rs|rb|java|kt|cs|php|swift)$/i;
+// A line that begins a function; the first group is its name.
+const FUNCTION_LINES = [
+  /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\b\s*\*?\s*([A-Za-z_$][\w$]*)/,
+  /^(?:module\.)?exports(?:\.[A-Za-z_$][\w$]*)?\s*=\s*(?:async\s+)?function\b\s*\*?\s*([A-Za-z_$][\w$]*)/,
+  /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/,
+  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|(?:<[^>]*>\s*)?\([^()]*(?:\([^()]*\)[^()]*)*\)\s*(?::[^=]+?)?=>|[A-Za-z_$][\w$]*\s*=>|\(\s*$)/,
+  // def, fn, func and fun of other languages, and a PHP function with modifiers.
+  /^(?:pub(?:\([^)]*\))?\s+)?(?:(?:public|private|protected|internal|static|final|abstract|override|open|suspend|unsafe)\s+)*(?:async\s+)?(?:def|fn|fun|func|function)\s+&?(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_]\w*[?!]?)/,
+  // A method of a class or an object.
+  /^(?:(?:public|private|protected|static|async|override|get|set)\s+)*\*?(?!(?:if|for|while|switch|catch|function|with)\b)([A-Za-z_$#][\w$]*)\s*\((?:[^()]|\([^()]*\))*\)\s*(?::\s*[^;{=]+)?\{\s*(?:\}\s*,?)?$/,
+];
+// Another declaration. It counts only when its name is exported.
+const OTHER_LINES = [
+  /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:const\s+enum|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
+  /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/,
+];
 
 /**
- * The packages of the changed lines of a requirements file, or null when the change cannot be told by package names: a
- * changed line is anything but a plain requirement (an option, a URL, a path, an archive), or pip would split or join the
- * lines of the file in another way than they are read here.
+ * The declarations of a source text, by name: `{ isFunction, text }`. The text of one is its line and each line below it
+ * that is indented more, with the lines at its own indent that only open or close it. No parser: this is for notes.
  */
-function requirementNames(before, after) {
-  const read = (text) => {
-    const all = text.replace(/^﻿/, '').split(/\r?\n/);
-    if (all.some((l) => /[\u0000-\u0008\u000a-\u001f\u007f\u0085]|\\$/.test(l) || UNICODE_BREAKS.test(l)) || all.slice(0, 2).some((l) => /^\s*#.*coding[:=]/.test(l))) return null;
-    return all.map((l) => l.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean);
-  };
-  const was = read(before);
-  const is = read(after);
-  if (!was || !is) return null;
-  const count = new Map();
-  for (const l of was) count.set(l, (count.get(l) || 0) - 1);
-  for (const l of is) count.set(l, (count.get(l) || 0) + 1);
-  const names = [];
-  for (const [line, n] of count) {
-    if (n === 0) continue;
-    const found = REQUIREMENT.exec(line);
-    if (!found || /\.(whl|zip|tgz|egg|tar|gz|bz2|xz)$/i.test(found[1])) return null;
-    names.push(found[1]);
-  }
-  return [...new Set(names)];
+function declarationsOf(source) {
+  const all = source.split(/\r?\n/);
+  const indentOf = (l) => /^\s*/.exec(l)[0].length;
+  const out = new Map();
+  all.forEach((line, i) => {
+    const bare = line.trim();
+    const asFunction = FUNCTION_LINES.map((re) => re.exec(bare)).find(Boolean);
+    const found = asFunction || OTHER_LINES.map((re) => re.exec(bare)).find(Boolean);
+    if (!found) return;
+    const body = [bare];
+    for (let j = i + 1; j < all.length; j++) {
+      const next = all[j].trim();
+      if (!next) continue;
+      const deeper = indentOf(all[j]) - indentOf(line);
+      if (deeper < 0 || (deeper === 0 && !/^[)\]}{]/.test(next))) break;
+      body.push(next);
+    }
+    const was = out.get(found[1]) || { isFunction: false, text: '' };
+    out.set(found[1], { isFunction: was.isFunction || Boolean(asFunction), text: `${was.text}\n${body.join('\n')}` });
+  });
+  return out;
 }
+
+/** The function rule: what a change of one source file did to its functions and exported names, one text for each name. */
+function functionNotes(before, after) {
+  const had = commonExports(before);
+  const has = commonExports(after);
+  const was = declarationsOf(before);
+  const is = declarationsOf(after);
+  const notes = [];
+  for (const name of new Set([...had, ...has, ...was.keys(), ...is.keys()])) {
+    const a = was.get(name);
+    const b = is.get(name);
+    const exported = had.has(name) || has.has(name);
+    if (!exported && !(a && a.isFunction) && !(b && b.isFunction)) continue;
+    const thing = exported ? 'exported name' : 'function';
+    const inBefore = exported ? had.has(name) : Boolean(a);
+    const inAfter = exported ? has.has(name) : Boolean(b);
+    if (!inBefore) notes.push(`added the ${thing} ${name}`);
+    else if (!inAfter) notes.push(`removed or renamed the ${thing} ${name}`);
+    else if ((a ? a.text : '') !== (b ? b.text : '')) notes.push(`changed the ${thing} ${name}`);
+  }
+  return notes;
+}
+
+/** The line separators of Unicode, which some readers take for the end of a line. */
+const UNICODE_BREAKS = new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`);
 
 /**
  * Why the check does not read an entry of the tree, or '' for a file (a link to a file is read as that file) and for a
@@ -1171,24 +1230,26 @@ function confirmedVolatileIn(planText, repo = '') {
   return (file) => file === 'test_times.json' && current(file);
 }
 
-function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '' }) {
+function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '', fix = '', files = null }) {
   if (!plan) throw new Error('decisions needs --plan');
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
-  const card = cardsLib.findCard(planText, name);
+  // A final repair of the run (rule 27) is no card of the plan: `fix` is its key, and `files` is what it changed (as
+  // fix-after reads it from git), so that nothing else of the tree is judged as its work.
+  const card = fix ? { name: checkFeature(fix) } : cardsLib.findCard(planText, name);
   if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  const only = files ? new Set(files) : null;
   const expertsLib = require('./experts.js');
   const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const manifests = require('../lib/manifests.js');
+  const risks = require('../lib/risks.js');
+  const gates = require('../hooks/lib/gates.js');
+  const { rowOf } = require('../lib/holds.js');
+  // Only what the user confirmed or accepted approves anything: never the plan as an agent left it, and never its front
+  // matter. A `paths:` line says who owns a file, not that its schema, dependency or security change is approved.
+  const planBody = require('../lib/confirm.js').approvedLines(planText, expertsLib.confirmedLines(planText)).filter((l) => !/^\s*paths:/i.test(l)).join('\n');
   // Named in the plan as a whole word: `add` in `src/add.js` counts, `add` inside `adder` does not.
-  // A `paths:` line says who owns a file, not that its schema, dependency or security change is approved. The lines the
-  // run writes on a card (a held card's decision and reason) name what the user has not accepted.
-  const approvalText = planText.split(/\r?\n/).filter((l) => !/^\s*paths:/i.test(l) && !/^[ \t]+(parked|status|decision|committed):/i.test(l)).join('\n');
-  const planned = (s) => new RegExp(`(^|[^A-Za-z0-9_$-])${esc(s)}($|[^A-Za-z0-9_$-])`, 'i').test(approvalText);
-  // A name the plan mentions is part of what the user confirmed, so removing it is planned only
-  // when the plan says to remove or rename it.
-  const accepted = new RegExp(`^- Accepted during the run for card ${esc(card.name)}:`, 'mi').test(planText);
-  const plannedRemoval = (s) => new RegExp(`\\b(remove|rename|drop|delete|replace)[^.\\n]{0,60}(^|[^A-Za-z0-9_$-])${esc(s)}($|[^A-Za-z0-9_$-])`, 'i').test(planText);
-  // A file or a package is approved by the text of the plan, never by its front matter.
-  const planBody = require('../hooks/lib/state.js').parseFrontMatter(approvalText).body;
+  const planned = (s) => new RegExp(`(^|[^A-Za-z0-9_$-])${esc(s)}($|[^A-Za-z0-9_$-])`, 'i').test(planBody);
+  const accepted = !fix && new RegExp(`^- Accepted during the run for card ${esc(card.name)}:`, 'mi').test(planBody);
   const places = [{ name: '', dir: cwd }, ...otherRepos(cwd, planText)];
   let listed = null;
   // Every file of each repository of the run, as HEAD and the working tree hold it.
@@ -1232,13 +1293,26 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
   const minor = [];
   const ignored = [];
   const ignore = (file, why) => ignored.push({ file, why });
-  /** A finding goes to the user unless it is planned. True when it is planned. */
-  const judge = (isPlanned, kind, what) => {
-    const ok = isPlanned || acceptedExactly(what);
-    (ok ? minor : major).push({ kind, what });
-    return ok;
+  /**
+   * One finding of a rule. `risk`: it is what the rule asks about. It stops only then, when the run level of the rule's
+   * row is `stop` and nothing approves it.
+   */
+  const judge = (rule, risk, isPlanned, kind, what) => {
+    const stops = risk && rowOf(rule).run === 'stop' && !isPlanned && !acceptedExactly(what);
+    (stops ? major : minor).push({ kind, what });
   };
-  const add = (isMajor, kind, what, item) => judge(!isMajor || planned(item), kind, what);
+  // What a manifest change asks the plan to state (lib/manifests.js): package names, other texts, or the changed lines.
+  // A stated source or version: whole, also right after the name (`name@source`), and no part of a longer one.
+  const states = (text) => new RegExp(`(?<![A-Za-z0-9_$./\\\\+~-])${esc(text)}(?![A-Za-z0-9_$/\\\\@+-]|\\.[A-Za-z0-9])`, 'i').test(planBody);
+  const statesLine = (line) => planBody.includes(`\`${line}\``) || planBody.split('\n').some((l) => l.trim().replace(/^[-*]\s+/, '') === line);
+  const approves = (a) => {
+    if (!a) return false;
+    const { packages = [], states: texts = [], lines = [] } = a;
+    return packages.length + texts.length + lines.length > 0 && packages.every((p) => plannedPackage(p.name, p.python)) && texts.every(states) && lines.every(statesLine);
+  };
+  // The files of the notes that the final review has to read (rule 17).
+  const check = [];
+  const broken = [];
   // 5.2.0: the same reading in each repository of the plan; a file of another one is named `demo:path`.
   for (const where of places) {
     const N = (x) => (where.name ? `${where.name}:${x}` : x);
@@ -1246,126 +1320,152 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
     const VOLATILE_WHY = 'listed in volatile_paths, or test_times.json by default: the check does not read it';
     const status = git(where.dir, ['-c', 'core.quotePath=false', 'diff', '--name-status', 'HEAD', '--', '.', ...EXCLUDES]).stdout.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));
     const untracked = namesOf(where.dir, ['ls-files', '-z', '--others', '--exclude-standard', '--', '.', ...EXCLUDES]);
+    const asked = (f) => !only || only.has(N(f));
     const changed = [];
-    for (const f of [...status.filter((s) => s[0] !== 'D').map((s) => fwd(s[s.length - 1])), ...untracked.map(fwd)]) {
+    for (const f of [...status.filter((s) => s[0] !== 'D').map((s) => fwd(s[s.length - 1])), ...untracked.map(fwd)].filter(asked)) {
       if (isVolatile(f)) ignore(N(f), VOLATILE_WHY);
       else changed.push(f);
     }
-    let manifestChanged = false;
-    let manifestPlanned = true;
-    const judgeManifest = (isPlanned, what) => {
-      if (!judge(isPlanned, 'dependency', what)) manifestPlanned = false;
+    // The function rule: a plan is a high-level view and cannot list every function that changes.
+    const noteFunctions = (file, before, after) => {
+      if (!CODE_FILE.test(file) || gates.isTestPath(file)) return;
+      for (const what of functionNotes(before, after)) judge('function', true, false, 'interface', `${what} in ${N(file)}`);
     };
-    // A deleted or renamed file is a decision by its kind, whichever card owns it; an unrelated one is not.
+    // Whether HEAD names this host already, whole: a longer host that contains it is another host. The plans and the
+    // run folder are left out, or a line added to a plan and committed would make its own host known.
+    const headHosts = new Map();
+    const knownInHead = (host) => {
+      if (!headHosts.has(host)) {
+        const found = git(where.dir, ['grep', '-h', '-i', '-I', '-F', '-e', host, 'HEAD', '--', '.', ...EXCLUDES], { allowFail: true });
+        headHosts.set(host, found.status === 0 && found.stdout.split('\n').some((l) => risks.namesHost(l, host)));
+      }
+      return headHosts.get(host);
+    };
+    const atHead = (file) => {
+      const r = git(where.dir, ['show', `HEAD:${file}`], { allowFail: true });
+      return r.status === 0 ? r.stdout : '';
+    };
+    const renamedFrom = new Map(status.filter((s) => s[0][0] === 'R').map((s) => [fwd(s[2]), fwd(s[1])]));
+    let manifestChanged = false;
+    // Rule 20: a deletion or rename stops only for a migration or a sensitive file; every other one is a note.
     for (const s of status) {
       if (s[0] !== 'D' && s[0][0] !== 'R') continue;
       const gone = fwd(s[1]);
+      if (!asked(gone) && !asked(fwd(s[s.length - 1]))) continue;
       if (isVolatile(gone)) {
         ignore(N(gone), VOLATILE_WHY);
         continue;
       }
       const verb = s[0] === 'D' ? 'deleted' : 'renamed';
-      const hold = (kind, what) => judge(plannedFileRemoval(where.name, gone), kind, `${verb} the ${what} ${N(gone)}`);
-      if (MANIFEST.test(gone)) manifestChanged = true;
-      if (SCHEMA.test(gone)) hold('schema', 'schema or migration');
-      else if (SECURITY.test(gone)) hold('security', 'security or permission configuration');
-      else if (MANIFEST.test(gone) && !hold('dependency', 'dependency manifest')) manifestPlanned = false;
+      if (manifests.MANIFEST.test(gone)) manifestChanged = true;
+      const protectedAs = risks.classify(gone) === 'sensitive' ? ['security', 'security or permission configuration'] : risks.MIGRATION.test(gone) ? ['schema', 'schema or migration'] : null;
+      if (protectedAs) judge(20, true, plannedFileRemoval(where.name, gone), protectedAs[0], `${verb} the ${protectedAs[1]} ${N(gone)}`);
+      else {
+        judge(20, false, false, 'removal', `${verb} the file ${N(gone)}`);
+        if (s[0] === 'D') noteFunctions(gone, atHead(gone), '');
+      }
     }
+    const deleted = status.filter((s) => s[0] === 'D').map((s) => fwd(s[1]));
+    const movedFrom = (file) => movedSources(file, renamedFrom, deleted).map(atHead);
     for (const f of changed) {
       const skipped = notAFile(path.join(where.dir, f));
       if (skipped) ignore(N(f), `${skipped}: its content is not read`);
       const before = git(where.dir, ['show', `HEAD:${f}`], { allowFail: true });
       const old = before.status === 0 ? before.stdout : null;
       const now = !skipped && fs.existsSync(path.join(where.dir, f)) ? fs.readFileSync(path.join(where.dir, f), 'utf8') : '';
-      if (MANIFEST.test(f)) {
+      const verbed = old === null ? 'added' : 'changed';
+      const kind = risks.classify(f);
+      const isManifest = !kind && manifests.MANIFEST.test(f);
+      const isSchema = !kind && !isManifest && risks.SCHEMA.test(f);
+      const isTest = gates.isTestPath(f);
+      // The URLs that the finding of a manifest already reports.
+      const reported = [];
+      if (kind === 'sensitive') judge(17, true, plannedFile(where.name, f), 'security', `${verbed} the security or permission configuration ${N(f)}`);
+      else if (kind) {
+        const what = `${verbed} the ${kind} file ${N(f)}`;
+        judge(17, false, false, 'security', what);
+        check.push(what);
+      } else if (isManifest) {
         manifestChanged = true;
-        const whole = `changed the dependency manifest ${N(f)}`;
-        if (!skipped && /(^|\/)package\.json$/.test(f)) {
-          const is = packageJson(now);
-          if (!is) {
-            judgeManifest(plannedFile(where.name, f), `${whole}, which is not a JSON object`);
-            continue;
+        if (skipped) judge(15, true, false, 'dependency', `changed the dependency manifest ${N(f)}, which is ${skipped}`);
+        else {
+          const found = manifests.compare(f, N(f), old === null ? movedFrom(f) : [old], now, { strict: !isTest });
+          if (found.broken) broken.push({ file: N(f), why: found.broken });
+          else if (found.findings.length === 0) judge(15, false, false, 'dependency', `${verbed} the dependency manifest ${N(f)}`);
+          for (const x of found.findings) {
+            judge(15, x.risk, approves(x.approve), 'dependency', x.what);
+            // Only what the user is shown: a host in a hidden part of the finding gets its own stop.
+            if (x.risk) reported.push(x.what);
           }
-          const was = packageJson(old || '{}') || {};
-          const a = packageDeps(was);
-          const b = packageDeps(is);
-          for (const [dep, ver] of Object.entries(b)) {
-            if (a[dep] === ver) continue;
-            // The name approves a version of the registry. Another source needs the plan to name it too.
-            judgeManifest(plannedPackage(dep) && (plainVersion(ver) || planBody.includes(String(ver))), `${a[dep] ? 'changed' : 'added'} dependency ${dep}@${ver} in ${N(f)}`);
-          }
-          for (const dep of Object.keys(a)) if (!(dep in b)) judgeManifest(plannedPackage(dep), `removed dependency ${dep} from ${N(f)}`);
-          if (forcedVersions(was) !== forcedVersions(is)) judgeManifest(plannedFile(where.name, f), `changed the overrides, resolutions or patches of ${N(f)}`);
+        }
+      } else if (isSchema) {
+        // Rule 16: an edit of an existing migration, or a new data removal, is the risk.
+        const isMigration = risks.MIGRATION.test(f);
+        const removals = skipped ? [] : risks.newRemovals(old || '', now);
+        // A removal that is only in the rollback function of a new migration is a note. Unknown means no.
+        let rollbackOnly = false;
+        if (removals.length > 0 && old === null && isMigration) {
+          const ranges = risks.rollbackRanges(f, now);
+          rollbackOnly = Boolean(ranges) && removals.every((r) => ranges.some(([from, to]) => r.index >= from && r.index < to));
+        }
+        const base = `${verbed} the schema or migration ${N(f)}`;
+        const isPlanned = plannedFile(where.name, f);
+        if (removals.length > 0 && !rollbackOnly) judge(16, true, isPlanned, 'schema', `${base}, which removes data (${[...new Set(removals.map((r) => r.words))].join(', ')})`);
+        else judge(16, old !== null && isMigration, isPlanned, 'schema', rollbackOnly ? `${base}; it removes data only in its rollback function` : base);
+      } else {
+        if (skipped || LOCKFILE.test(f) || DOC.test(f)) continue;
+        if (isTest) {
+          ignore(N(f), 'a test file: its environment names, hosts and exported names are not read');
           continue;
         }
-        // No package name, or one line that is not understood, approves nothing: only the name of the file does.
-        const names = !skipped && REQUIREMENTS.test(f) ? requirementNames(old || '', now) : null;
-        judgeManifest(Boolean(names && names.length > 0 && names.every((n) => plannedPackage(n, true))) || plannedFile(where.name, f), whole);
-        continue;
       }
-      if (SCHEMA.test(f)) {
-        // 5.2.0: a new migration held two cards whose own paths were `migrations/versions/**`.
-        const cardNamesIt = old === null && (card.paths || []).some((p) => SCHEMA.test(cardsLib.splitPath(p).path.replace(/\*+$/, '')) && cardsLib.outOfScope([N(f)], [p], expertsLib.globToRegExp).length === 0);
-        judge(cardNamesIt || plannedFile(where.name, f), 'schema', `${old === null ? 'added' : 'changed'} the schema or migration ${N(f)}${cardNamesIt ? ' (the paths of the card name this place)' : ''}`);
-        continue;
-      }
-      if (SECURITY.test(f)) { judge(plannedFile(where.name, f), 'security', `${old === null ? 'added' : 'changed'} the security or permission configuration ${N(f)}`); continue; }
-      if (skipped || LOCKFILE.test(f) || DOC.test(f)) continue;
-      if (require('../hooks/lib/gates.js').isTestPath(f)) {
-        ignore(N(f), 'a test file: its environment names, hosts and exported names are not read');
-        continue;
-      }
+      if (skipped || isTest) continue;
       const oldLines = new Set((old || '').split(/\r?\n/));
       const addedText = now.split(/\r?\n/).filter((l) => !oldLines.has(l)).join('\n');
       for (const m of addedText.matchAll(/process\.env\.([A-Z_][A-Z0-9_]*)|process\.env\[['"]([A-Z_][A-Z0-9_]*)['"]\]|os\.environ(?:\.get)?\(?\[?['"]([A-Z_][A-Z0-9_]*)|getenv\(\s*['"]([A-Z_][A-Z0-9_]*)/g)) {
         const v = m[1] || m[2] || m[3] || m[4];
-        add(true, 'env', `reads the environment variable ${v} in ${N(f)}`, v);
+        judge(18, true, planned(v), 'env', `reads the environment variable ${v} in ${N(f)}`);
       }
+      // Rule 19, in every file that is read, also one that is only a note.
       for (const line of addedText.split('\n')) {
-        for (const m of line.matchAll(/https?:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi)) {
-          const host = m[1].toLowerCase();
-          if (/^(localhost|127\.0\.0\.1|example\.(com|org|net))$/.test(host) || host.endsWith('.example.com')) continue;
-          if (IDENTIFIER_HOSTS.test(host) || IDENTIFIER_LINE.test(line)) add(false, 'service', `names ${host} in ${N(f)} as an identifier (a schema dialect, an id or a namespace), not a call`, host);
-          else if (git(where.dir, ['grep', '-q', '-i', '-F', host, 'HEAD'], { allowFail: true }).status !== 0) add(true, 'service', `calls the external host ${host} in ${N(f)}`, host);
+        for (const found of risks.hostsIn(line)) {
+          const { host } = found;
+          if (risks.isLocalHost(host)) continue;
+          if (risks.isIdentifier(line, found)) judge(19, false, false, 'service', `names ${host} in ${N(f)} as an identifier (a schema dialect, an id or a namespace), not a call`);
+          else if (!reported.some((text) => risks.namesHost(text, host)) && !knownInHead(host)) judge(19, true, risks.namesHost(planBody, host), 'service', `calls the external host ${host} in ${N(f)}`);
         }
       }
-      if (old !== null) {
-        const had = commonExports(old);
-        const has = commonExports(now);
-        for (const n of had) if (!has.has(n)) (plannedRemoval(n) ? minor : major).push({ kind: 'interface', what: `removed or renamed the exported name ${n} in ${N(f)}` });
-      }
+      if (!kind && !isManifest && !isSchema) noteFunctions(f, renamedFrom.has(f) ? atHead(renamedFrom.get(f)) : old || '', now);
     }
+    // Rule 15: what a lockfile alone changes is a note.
     for (const f of changed.filter((x) => LOCKFILE.test(x))) {
-      const what = `changed the lockfile ${N(f)}`;
-      if (manifestChanged) judge(manifestPlanned || plannedFile(where.name, f), 'dependency', what);
-      else {
-        minor.push({ kind: 'dependency', what: `${what}, with no manifest change` });
-        ignore(N(f), 'a lockfile with no manifest change in its repository: a note, not a decision');
-      }
+      judge(15, false, false, 'dependency', `changed the lockfile ${N(f)}${manifestChanged ? '' : ', with no manifest change'}`);
+      if (!manifestChanged) ignore(N(f), 'a lockfile with no manifest change in its repository: a note, not a decision');
     }
   }
+  // A list of choices that cannot be read is not an empty one: a major choice in it would pass.
   let declared = [];
-  if (declaredFile && fs.existsSync(path.resolve(cwd, declaredFile))) {
-    try {
-      declared = JSON.parse(fs.readFileSync(path.resolve(cwd, declaredFile), 'utf8').replace(/^﻿/, ''));
-    } catch {
-      declared = [];
-    }
+  if (declaredFile) {
+    declared = JSON.parse(fs.readFileSync(path.resolve(cwd, declaredFile), 'utf8').replace(/^﻿/, ''));
+    if (!Array.isArray(declared)) throw new Error(`the choices of the card in ${declaredFile} are no list`);
   }
-  for (const d of Array.isArray(declared) ? declared : []) {
+  for (const d of declared) {
     if (!d || typeof d.what !== 'string' || !d.what.trim()) continue;
     // A card whose decision the user accepted (`--accept`) declares it again: that one is covered.
     // What code finds is still held against the plan, so a new dependency is still the user's.
     const what = d.what.trim().replace(/\s+/g, ' ');
     if (d.major === true && accepted) minor.push({ kind: 'declared', what: `${what} (covered by the decision the user accepted for this card)` });
-    else (d.major === true ? major : minor).push({ kind: 'declared', what });
+    else judge(21, d.major === true, false, 'declared', what);
   }
   const dedupe = (xs) => xs.filter((x, i) => xs.findIndex((y) => y.what === x.what) === i);
   const unread = ignored.filter((x, i) => ignored.findIndex((y) => y.file === x.file && y.why === x.why) === i);
-  const out = { ok: true, card: card.name, major: dedupe(major), minor: dedupe(minor), ignored: unread };
+  // `check` (a final repair only): the files the review of the fix has to read.
+  const out = { ok: true, card: card.name, major: dedupe(major), minor: dedupe(minor), ignored: unread, ...(broken.length > 0 ? { broken } : {}), ...(fix && check.length > 0 ? { check: [...new Set(check)] } : {}) };
   if (feature) {
-    // The report of the run lists them.
+    // The report of the run lists them. It reads the notes from here, not from the copy of this answer that an agent
+    // passes on: a copy can lose a note or change it.
     logFiles(cwd, checkFeature(feature), card.name, 'decisions check', { ignored: unread });
+    recordNotes(cwd, feature, card.name, { major: out.major, minor: out.minor, check: [...new Set(check)], repair: Boolean(fix) });
     // The handoff reads this, so the next cards see the minor choices too.
     const dir = cardDir(cwd, checkFeature(feature), card.name);
     fs.mkdirSync(dir, { recursive: true });
@@ -1402,6 +1502,11 @@ function acceptDecision(cwd, plan, card) {
   next = cardsLib.setField(next, card.name, 'decision', null);
   const ex = require('./experts.js');
   next = ex.setFrontLine(next, 'confirmed_hash', ex.confirmHash(next));
+  // The record gets the mark of this one line: only a line written here is an accepted decision (lib/confirm.js).
+  const confirmLib = require('../lib/confirm.js');
+  const record = confirmLib.recordOf(next) || {};
+  record.accepted = confirmLib.packed([...confirmLib.unpacked(record.accepted), ...confirmLib.lineHashes([line])]);
+  next = ex.setFrontLine(next, 'confirmed_settings', JSON.stringify(record).replace(/\$/g, '\\u0024'));
   fs.writeFileSync(file, next);
 }
 
@@ -1511,13 +1616,13 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   writePlanField(cwd, plan, card.name, 'parked', `${branch}; ${short}`);
   // A card held for a major decision the plan does not state says so, and the plan holds the decision.
   setStatus(cwd, plan, card.name, `${needsDecision ? 'needs-decision' : 'parked'} ${branch}; ${short}`);
-  // The decision in full (up to 1000 characters): --accept copies it into the plan's Decisions, and a
+  // The decision in full (up to 4000 characters): --accept copies it into the plan's Decisions, and a
   // line cut at 240 accepted half a sentence (2026-11-09, a real run).
   if (needsDecision) {
     // The decision itself, which --accept copies into the plan: never the instructions around it.
     const flat = why.replace(/\s*\r?\n\s*/g, ' ');
     const within = /^cannot be done within the plan: needs decision (.*?); run --resume \S+ --accept to allow it, or change the plan\./i.exec(flat);
-    writePlanField(cwd, plan, card.name, 'decision', (within ? within[1] : flat.replace(/^needs a decision the plan does not state:\s*/i, '')).slice(0, 1000));
+    writePlanField(cwd, plan, card.name, 'decision', (within ? within[1] : flat.replace(/^needs a decision the plan does not state:\s*/i, '')).slice(0, 4000));
   }
   // The run branch gets the plan's new state as its own commit, so the plan there matches git.
   const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} ${needsDecision ? 'needs a decision' : 'parked'}, work on ${branch}`);
@@ -1668,7 +1773,7 @@ function commitPlanFile(cwd, { plan }) {
   if (stateLib.gatesEnabled(process.env)) {
     const verdict = gates.commitGate(require('./experts.js').planCommitEvidence(cwd, file));
     check = gates.checkRecord(verdict);
-    notices = verdict.notices || [];
+    notices = [...(verdict.notices || []), ...(verdict.warnings || [])];
     stateLib.writeCommitStamp(cwd, check);
     if (!verdict.allow) return { ok: false, gate: verdict.missing[0].kind, reason: verdict.reason, check };
   }
@@ -1741,13 +1846,22 @@ function journalCompact(cwd, { feature, card, from }) {
 }
 
 /**
+ * Rule 24: the latest test record of a folder when only its age is against it: it passed, and the files changed after
+ * it. Null when there is none, when the latest run failed, or when it is of the files as they are.
+ */
+function outOfDateRecord(dir, now) {
+  const latest = ['verify.json', 'verify-related.json'].map((name) => jsonFile(path.join(dir, '.ultimate-workflow', name))).filter(Boolean).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+  return latest && latest.passed === true && latest.fingerprint !== now ? latest : null;
+}
+
+/**
  * Commit a finished card. The checks are the commit gates' own predicates (G7: a passing full run
- * covers these exact changes; G6: the experts reviewed them and nothing high-confidence is open),
+ * covers these exact changes; G6: the experts reviewed them and no blocking finding is open),
  * run here before anything is staged, because staging new files changes the fingerprint they are
  * judged on. Then every change except the plugin's folder and the plans is committed, the plan's
  * card entry gets `committed:`, and the handoff is written from the commit.
  */
-function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = false }) {
+function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = false, testReasons = '', retried = false, extraFiles = '' }) {
   if (!plan) throw new Error('card-commit needs --plan');
   holdFolder(cwd, { feature });
   const gates = require('../hooks/lib/gates.js');
@@ -1757,6 +1871,14 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   const card = cardsLib.findCard(planText, name);
   if (!card) throw new Error(`no card "${name}" in ${plan}`);
   checkFeature(feature);
+  // Rule 25: a list of extra files that cannot be read is not an empty list. It is read before anything is staged.
+  let extra = [];
+  if (extraFiles) {
+    extra = jsonFile(path.resolve(cwd, extraFiles));
+    if (!Array.isArray(extra) || !extra.every((x) => x && x.file)) return { ok: false, card: card.name, reason: `the list of extra files (${extraFiles}) is missing or is not a list of files, so nothing is committed: the report must name each extra file of the fix` };
+  }
+  // Rule 24: the one retry is said in the report, also when it is refused again.
+  if (retried) recordNotes(cwd, feature, card.name, { commit: [`${wordsOf(24)}: the test result was out of date, so the tests ran again and the commit was tried one more time`] });
   const branch = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
   if (branch !== `uw/run/${feature}`) return { ok: false, card: card.name, reason: `the run commits only on uw/run/${feature}, and HEAD is ${branch}` };
   // 5.2.0: the card's uncommitted work in the other repositories of the plan. Each needs a passing test record for
@@ -1771,8 +1893,12 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   // neither part can be committed alone.
   const mixed = placesOf(cwd, planText).flatMap((r) => namedIn(r.name, [...heldLib.read(r.dir)].filter(([f, e]) => heldLib.stateOf(r.dir, f) !== e.state).map(([f]) => f)));
   if (mixed.length > 0) return { ok: false, card: card.name, reason: `${mixed.join(', ')} held uncommitted edits before this work and changed since, so the old edits cannot be told apart from the new ones. Commit or discard the file yourself. Nothing was committed in any repository.` };
+
   // Read only when there is another repository: a plan with one repository takes the path it always took.
   const mainEmpty = committing.length > 0 && leftOutOfCommit(cwd, planText, workFiles(cwd).all).keep.length === 0;
+  // Rule 24: what is refused only because its test result is out of date is named in `outOfDate`, for the one retry.
+  const stale = [];
+  let staleRefusal = null;
   if (stateLib.gatesEnabled(process.env)) {
     for (const r of committing) {
       const readRec = (name) => {
@@ -1790,7 +1916,11 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
         needsNone = Boolean(expertsLib.testsEvidence(r.dir).skip);
       } catch {}
       if (!needsNone && !(covers(readRec('verify.json')) || (fullAtEnd && covers(readRec('verify-related.json'))))) {
-        return { ok: false, card: card.name, gate: 'G7', repo: r.name, reason: `Gate G7: no passing test run covers the changes in repository ${r.name}. Run \`verify.js --plan ${fwd(plan)} --repo ${r.name}${fullAtEnd ? '' : ' --full'}\` once, then commit again. Nothing was committed in any repository.` };
+        const refusal = { ok: false, card: card.name, gate: 'G7', repo: r.name, reason: `Gate G7: no passing test run covers the changes in repository ${r.name}. Run \`verify.js --plan ${fwd(plan)} --repo ${r.name}${fullAtEnd ? '' : ' --full'}\` once, then commit again. Nothing was committed in any repository.` };
+        const old = fullAtEnd ? outOfDateRecord(r.dir, now) : null;
+        if (!old) return refusal;
+        stale.push({ repo: r.name, command: old.command });
+        staleRefusal = staleRefusal || refusal;
       }
     }
   }
@@ -1799,23 +1929,51 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   if (mainEmpty) check = { outcome: 'exempt', why: 'no change in the main repository; the other repositories have their own test records', missing: [] };
   else if (stateLib.gatesEnabled(process.env)) {
     // A stale memory index is no reason to refuse: it is regenerated below and committed with the card.
-    const ev = expertsLib.commitEvidence(cwd, path.resolve(cwd, plan), undefined, { card: card.name, stage: 'feature', script: 'verify.js', staleIndexOk: true, deferExperts: true, fullAtEnd });
+    const ev = expertsLib.commitEvidence(cwd, path.resolve(cwd, plan), undefined, { card: card.name, stage: 'feature', script: 'verify.js', staleIndexOk: true, deferExperts: true, run: true, fullAtEnd });
     const g = gates.commitGate(ev);
     check = gates.checkRecord(g);
     stateLib.writeCommitStamp(cwd, check);
+    // What the commit check said beside its verdict goes to the report of the run.
+    const said = [...(g.notices || []), ...(g.warnings || [])].map((w) => String((w && w.text) || w));
+    recordNotes(cwd, feature, card.name, { commit: said });
     // Nobody watches the run: a check that cannot be made parks the card, where by hand it lets the commit through.
     if (g.outcome === 'could-not-check') return { ok: false, card: card.name, gate: 'could-not-check', reason: `could not check this commit: ${g.why}`, check };
     if (!g.allow) {
       const kinds = (g.missing || []).map((m) => m.kind);
-      return { ok: false, card: card.name, gate: kinds.includes('tests') ? 'G7' : kinds.includes('memory') ? 'memory' : kinds.includes('experts') ? 'G6' : 'confirmation', reason: g.reason, check };
+      const old = fullAtEnd && kinds.length === 1 && kinds[0] === 'tests' && ev.tests && ev.tests.command && ev.tests.hash ? outOfDateRecord(cwd, ev.tests.hash) : null;
+      return { ok: false, card: card.name, gate: kinds.includes('tests') ? 'G7' : kinds.includes('memory') ? 'memory' : kinds.includes('experts') ? 'G6' : 'confirmation', reason: g.reason, check, ...(old ? { outOfDate: [...stale, { repo: '', command: old.command }] } : {}) };
     }
-    const stale = Boolean(ev.staleIndex);
-    if (stale) memoryLib.cli(['index', '--root', memoryLib.rootOfPlan(planText) || '.'], cwd, () => {}, (m) => { throw new Error(m); });
+    if (staleRefusal) return { ...staleRefusal, outOfDate: stale };
+    if (ev.staleIndex) {
+      try {
+        memoryLib.cli(['index', '--root', memoryLib.rootOfPlan(planText) || '.'], cwd, () => {}, (m) => { throw new Error(m); });
+      } catch (err) {
+        // Rule 31: a memory problem that cannot be repaired is a warning in the report, and the card is committed.
+        recordNotes(cwd, feature, card.name, { commit: [...said, `${require('../lib/holds.js').rowOf(31).user}: the memory index could not be rebuilt: ${err.message}`] });
+      }
+    }
   }
+  // Also when the main repository has no change of its own to check.
+  if (staleRefusal) return { ...staleRefusal, outOfDate: stale };
   const before = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   // After the gate: the memory index it regenerates is one of the files.
   const sorted = leftOutOfCommit(cwd, planText, workFiles(cwd).all);
   const files = sorted.keep;
+  // Rule 15: a manifest that is not a valid file of its kind is never committed. Code asks here, whatever the run was told.
+  const manifests = require('../lib/manifests.js');
+  const brokenFiles = [{ name: '', dir: cwd, keep: files }, ...committing.map((r) => ({ name: r.name, dir: r.dir, keep: r.sorted.keep }))].flatMap((r) => namedIn(r.name, r.keep.filter((f) => {
+    const full = path.join(r.dir, f);
+    if (!manifests.MANIFEST.test(f) || gates.isTestPath(f) || !fs.existsSync(full) || notAFile(full)) return false;
+    return Boolean(manifests.brokenByChange(f, textsBefore(r.dir, f), fs.readFileSync(full, 'utf8')));
+  })));
+  if (brokenFiles.length > 0) return { ok: false, card: card.name, reason: `${brokenFiles.join(', ')}: the dependency manifest is broken, so it is not committed. Repair it. Nothing was committed in any repository.` };
+  // Rule 24: the tests of the retry ran after the checks of rules 15 to 20, and a test run can write a file. Code judges
+  // what this commit takes once more. The notes of the first check stay: no feature is given, so nothing is rewritten.
+  if (retried) {
+    const takes = [...files, ...committing.flatMap((r) => namedIn(r.name, r.sorted.keep))];
+    const { major } = detectDecisions(cwd, { plan, card: card.name, files: takes });
+    if (major.length > 0) return { ok: false, card: card.name, major, reason: `needs a decision the plan does not state:\n${major.map((d) => `- ${d.kind}: ${d.what}`).join('\n')}` };
+  }
   const lists = (key) => [...sorted[key], ...elsewhere.flatMap((r) => namedIn(r.name, r.sorted[key]))];
   const dropped = [...lists('held').map((f) => `${f} (uncommitted, held back)`), ...lists('volatile').map((f) => `${f} (volatile)`), ...lists('artifacts').map((f) => `${f} (written by a test run)`)];
   // The artifacts are deleted, and nothing that is left out stays staged. A file record that cannot be read stops here.
@@ -1831,13 +1989,19 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   // are not one step: when a later one fails, nothing is undone, and the answer says which repository has a commit.
   const done = [];
   const has = () => (done.length ? ` Already committed, and not undone: ${done.map((d) => `repository ${d.repo} ${d.commit}`).join(', ')}.` : '');
+  // Rule 12: each changed test is found in what each commit takes, while it is staged.
+  const testChanges = [];
+  const findTestChanges = (places) => testChanges.push(...testChangesOf(cwd, { card: card.name, feature, places, reasonsFile: testReasons }));
   for (const r of committing) {
     const was = git(r.dir, ['rev-parse', 'HEAD']).stdout.trim();
     stage(r.dir, r.sorted.keep);
+    findTestChanges([r]);
     const c = spawnSync('git', ['commit', '-q', '-F', '-'], { cwd: r.dir, input: `${msg}\nMain repository: ${fwd(path.relative(r.dir, cwd))}`, encoding: 'utf8' });
     if (c.status !== 0) return { ok: false, card: card.name, reason: `git commit failed in repository ${r.name}: ${(c.stderr || c.stdout || '').trim().split(/\r?\n/)[0]}.${has()}`, ...(done.length ? { partial: done } : {}) };
     const is = git(r.dir, ['rev-parse', 'HEAD']).stdout.trim();
     done.push({ repo: r.name, dir: fwd(r.dir), commit: is.slice(0, 12), range: `${was}..${is}` });
+    // At once: what this repository holds now is on record, also when a later commit fails.
+    recordTestChanges(cwd, feature, testChanges);
   }
   // The plan goes into the card's own commit with the card's new status (and every earlier card's
   // sha, written after their commits), so the plan on the run branch matches git. A commit cannot
@@ -1848,6 +2012,7 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   // A card held for a decision and then done within the plan: the decision was not taken.
   if (card.decision) writePlanField(cwd, plan, card.name, 'decision', null);
   stage(cwd, files);
+  findTestChanges([{ name: '', dir: cwd }]);
   const planRel = fwd(path.relative(cwd, path.resolve(cwd, plan)));
   if (git(cwd, ['check-ignore', '-q', '--', planRel], { allowFail: true }).status !== 0) git(cwd, ['add', '--', planRel], { allowFail: true });
   // A card that changed only another repository, in a project whose plan is not in git: nothing is staged here.
@@ -1857,6 +2022,7 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
     if (commit.status !== 0) return { ok: false, card: card.name, reason: `git commit failed${done.length ? ' in the main repository' : ''}: ${(commit.stderr || commit.stdout || '').trim().split(/\r?\n/)[0]}.${has()}`, ...(done.length ? { partial: done } : {}) };
   }
   const after = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  recordTestChanges(cwd, feature, testChanges);
   // The plan's card line holds the commit of each repository: `committed: 1a2b3c4 demo=5d6e7f8`.
   // With nothing staged here, HEAD is the commit before this card: the card has no commit in the main repository, and
   // its line names only the repositories that have one.
@@ -1866,7 +2032,9 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   const removed = lists('removed');
   logFiles(cwd, feature, card.name, 'commit', { held: lists('held'), volatile: lists('volatile'), removed });
   const h = handoff(cwd, { card: card.name, feature, range: `${before}..${after}`, claimed, others: done });
-  return { ok: true, card: card.name, commit: mine, files: h.files, handoff: h.handoff, missingClaims: h.missingClaims, check, ...(dropped.length ? { dropped } : {}), ...(removed.length ? { removed } : {}), ...(done.length ? { repos: done.map((d) => ({ repo: d.repo, commit: d.commit })) } : {}) };
+  // Rule 25: the extra files of a fix of the full run, each with its reason, on record for the report and the review.
+  recordExtraFiles(cwd, feature, extra);
+  return { ok: true, card: card.name, commit: mine, files: h.files, handoff: h.handoff, missingClaims: h.missingClaims, check, ...(extra.length ? { extraFiles: extra } : {}), ...(testChanges.length ? { testChanges } : {}),...(dropped.length ? { dropped } : {}), ...(removed.length ? { removed } : {}), ...(done.length ? { repos: done.map((d) => ({ repo: d.repo, commit: d.commit })) } : {}) };
 }
 
 /** Create uw/run/<feature> from the current tip and check it out; reuse it when HEAD is already on it. */
@@ -1908,7 +2076,7 @@ function fullProven(dir) {
   }
 }
 
-function runState(cwd, { feature, record, review, harvest, harvestBranch: branch, open, intend }) {
+function runState(cwd, { feature, record, review, harvest, harvestBranch: branch, open, intend, holdReview = '' }) {
   const file = path.join(runDir(cwd, feature), 'run.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim().slice(0, 12);
@@ -1927,6 +2095,14 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
     write({ harvestBranch: intend });
     return { ok: true, head, harvestBranch: intend };
   }
+  // A complete review that only blocking findings keep from being recorded is saved. A resume on the same committed work
+  // records it again and does not review again: a dismissal is keyed on the words of a finding, and a new review words it
+  // in a new way.
+  if (holdReview) {
+    const held = JSON.parse(fs.readFileSync(path.resolve(cwd, holdReview), 'utf8'));
+    write({ heldReview: { ...held, head, repoHeads } });
+    return { ok: true, head };
+  }
   // The harvest branches of this feature still open (not merged away or deleted): a later harvest is told them.
   const openHarvests = openHarvestBranches(cwd, feature);
   if (record) {
@@ -1935,7 +2111,7 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
     // findings were still open. An old run.json that holds `pendingFindings` keeps the field; nothing reads it any more.
     const reviewed = review || both ? { head, at: new Date().toISOString(), open: Number.isInteger(Number(open)) && open !== undefined && open !== '' ? Number(open) : 0 } : saved.reviewed;
     const next = { ...(review || both ? { reviewedHead: head, reviewed, ...(Object.keys(repoHeads).length ? { repoHeads } : {}) } : {}), ...(harvest || both ? { harvestedHead: head } : {}), harvestBranch: branch || saved.harvestBranch || '' };
-    write(next);
+    write({ ...next, ...(review || both ? { heldReview: undefined } : {}) });
     return { ok: true, head, ...(Object.keys(repoHeads).length ? { repoHeads, reposMoved: review || both ? false : reposMoved } : {}), reviewedHead: next.reviewedHead || saved.reviewedHead || '', reviewed: next.reviewed || saved.reviewed || null, harvestedHead: next.harvestedHead || saved.harvestedHead || '', harvestBranch: next.harvestBranch, openHarvests };
   }
   // A resume that commits no card still owes the full run when no pass covers the work as it is, and the review of this
@@ -1944,7 +2120,16 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
   const places = [{ name: '', dir: cwd }, ...Object.entries(saved.repos || {}).map(([name, r]) => ({ name, dir: r.dir }))];
   const held = heldIn(places);
   const fullOwed = held.length > 0 || !places.every((r) => fullProven(r.dir));
-  return { ok: true, head, held, fullOwed, reviewCurrent: sameWork(cwd, saved.reviewedHead), ...(Object.keys(repoHeads).length ? { repoHeads, reposMoved } : {}), reviewedHead: saved.reviewedHead || '', harvestedHead: saved.harvestedHead || '', harvestBranch: saved.harvestBranch || '', reviewed: saved.reviewed || null, openHarvests };
+  const flags = reviewRecordLines(cwd, feature);
+  // The saved review stands only for the committed work it read. Its lane goes to a file that `record` reads.
+  const saw = saved.heldReview;
+  let heldReview = null;
+  if (saw && saw.lane && sameWork(cwd, saw.head) && Object.keys(repoHeads).every((n) => repoHeads[n] === (saw.repoHeads || {})[n])) {
+    const laneFile = path.join(runDir(cwd, feature), 'review-held-lane.json');
+    fs.writeFileSync(laneFile, `${JSON.stringify({ ok: true, expertLane: saw.lane }, null, 1)}\n`);
+    heldReview = { laneFile: rel(cwd, laneFile), lane: saw.lane, findings: saw.findings || [], unverified: saw.unverified || [], experts: saw.experts || [], range: saw.range || '' };
+  }
+  return { ok: true, head, held, ...(heldReview ? { heldReview } : {}), ...(flags.length ? { flags } : {}), fullOwed, reviewCurrent: sameWork(cwd, saved.reviewedHead),...(Object.keys(repoHeads).length ? { repoHeads, reposMoved } : {}), reviewedHead: saved.reviewedHead || '', harvestedHead: saved.harvestedHead || '', harvestBranch: saved.harvestBranch || '', reviewed: saved.reviewed || null, openHarvests };
 }
 
 /**
@@ -2011,7 +2196,7 @@ function harvestBranch(cwd, { feature, from }) {
   runState(cwd, { feature, intend: branch });
   // Merging a second harvest branch can conflict in the generated block of memory.md.
   if (steps.some((s) => Object.keys(s.files).some((f) => /(^|\/)memory\.md$/.test(f)))) {
-    steps[steps.length - 1].note = 'If merging this branch conflicts in memory.md, take either side, run `node experts/experts.js memory index`, and commit.';
+    steps[steps.length - 1].note = 'If merging this branch conflicts in memory.md, take either side, run `' + SELF + ' memory index`, and commit.';
   }
   const dir = runDir(cwd, feature);
   fs.mkdirSync(dir, { recursive: true });
@@ -2038,32 +2223,206 @@ function harvestBranch(cwd, { feature, from }) {
   return { ok: true, branch, commits };
 }
 
+// ---- the one report writer: every note, warning and flag of a run ----
+
+const notesFile = (cwd, feature) => path.join(runDir(cwd, feature), 'decision-notes.json');
+
+/** What the checks recorded for each card: `{ <card>: { major, minor, check, commit } }`; empty when there is no record. */
+function readNotes(cwd, feature) {
+  let text;
+  try {
+    text = fs.readFileSync(notesFile(cwd, feature), 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+    throw err;
+  }
+  return JSON.parse(text);
+}
+
+/** Each entry once, the earlier ones first. */
+const eachOnce = (list) => [...new Map(list.map((x) => [JSON.stringify(x), x])).values()];
+
 /**
- * The plan's claims, measured before the tests are confirmed (lib/claims.js): each card's context pack
- * against the budget, and each `measure:` line of the plan with the size now, the room left and the
- * cards that write under its glob. `stop` is true when the user has to look before confirming: a line
- * that was not understood, a claim that fails, a pack over its budget or a card whose pack has a problem.
+ * The latest decisions check of a card replaces its earlier one; the notes of its commit checks add up. So do those of a
+ * final repair: its key starts again in each session, and the notes of an earlier committed repair stay.
  */
-function claimsCheck(cwd, { plan, feature }) {
-  if (!plan) throw new Error('claims needs --plan');
-  const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
-  const name = feature || path.basename(plan).replace(/^PLAN-/i, '').replace(/\.md$/i, '');
-  const cards = cardsLib.parseCards(planText);
-  const packs = cards.map((c) => {
-    try {
-      const p = pack(cwd, { plan, card: c.name, feature: name });
-      return p.ok ? { card: c.name, tokens: p.tokens, budget: p.budget, overBudget: p.overBudget } : { card: c.name, problem: p.reason };
-    } catch (err) {
-      return { card: c.name, problem: err.message };
+function recordNotes(cwd, feature, card, { major, minor, check, commit, repair }) {
+  if (commit && commit.length === 0) return;
+  const all = readNotes(cwd, feature);
+  const own = all[card] || {};
+  const judged = !minor ? {} : repair ? { major: eachOnce([...(own.major || []), ...(major || [])]), minor: eachOnce([...(own.minor || []), ...minor]), check: eachOnce([...(own.check || []), ...(check || [])]), repair } : { major, minor, check };
+  all[card] = { ...own, ...judged, ...(commit ? { commit: [...new Set([...(own.commit || []), ...commit])] } : {}) };
+  fs.mkdirSync(runDir(cwd, feature), { recursive: true });
+  // Whole or not at all, as the file record.
+  const next = `${notesFile(cwd, feature)}.next`;
+  fs.writeFileSync(next, `${JSON.stringify(all, null, 1)}\n`);
+  fs.renameSync(next, notesFile(cwd, feature));
+}
+
+/**
+ * Text the report did not write (a note, a test name, a finding, a file name), made inert: one line, so it starts no
+ * heading, fence or bold line, and with no live HTML opener, code span, fence, link or image, so it hides nothing below
+ * it and loads nothing.
+ */
+const oneLine = (value) => String(value === undefined || value === null ? '' : value).split(UNICODE_BREAKS).join('\n').replace(/\s*[\r\n]+\s*/g, ' ');
+const inert = (value) => oneLine(value)
+  // First: a backslash that the text already holds would cancel the escape that follows it.
+  .replace(/\\/g, '\\\\')
+  .replace(/</g, '&lt;')
+  .replace(/`/g, '\\`')
+  // Every square bracket, so that no link and no image is made, in any of their forms: a preview loads an image.
+  .replace(/[[\]]/g, '\\$&')
+  .replace(/~~~/g, '\\~\\~\\~');
+/** Such a text as a code span. */
+const codeSpan = (value) => `\`${oneLine(value).replace(/`/g, "'")}\``;
+/** The words the user reads for a rule, from its row in lib/holds.js. */
+const wordsOf = (rule) => require('../lib/holds.js').rowOf(rule).user;
+
+/** The warnings that the run sent as notices (a context pack over its budget, a mistyped setting), one entry each. */
+function warningNotices(cwd, feature) {
+  const out = [];
+  try {
+    for (const line of fs.readFileSync(path.join(runDir(cwd, feature), 'notifications.jsonl'), 'utf8').split('\n').filter(Boolean)) {
+      const n = JSON.parse(line);
+      if (n.kind === 'warning' || n.kind === 'over-budget') out.push(`- ${n.card ? `card ${inert(n.card)}: ` : ''}${n.kind}: ${inert(n.reason)}`);
     }
-  });
-  const globRe = require('./experts.js').globToRegExp;
-  const measures = claimsLib.measureAll(planText, path.resolve(cwd), cards, (paths, file) => cardsLib.covers(paths, file, globRe));
-  const overBudget = packs.filter((p) => p.overBudget).map((p) => p.card);
-  const packProblems = packs.filter((p) => p.problem).map((p) => p.card);
-  const notUnderstood = measures.filter((m) => !m.understood).length;
-  const failing = measures.filter((m) => m.understood && !m.passing).length;
-  return { ok: true, plan: fwd(plan), packs, overBudget, packProblems, measures, notUnderstood, failing, stop: notUnderstood + failing + packProblems.length > 0 };
+  } catch (err) {
+    // No notice yet is no fault. A record that cannot be read is said in the report, and the report is still written.
+    if (err.code !== 'ENOENT') out.push(`- the notices of the run could not be read, so their warnings are missing here: ${inert(err.message)}`);
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * What the report says about the plan of the run: that it is light work the user was not asked to confirm (rule 1), and
+ * what changed in it since it was confirmed (rule 8). The plan is the one run-start recorded, else the feature's own.
+ */
+function planNotes(cwd, feature) {
+  let name = `PLAN-${feature}.md`;
+  try {
+    name = JSON.parse(fs.readFileSync(path.join(runDir(cwd, feature), 'run.json'), 'utf8')).plan || name;
+  } catch (err) {
+    if (err.code !== 'ENOENT') return [`- the record of the run could not be read, so the changes of the plan are not listed: ${inert(err.message)}`];
+  }
+  let text;
+  try {
+    text = fs.readFileSync(path.resolve(cwd, name), 'utf8');
+  } catch (err) {
+    return err.code === 'ENOENT' ? [] : [`- the plan could not be read, so its changes are not listed: ${inert(err.message)}`];
+  }
+  const confirmLib = require('../lib/confirm.js');
+  const ex = require('./experts.js');
+  const out = [];
+  // The old failures code records are at the top of the report, so their count is no change the user has to look for.
+  const changedSettings = ex.settingsChanged(text).filter((k) => !/^known_failures(@|$)/.test(k));
+  if (confirmLib.isLight(text)) {
+    const asked = (require('../hooks/lib/state.js').parseFrontMatter(text).data || {}).plan_confirmed === true;
+    out.push(`- ${wordsOf(1)}: ${asked ? '' : 'not asked. '}The plan says \`tier: light\`: the agent judged the work small`);
+  }
+  const record = confirmLib.recordOf(text);
+  if (!record) return out;
+  const lines = ex.confirmedLines(text);
+  const changes = record.parts ? confirmLib.partChanges(record.parts, confirmLib.partsOf(lines)) : [];
+  if (record.testsSeen && record.testsSeen !== confirmLib.testsHash(lines)) changes.push('the test plan changed, and code confirmed it again');
+  changes.push(...changedSettings.map((k) => `the setting ${k} changed`));
+  return [...out, ...changes.map((c) => `- ${wordsOf(8)}: ${inert(c)}`)];
+}
+
+/** The work a restart saved to a side branch (rule 7), one entry for each save. */
+function savedNotes(cwd, feature) {
+  let saved = [];
+  try {
+    saved = JSON.parse(fs.readFileSync(savedFile(cwd, feature), 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') return [`- ${wordsOf(7)}: the record of the saved work could not be read, so look for the branches uw/saved/: ${inert(err.message)}`];
+  }
+  return saved.map((s) => `- ${wordsOf(7)}: uncommitted work was saved on ${codeSpan(s.branch)} before a restart (${s.files.length} file${s.files.length === 1 ? '' : 's'}: ${inert(s.files.slice(0, 10).join(', '))}${s.files.length > 10 ? ', ...' : ''})`);
+}
+
+/**
+ * The tests that failed before the work (rule 9), from the record of each repository of the run, for the top of the
+ * report. A record of another plan says nothing about this run.
+ */
+function oldFailures(cwd, feature) {
+  let run = {};
+  try {
+    run = JSON.parse(fs.readFileSync(path.join(runDir(cwd, feature), 'run.json'), 'utf8'));
+  } catch { /* a report with no run record names the main folder only */ }
+  const plan = path.basename(String(run.plan || `PLAN-${feature}.md`));
+  const places = [{ name: '', dir: cwd }, ...Object.entries(run.repos || {}).map(([name, r]) => ({ name, dir: r.dir }))];
+  const out = [];
+  for (const place of places) {
+    const record = jsonFile(path.join(place.dir, '.ultimate-workflow', 'baseline.json'));
+    if (!record || record.accepted !== true || !Array.isArray(record.failures) || (record.plan && record.plan !== plan)) continue;
+    out.push(...record.failures.map((n) => `- ${wordsOf(9)}: ${place.name ? `${inert(place.name)}: ` : ''}${inert(n)}`));
+  }
+  return out;
+}
+
+/** The section of the notes, warnings and flags, from the records of the run folder and from the result of the run. */
+function notesPart(cwd, r, cards) {
+  const { KIND_RULES } = require('../lib/holds.js');
+  const out = [];
+  let recorded = {};
+  try {
+    recorded = readNotes(cwd, r.feature);
+  } catch (err) {
+    out.push(`- the record of the notes could not be read, so the notes below are only those of the result: ${inert(err.message)}`);
+  }
+  // Rule 18: a new environment variable has a heading of its own, for the user to check before the release.
+  const release = [];
+  // The record of the check wins over the result: the result holds what an agent copied.
+  for (const name of [...new Set([...cards.map((c) => c.card), ...Object.keys(recorded)])]) {
+    const own = recorded[name] || {};
+    const told = cards.filter((c) => c.card === name).map((c) => c.decisions || {});
+    const seen = new Set();
+    for (const level of ['major', 'minor']) {
+      for (const d of own[level] || told.flatMap((t) => t[level] || [])) {
+        const key = JSON.stringify([d.kind, d.what]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const words = Object.hasOwn(KIND_RULES, d.kind) ? `${wordsOf(KIND_RULES[d.kind])}: ` : '';
+        const into = level === 'minor' && d.kind === 'env' ? release : out;
+        into.push(`- ${own.repair ? 'final repair' : 'card'} ${inert(name)}: ${words}${level === 'major' ? 'needs your decision, ' : ''}${inert(d.kind)}: ${inert(d.what)}`);
+      }
+    }
+    for (const w of own.commit || []) out.push(`- card ${inert(name)}: commit check: ${inert(w)}`);
+  }
+  out.push(...savedNotes(cwd, r.feature));
+  out.push(...planNotes(cwd, r.feature));
+  out.push(...warningNotices(cwd, r.feature));
+  for (const c of r.verifyPassedFirst || []) for (const t of c.tests || []) out.push(`- card ${inert(c.card)}: ${wordsOf(10)}: ${inert(t)}`);
+  // The flags and test changes, from the records of the run folder (also those of earlier sessions) and from the result.
+  let log = [];
+  try {
+    log = readLog(cwd, r.feature);
+  } catch (err) {
+    out.push(`- the record of the flags could not be read, so the flags below are only those of the result: ${inert(err.message)}`);
+  }
+  const changes = readTestChanges(cwd, r.feature);
+  if (changes.problem) out.push(`- the record of the test changes could not be read, so the list below can miss some: ${inert(changes.problem)}`);
+  for (const f of [...log.filter((d) => FLAG_KINDS.includes(d.kind) || d.kind === 'input'), ...(r.flags || [])]) out.push(`- card ${inert(f.card)}: ${wordsOf(LOG_RULES[f.kind])}: ${inert(f.text)}`);
+  for (const c of [...changes.entries, ...(r.testChanges || [])]) out.push(`- card ${inert(c.card)}: ${wordsOf(12)}: ${testChangeText(c, inert)}`);
+  const extra = readExtraFiles(cwd, r.feature);
+  if (extra.problem) out.push(`- the record of the extra files of the fix could not be read, so the list below can miss some: ${inert(extra.problem)}`);
+  out.push(...extra.entries.map((x) => `- ${wordsOf(25)}: ${extraText(x, inert)}`));
+  for (const c of r.testCorrections || []) {
+    const tests = (c.corrected || []).length ? c.corrected : [{ test: 'the tests of the card' }];
+    for (const t of tests) out.push(`- card ${inert(c.card)}: ${wordsOf(12)}: ${inert(t.test)}${t.verdict ? ` (${inert(t.verdict)})` : ''}; reason: ${inert(t.why || 'no reason given')}`);
+    if ((c.counted || []).length) out.push(`- card ${inert(c.card)}: counted before and after the test change: ${inert(c.counted.join(', '))}`);
+  }
+  for (const c of r.leftOut || []) for (const item of c.items || []) out.push(`- card ${inert(c.card)}: left out: ${inert(item)}`);
+  const decision = (where, d) => `- ${where}: ${d.major ? `${wordsOf(KIND_RULES.declared)}: ` : ''}${inert(d.what)}`;
+  for (const d of (r.review && r.review.decisions) || []) out.push(decision('review fix', d));
+  const full = r.fullSuite || {};
+  if (full.text && full.text !== 'Full suite: passed') out.push(`- ${inert(full.text)}`);
+  for (const run of full.runs || []) {
+    for (const t of run.unstable || []) out.push(`- full suite: unstable, it failed one time and passed the next: ${inert(t)}`);
+    for (const said of [run.note, run.reason, run.fix && run.fix.reason]) if (said) out.push(`- full suite: ${inert(said)}`);
+    for (const d of (run.fix && run.fix.decisions) || []) out.push(decision('fix of the full run', d));
+  }
+  for (const f of r.uncommittedEdits || []) out.push(`- ${wordsOf(27)}: ${codeSpan(f)}`);
+  return ['## Notes, warnings and flags', '',...(out.length ? [...new Set(out)] : ['- none']), ...(release.length ? ['', '## Check before release', '', ...new Set(release)] : [])];
 }
 
 /**
@@ -2087,7 +2446,21 @@ function runReport(cwd, { result: resultFile, out = '' }) {
   const cost = runRules.cardTokens([...(r.cards || []), r.fixupCard].filter(Boolean).map((c) => c.card), agentRows);
   const runTotal = typeof wrapper.totalTokens === 'number' && wrapper.totalTokens > 0 ? wrapper.totalTokens : null;
   const cell = (v) => (typeof v === 'number' && v > 0 ? String(v) : 'unknown');
-  const row = (c) => `| ${c.card} | ${c.title || ''} | ${c.status} | ${[c.commit, ...(c.repos || []).map((x) => `${x.repo} ${x.commit}`)].filter(Boolean).join(', ') || c.branch || ''} | ${cell(c.pack && c.pack.tokens)} | ${cell(cost[c.card] && cost[c.card].tokens)} | ${cell(cost[c.card] && cost[c.card].cacheRead)} | ${String(c.reason || (c.build ? `${c.build.rounds} round(s)${c.superseded ? `; ran again within the plan, the held work on ${c.superseded} is superseded (kept for reference, delete it when done)` : ''}` : '')).replace(/\|/g, '/').replace(/\s*\r?\n\s*/g, ' ')} |`;
+  const column = (v) => inert(v).replace(/\|/g, '/');
+  const note = (c) => c.reason || (c.build ? `${c.build.rounds} round(s)${c.superseded ? `; ran again within the plan, the held work on ${c.superseded} is superseded (kept for reference, delete it when done)` : ''}` : '');
+  const row = (c) => `| ${column(c.card)} | ${column(c.title)} | ${column(c.status)} | ${column([c.commit, ...(c.repos || []).map((x) => `${x.repo} ${x.commit}`)].filter(Boolean).join(', ') || c.branch)} | ${cell(c.pack && c.pack.tokens)} | ${cell(cost[c.card] && cost[c.card].tokens)} | ${cell(cost[c.card] && cost[c.card].cacheRead)} | ${column(note(c))} |`;
+  const finding = (f, mark = '') => `- [${mark}confidence ${inert(f.confidence || 'unknown')}, severity ${inert(f.severity || 'unknown')}] ${inert(f.lens)}: ${inert(f.file)}:${inert(f.line)} ${inert(f.what)}${f.dismissed ? ` (dismissed by the user: ${inert(f.dismissed)})` : /^[0-9a-f]{10}$/.test(f.id || '') && !fixedIn.has(sameFinding(f)) ? ` (blocking, from a general review lens. To leave it open, the user gives the reason: ${codeSpan(`${SELF} resolve --id ${f.id} --reason "<the reason>"`)})` : ''}`;
+  // What each finding of the branch is now: fixed by a commit of the run, or open, and then whether it blocks (rule 30).
+  const sameFinding = (f) => `${f.file}|${f.line}|${f.what}`;
+  const fixedIn = new Map(((r.review && r.review.fixed) || []).map((f) => [sameFinding(f), f.commit]));
+  const stateText = (f) => {
+    if (fixedIn.has(sameFinding(f))) return ` Fixed in commit ${inert(fixedIn.get(sameFinding(f)))}.`;
+    if (f.dismissed) return '';
+    return blocking(f) ? ' Open. It blocks the merge.' : ' Open. It does not block the merge.';
+  };
+  const findingsOf = (v) => [...((v && v.findings) || []).map((f) => `${finding(f)}${stateText(f)}`), ...((v && v.unverified) || []).map((f) => `${finding(f, 'unverified, ')}${stateText(f)}`)];
+  const stillOpen = [...new Map([r.review, r.fixupReview].flatMap((v) => [...((v && v.findings) || []), ...((v && v.unverified) || [])]).filter((f) => !fixedIn.has(sameFinding(f))).map((f) => [sameFinding(f), f])).values()];
+  const openLine = `Open findings: ${stillOpen.length}. Of them, ${stillOpen.filter((f) => !f.dismissed && blocking(f)).length} block the merge: only a finding of high confidence and high severity blocks, or one with a value that is missing.`;
   const warningsFile = path.join(runDir(cwd, r.feature), 'memory-warnings.json');
   const memoryWarnings = fs.existsSync(warningsFile) ? JSON.parse(fs.readFileSync(warningsFile, 'utf8')) : [];
   const agentDecisions = readLog(cwd, r.feature);
@@ -2096,50 +2469,55 @@ function runReport(cwd, { result: resultFile, out = '' }) {
   // 5.2.0: the other repositories the run committed in. The branch there is the user's to merge too, and the first
   // real run with two repositories named only the main one.
   const alsoIn = [...new Set(all.filter((c) => c.status === 'committed').flatMap((c) => (c.repos || []).map((x) => x.repo)).filter(Boolean))];
+  const old = oldFailures(cwd, r.feature);
   const lines2 = [
-    `# Run report: ${r.feature}`,
+    `# Run report: ${inert(r.feature)}`,
     '',
-    `Branch \`${r.branch}\` from ${String(r.base || '').slice(0, 12)}. ${r.summary || ''}`,
-    ...(alsoIn.length ? ['', `The run also committed on \`${r.branch}\` in the ${alsoIn.length === 1 ? 'repository' : 'repositories'} ${alsoIn.join(', ')}: merge that branch there too.`] : []),
-    ...(r.stopped ? ['', `**The run stopped:** ${r.stopped}`] : []),
+    `Branch ${codeSpan(r.branch)} from ${inert(String(r.base || '').slice(0, 12))}. ${inert(r.summary)}`,
+    ...(alsoIn.length ? ['', `The run also committed on ${codeSpan(r.branch)} in the ${alsoIn.length === 1 ? 'repository' : 'repositories'} ${inert(alsoIn.join(', '))}: merge that branch there too.`] : []),
+    ...(r.stopped ? ['', `**The run stopped:** ${inert(r.stopped)}`] : []),
     '',
-    ...((r.uncommittedEdits || []).length ? [`**Do not merge this branch yet.** Edits of a fix are uncommitted in the working tree, and no commit holds them: ${r.uncommittedEdits.map((f) => `\`${f}\``).join(', ')}. Commit or discard them, then run \`/ultimate-workflow:feature --resume\`.`, ''] : []),
-    `**${r.reviewedText || (r.reviewed ? `Reviewed by the experts at ${r.reviewed.head}: ${r.reviewed.open} findings open` : 'NOT REVIEWED: the run result says nothing about a review')}.**${(r.uncommittedEdits || []).length ? '' : r.reviewed ? ` Before merging: ${(r.reviewed.ranges || []).length ? r.reviewed.ranges.map((x) => `\`node experts/experts.js check --range ${x}\``).join(' and ') : '`node experts/experts.js check --range <base>..<head>`'}.` : ' Do not merge this branch until it is reviewed: `/ultimate-workflow:feature --resume`, or `/ultimate-workflow:review`.'}`,
+    ...((r.uncommittedEdits || []).length ? [`**Do not merge this branch yet.** Edits of a fix are uncommitted in the working tree, and no commit holds them: ${r.uncommittedEdits.map(codeSpan).join(', ')}. Commit or discard them, then run \`/ultimate-workflow:feature --resume\`.`, ''] : (r.notReady || []).length ? [`**Do not merge this branch yet.** ${r.notReady.map(inert).join('; ')}. Run \`/ultimate-workflow:feature --resume\`.`, ''] : []),
+    `**${inert(r.reviewedText || (r.reviewed ? `Reviewed by the experts at ${r.reviewed.head}: ${r.reviewed.open} findings open` : 'NOT REVIEWED: the run result says nothing about a review'))}.**${(r.uncommittedEdits || []).length || (r.notReady || []).length ? '' : r.reviewed ?` Before merging: ${(r.reviewed.ranges || []).length ? r.reviewed.ranges.map((x) => codeSpan(`${SELF} check --range ${x}`)).join(' and ') : codeSpan(`${SELF} check --range <base>..<head>`)}.` : ' Do not merge this branch until it is reviewed: `/ultimate-workflow:feature --resume`, or `/ultimate-workflow:review`.'}`,
     '',
+    ...(old.length ? ['These tests are not run to green, and a full run passes while only they fail:', '', ...old, ''] : []),
     '| Card | Title | Outcome | Commit or branch | Pack (est.) | Tokens | Cache read | Note |',
     '|---|---|---|---|---|---|---|---|',
     ...unique.map(row),
     '',
     // Pack is the estimated size of the card's context pack, in tokens. Tokens is what the card's agents used.
     `Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens is what the card's own agents used (its fix round included), without cache reads where the host reports them apart. ${runTotal ? `The run used ${runTotal} tokens in all (from the Workflow result), the review, the harvest and the run's own steps included.` : "The run's total tokens are unknown: the Workflow result gave none."}`,
-    ...((r.earlier || []).length ? ['', `Before this run: ${r.earlier.map((e) => `${e.card} ${e.status}`).join(', ')}.`] : []),
+    ...((r.earlier || []).length ? ['', `Before this run: ${inert(r.earlier.map((e) => `${e.card} ${e.status}`).join(', '))}.`] : []),
     // What needs the user, with the command for each: a held card is never only a row in the table.
-    ...(unique.some((c) => c.action) ? ['', '## Needs you', '', ...unique.filter((c) => c.action).flatMap((c) => [`- ${c.card} (${c.status}): ${String(c.reason || '').replace(/\r?\n/g, ' ')}`, `  Run: \`${c.action}\``])] : []),
+    ...(unique.some((c) => c.action) ? ['', '## Needs you', '', ...unique.filter((c) => c.action).flatMap((c) => [`- ${inert(c.card)} (${inert(c.status)}): ${inert(c.reason)}`, `  Run: ${codeSpan(c.action)}`])] : []),
+    '',
+    ...notesPart(cwd, r, unique),
     '',
     '## Claims',
     '',
-    ...(unique.filter((c) => c.missingClaims && c.missingClaims.length).map((c) => `- ${c.card}: claimed but not in the diff: ${c.missingClaims.join(', ')}`)),
+    ...(unique.filter((c) => c.missingClaims && c.missingClaims.length).map((c) => `- ${inert(c.card)}: claimed but not in the diff: ${inert(c.missingClaims.join(', '))}`)),
     ...(unique.some((c) => c.missingClaims && c.missingClaims.length) ? [] : ['- none']),
     '',
     ...filesPart(cwd, r.feature),
     '',
     '## Decisions made by the agent',
     '',
-    // A note may hold a heading line: indent the continuation lines so it stays one entry of this section.
-    ...(agentDecisions.length ? agentDecisions.map((d) => `- card ${d.card}, round ${d.round}, ${d.kind}: ${d.text.replace(/\r?\n/g, '\n  ')}`) : ['- none']),
+    ...(agentDecisions.length ? agentDecisions.map((d) => `- card ${inert(d.card)}, round ${inert(d.round)}, ${inert(d.kind)}: ${Object.hasOwn(LOG_RULES, d.kind) ? `${wordsOf(LOG_RULES[d.kind])}: ` : ''}${inert(d.text)}`) : ['- none']),
     '',
     '## Review',
     '',
-    r.review && r.review.ran ? `${(r.review.findings || []).length} confirmed, ${(r.review.refuted || []).length} refuted, ${(r.review.unverified || []).length} unverified (${r.review.range}). Low findings, and findings outside the run's files, are listed here and not fixed.` : `Not run: ${(r.review && r.review.reason) || 'the run stopped'}.`,
-    ...((r.review && r.review.findings) || []).map((f) => `- [${f.confidence}] ${f.lens}: ${f.file}:${f.line} ${f.what}`),
-    ...(r.fixupReview ? ['', r.fixupReview.ran ? `The experts check of the fix-up cards (${r.fixupReview.range}): ${(r.fixupReview.findings || []).length} confirmed, left open and not fixed again.` : `The experts check of the fix-up cards did not run: ${r.fixupReview.reason || 'no reason given'}.`, ...((r.fixupReview && r.fixupReview.findings) || []).map((f) => `- [${f.confidence}] ${f.lens}: ${f.file}:${f.line} ${f.what}`)] : []),
+    ...(r.review && r.review.replayed ? ['This review is the saved one of an earlier session: the committed work is the same, so the reviewers were not asked again. Only your dismissals are new.', ''] : []),
+    r.review && r.review.ran ? `${(r.review.findings || []).length} confirmed, ${(r.review.refuted || []).length} refuted, ${(r.review.unverified || []).length} unverified (${inert(r.review.range)}). Findings of low confidence, and findings outside the run's files, are listed here and not fixed.` : `Not run: ${inert((r.review && r.review.reason) || 'the run stopped')}.`,
+    ...(r.review && r.review.ran ? [openLine] : []),
+    ...findingsOf(r.review),
+    ...(r.fixupReview ? ['', r.fixupReview.ran ? `The experts check of the fix-up cards (${inert(r.fixupReview.range)}): ${(r.fixupReview.findings || []).length} confirmed, left open and not fixed again.` : `The experts check of the fix-up cards did not run: ${inert(r.fixupReview.reason || 'no reason given')}.`, ...findingsOf(r.fixupReview)] : []),
     '',
     '## Harvest',
     '',
-    r.harvest && r.harvest.ran ? (r.harvest.branch ? `${r.harvest.proposals} proposal(s) on \`${r.harvest.branch}\`, one commit per file: ${(r.harvest.commits || []).map((c) => `${c.file} (${c.commit})`).join(', ')}. Merge it to keep them, or delete it.` : `${r.harvest.proposals || 0} proposals${r.harvest.error ? `; not committed: ${r.harvest.error}` : ''}.`) : `Not run: ${(r.harvest && r.harvest.reason) || 'unknown'}.`,
+    r.harvest && r.harvest.ran ? (r.harvest.branch ? `${inert(r.harvest.proposals)} proposal(s) on ${codeSpan(r.harvest.branch)}, one commit per file: ${inert((r.harvest.commits || []).map((c) => `${c.file} (${c.commit})`).join(', '))}. Merge it to keep them, or delete it.` : `${inert(r.harvest.proposals || 0)} proposals${r.harvest.error ? `; not committed: ${inert(r.harvest.error)}` : ''}.`) : `Not run: ${inert((r.harvest && r.harvest.reason) || 'unknown')}.`,
     // Every harvest branch of the feature still open: two can hold the same lesson, so the user sees them all.
     ...(openHarvestBranches(cwd, r.feature).length ? ['', `Open harvest branches of this feature: ${openHarvestBranches(cwd, r.feature).map((b) => `\`${b}\``).join(', ')}. Merge or delete each.`] : []),
-    ...(memoryWarnings.length ? ['', '## Memory', '', ...memoryWarnings.map((w) => `- ${w}`)] : []),
+    ...(memoryWarnings.length ? ['', '## Memory', '', ...memoryWarnings.map((w) => `- ${wordsOf(31)}: ${inert(w)}`)] : []),
     '',
     'Parked cards resume with `/ultimate-workflow:feature --resume <card>`. Nothing was pushed.',
     '',
@@ -2196,7 +2574,7 @@ function runWorktree(cwd, { plan, feature }) {
   const top = git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim();
   if (fs.realpathSync(top) !== root) return { ok: false, reason: `run-worktree runs in the top folder of the repository, ${fwd(top)}` };
   const file = planFileOf(cwd, plan, 'run-worktree', 'takes one plan file of this repository');
-  const confirmation = require('./experts.js').checkConfirmed(fs.readFileSync(path.join(root, file), 'utf8'));
+  const confirmation = confirmationOf(root, path.join(root, file));
   if (!confirmation.ok) return { ok: false, needs: 'confirmation', missing: confirmation.missing, reason: confirmation.reason };
   const folder = path.join(path.dirname(root), `${path.basename(root)}-uw-${feature}`);
   if (entryAt(folder)) return { ok: false, needs: 'folder', folder, reason: `${folder} already exists, and nothing in it was changed. When it is the folder of an earlier run of ${feature}, resume the run there. Else move it away or choose another feature name` };
@@ -2283,23 +2661,96 @@ function dirtyFiles(dir, planText, repo = '', { firstStart = false } = {}) {
   return uncommitted(dir).filter((f) => !isVolatile(f) && !left.has(f) && !kept.has(f));
 }
 
-/** The answer of run-start for a suite that fails before any change and that nobody accepted. */
+/**
+ * The answer of run-start for a suite that fails with nothing to record: the tests cannot run, the failures have no names,
+ * or the tree already holds work of the run, so a failure cannot be shown to be old (rule 9). `record` is what
+ * verify.js --baseline found and did not record.
+ */
 function redBaseline(cwd, branch, record, extra = {}) {
   let log = '';
   try {
     log = lastLines(fs.readFileSync(path.join(cwd, '.ultimate-workflow', 'verify.log'), 'utf8'), 20);
   } catch { /* no log was written */ }
   const missing = missingIgnored(cwd);
+  const where = extra.repo ? `the suite of repository ${extra.repo}` : 'the suite';
+  const reason = record.ownWork
+    ? `${where} exits ${record.exit}, and the branch already holds work of the run, so nothing shows that these tests failed before it: nothing was recorded as old, and no card is built. The failing tests: ${(record.failures || []).join(', ')}. Make them pass, on the run branch or in the checkout, then run run-start again`
+    : `${where} exits ${record.exit} before any change, so no card is built: ${record.abnormal ? 'the tests cannot run' : 'no failing test name accounts for the failure'}. When the cause is the checkout (a missing dependency or tool), add the command that provides it as \`${require('../lib/repos.js').keyFor('setup', extra.repo)}:\` in the plan's header, confirm the plan again and run run-start again.${record.abnormal ? '' : ' When the failing tests are old, the user names them: verify.js --accept-baseline --failures-file <file>, then run-start again'}`;
   return {
     ok: false,
     needs: 'baseline',
     branch,
     failing: record.failures || [],
-    reason: `the suite exits ${record.exit} before any change, so no card is built: a run on a failing suite spends its rounds on a fault that is not in the code. When the cause is the checkout (a missing dependency or tool), add the command that provides it as \`${require('../lib/repos.js').keyFor('setup', extra.repo)}:\` in the plan's header, confirm the plan again and run run-start again. When the user accepts the failures as known: verify.js --accept-baseline (with --failures-file when no test name was recognised), then run-start again`,
+    reason,
     log,
     ...(missing.length ? { missingFromThisWorktree: missing } : {}),
     ...extra,
   };
+}
+
+const jsonFile = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The record of the old failures of one repository (`dir`; `repo` is its name, '' the main one), taken now by verify.js
+ * on the tree as it is: `{ baseline }`, or `{ stop }`, the refusal of run-start. With `worked`, the branch holds work of
+ * the run, and only a passing suite is recorded.
+ */
+function takeBaseline(cwd, { plan, branch, dir, repo = '', worked = false }) {
+  const verify = require('../hooks/verify.js');
+  const headNow = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+  const args = ['--baseline', '--plan', plan, ...(repo ? ['--repo', repo] : []), ...(worked ? ['--green-only'] : [])];
+  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'hooks', 'verify.js'), ...args], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  // A baseline that could not run left the record of an earlier one: that is not the answer of this run.
+  const record = run.status === 0 ? jsonFile(path.join(dir, verify.BASELINE)) : null;
+  if (record && record.head === headNow && record.accepted === true) {
+    const names = record.failures || [];
+    return { baseline: { taken: true, failures: names.length, ...(names.length ? { names } : {}) } };
+  }
+  const where = repo ? { repo } : {};
+  const found = jsonFile(path.join(dir, verify.UNRECORDED));
+  if (found && found.head === headNow) return { stop: redBaseline(dir, branch, found, where) };
+  return { stop: { ok: false, needs: 'baseline', ...where, branch, reason: `the baseline run${repo ? ` of repository ${repo}` : ''} failed and named no test: ${(run.stdout + run.stderr).trim().split(/\r?\n/).slice(-3).join(' / ')}` } };
+}
+
+const savedFile = (cwd, feature) => path.join(runDir(cwd, feature), 'saved.json');
+
+/**
+ * Rule 7: the uncommitted work of the run's own folder goes to a side branch, `uw/saved/<feature>-<n>`, and the files
+ * go back to the last commit (lib/save-work.js). Only the main folder is ever saved. `places` are every repository of
+ * the run: the number is free in each. `{ saved }`, or `{ stop }`, which has `saved` too when the branch was written
+ * before the stop.
+ */
+function saveRunWork(cwd, { feature, places, files }) {
+  const save = require('../lib/save-work.js');
+  const stop = (why) => ({ ok: false, needs: 'unsafe-save', branch: `uw/run/${feature}`, reason: `the uncommitted work of the run folder cannot be saved safely, so the run does not start: ${why}. No file was changed or deleted` });
+  const unsafe = save.unsafe(cwd, files);
+  if (unsafe) return { stop: stop(unsafe) };
+  const side = save.nextBranch(places.map((p) => p.dir), feature);
+  let made;
+  try {
+    made = save.saveCommit(cwd, files, `uw: uncommitted work of the run folder of ${feature}, saved before a restart`);
+  } catch (err) {
+    return { stop: stop(err.message) };
+  }
+  const refused = save.createBranch(cwd, side, made.commit);
+  if (refused) return { stop: stop(`the side branch ${side} could not be written: ${refused}`) };
+  const saved = { branch: side, files: files.map(fwd) };
+  // Recorded for the report before a file changes.
+  const earlier = jsonFile(savedFile(cwd, feature)) || [];
+  fs.mkdirSync(runDir(cwd, feature), { recursive: true });
+  fs.writeFileSync(savedFile(cwd, feature), `${JSON.stringify([...earlier, saved], null, 1)}\n`);
+  try {
+    save.putBack(cwd, made);
+  } catch (err) {
+    return { saved, stop: { ...stop(''), reason: `the work is saved on ${side}, and a file could not be put back as the last commit has it, so the run does not start. ${err.message}` } };
+  }
+  return { saved };
 }
 
 /**
@@ -2325,7 +2776,34 @@ function linkedOut(places) {
 // Whether a test_related_command of the plan can be given the tests of a change. Asked for each repository by itself.
 const namesTests = (command) => /\{(tests|files)\}/.test(String(command || ''));
 
-function runStart(cwd, { plan, feature, resume = null, implementerModel = '', diagnoserModel = '', runnerModel = '', takeOver = false, gitVersion = installedGit() }) {
+/** The strict reading of the confirmation (experts.js checkConfirmed) of the plan file as it stands in `cwd`. */
+const confirmationOf = (cwd, file) => require('./experts.js').checkConfirmed(fs.readFileSync(file, 'utf8'), {
+  readFile: (rel) => {
+    try {
+      return fs.readFileSync(path.resolve(cwd, rel), 'utf8');
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    }
+  },
+});
+
+function runStart(cwd, options) {
+  // A start that saves work and then stops still says where the work is.
+  const done = {};
+  const where = () => `your uncommitted work is saved on the branch ${done.saved.branch}`;
+  let result;
+  try {
+    result = startRun(cwd, options, done);
+  } catch (err) {
+    if (done.saved) err.message = `${err.message} (${where()})`;
+    throw err;
+  }
+  if (!done.saved) return result;
+  return result.ok === false ? { ...result, saved: done.saved, reason: `${result.reason}. Note: ${where()}` } : { ...result, saved: done.saved };
+}
+
+function startRun(cwd, { plan, feature, resume = null, implementerModel = '', diagnoserModel = '', runnerModel = '', takeOver = false, gitVersion = installedGit() }, done) {
   if (!plan) throw new Error('run-start needs --plan');
   checkFeature(feature);
   // At every start: a card parked in this run can come back only with a Git that is new enough.
@@ -2334,9 +2812,9 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
   // A start or a resume while this run is active elsewhere, or on another branch, stops before it switches anything.
   const wrongFolder = folderRefusal(cwd, { feature });
   if (wrongFolder) return { ok: false, ...wrongFolder };
-  // The user's two confirmations gate the Workflow call: nothing is branched, built or written
-  // until both are recorded and the plan is the one the user confirmed (2026-11-09).
-  const confirmation = require('./experts.js').checkConfirmed(fs.readFileSync(path.resolve(cwd, plan), 'utf8'));
+  // The confirmation gates the Workflow call: nothing is branched, built or written while something stands that only
+  // the user can confirm (rules 1 and 8).
+  const confirmation = confirmationOf(cwd, path.resolve(cwd, plan));
   if (!confirmation.ok) return { ok: false, needs: 'confirmation', missing: confirmation.missing, reason: confirmation.reason };
   // A plan whose needs map is broken stops here, before any branch is made.
   const map = cardsLib.checkMap(fs.readFileSync(path.resolve(cwd, plan), 'utf8'));
@@ -2352,7 +2830,8 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
   // The setup command runs on this machine, so it is run only as the user confirmed it.
   const startFront = require('../hooks/lib/state.js').parseFrontMatter(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).data || {};
   const unconfirmed = Object.keys(startFront).filter((k) => (k === 'setup' || k.startsWith('setup@')) && String(startFront[k] || '').trim() && !require('./experts.js').settingConfirmed(fs.readFileSync(path.resolve(cwd, plan), 'utf8'), k));
-  if (unconfirmed.length > 0 || (confirmation.settingsChanged || []).some((k) => k === 'setup' || k.startsWith('setup@'))) return { ok: false, needs: 'confirmation', missing: 'setup', reason: 'the plan\'s `setup:` command, or a `setup@<name>:` command, is not the one the user confirmed: show it to the user, and when the user confirms it run present --confirm plan_confirmed and then present --confirm tests_confirmed' };
+  const otherSetups = [...new Set([...unconfirmed, ...(confirmation.settingsChanged || []).filter((k) => k === 'setup' || k.startsWith('setup@'))])];
+  if (otherSetups.length > 0) return { ok: false, needs: 'confirmation', missing: 'setup', reason: `the plan's ${otherSetups.map((k) => `\`${k}:\``).join(', ')} command is not the one the user confirmed: show it to the user, and when the user confirms it run present --confirm plan_confirmed and then present --confirm tests_confirmed` };
   // The plan's file name goes into the command lines of the run.
   if (/[$`"\r\n]/.test(plan)) return { ok: false, reason: `the plan's file name ${JSON.stringify(plan)} has a character that a shell reads: rename the file` };
   const name = `uw/run/${feature}`;
@@ -2400,6 +2879,29 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
     refuse.unshift(reason);
   }
   if (refuse.length > 0) return { ok: false, needs: 'repos', reason: refuse.join('; ') };
+  const saveLib = require('../lib/save-work.js');
+  const dirtyOf = (all) => all.map((p) => ({ ...p, files: dirtyFiles(p.dir, planAtStart, p.name) })).filter((p) => p.files.length > 0);
+  // Rule 7, asked before anything changes or is switched: a restart saves uncommitted work only in a folder that is
+  // proven to be the run's own. A checkout of the run branch would carry the work of another folder along.
+  // The proof of the main folder is asked here also when it holds nothing now: the switch can make a file show that the
+  // other branch ignored, and the save below has only this answer, because after the switch the branch proves nothing.
+  const mainUnproven = resume ? saveLib.unproven(cwd, feature, { name: '', dir: cwd }) : '';
+  if (resume) {
+    for (const p of places) {
+      const busy = saveLib.inProgress(p.dir);
+      if (busy) return { ok: false, needs: 'unsafe-save', ...(p.name ? { repo: p.name } : {}), reason: `${p.name ? `repository ${p.name}: ` : ''}${busy} in the folder, so the run does not start and changes nothing. Finish it or give it up yourself, then run run-start again` };
+    }
+    const dirty = dirtyOf(places);
+    const others2 = dirty.map((p) => ({ ...p, why: saveLib.unproven(cwd, feature, p) })).filter((p) => p.why);
+    if (others2.length > 0) {
+      const files = dirty.flatMap((p) => namedIn(p.name, p.files));
+      return { ok: false, needs: 'uncommitted', files, reason: `the run has uncommitted changes (${files.join(', ')}), and the folder is not proven to be the run's own (${[...new Set(others2.map((p) => p.why))].join('; ')}), so nothing was saved or changed. Commit or put them away yourself before you resume, or resume in the folder of the run` };
+    }
+    for (const p of dirty) {
+      const why = saveLib.unsafe(p.dir, p.files);
+      if (why) return { ok: false, needs: 'unsafe-save', ...(p.name ? { repo: p.name } : {}), reason: `the uncommitted work of the run folder cannot be saved safely, so the run does not start: ${p.name ? `repository ${p.name}: ` : ''}${why}. No file was changed or deleted` };
+    }
+  }
   // What earlier test runs recorded deletes nothing from this start on. It happens before `setup:` and the baseline, so
   // that what they make can be deleted.
   for (const dir of [cwd, ...others.map((r) => r.dir)]) require('../hooks/verify.js').startRecord(dir);
@@ -2419,6 +2921,9 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
     branch = { ok: true, branch: name, created: false };
   } else branch = runBranch(cwd, { feature });
   if (!branch.ok) return branch;
+  // The plan on the run branch is the one the run builds: it is asked the same before anything changes it.
+  const onBranch = confirmationOf(cwd, path.resolve(cwd, plan));
+  if (!onBranch.ok) return { ok: false, needs: 'confirmation', missing: onBranch.missing, reason: onBranch.reason, branch: branch.branch };
   if (branch.created) fs.rmSync(filesLog(cwd, feature), { force: true });
   // A resume of one card: what can never work is refused here, before anything but the checkout of the run branch,
   // where the plan holds the card's state. `restoring`: its held work comes back (it is not run again from its tests).
@@ -2438,6 +2943,18 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
         if (!err.result) throw err;
         return { ok: false, ...err.result, reason: err.message };
       }
+    }
+  }
+  // After every check that refuses, and before `setup:`, the .gitignore line and the baseline: what these make is not
+  // part of the work that is saved.
+  if (resume) {
+    // Another repository with uncommitted work stopped above, so what is left is in the main folder.
+    const own = dirtyFiles(cwd, planAtStart, '');
+    if (own.length > 0 && mainUnproven) return { ok: false, needs: 'uncommitted', files: own, branch: branch.branch, reason: `after the switch to ${branch.branch} the folder has uncommitted changes (${own.join(', ')}), and the folder is not proven to be the run's own (${mainUnproven}), so no file was saved or changed. Commit or put them away yourself before you resume, or resume in the folder of the run` };
+    if (own.length > 0) {
+      const kept = saveRunWork(cwd, { feature, places, files: own });
+      if (kept.saved) done.saved = kept.saved;
+      if (kept.stop) return kept.stop;
     }
   }
   const ignored = ensureIgnored(cwd);
@@ -2489,65 +3006,30 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
     const dirty = trees.flatMap((r) => namedIn(r.name, dirtyFiles(r.dir, planAtStart, r.name)));
     if (dirty.length > 0) return { ok: false, needs: 'uncommitted', branch: branch.branch, files: dirty, reason: `the run has uncommitted changes (${dirty.join(', ')}); commit or discard them yourself before you resume` };
   }
-  let baseline = { taken: false };
-  const existing = (() => {
-    try {
-      return JSON.parse(fs.readFileSync(path.join(cwd, '.ultimate-workflow', 'baseline.json'), 'utf8'));
-    } catch {
-      return null;
-    }
-  })();
-  const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
-  // The one rule for whether an accepted list still counts (verify.js baselineStatus): same command, same plan,
-  // and its commit on this line of work. Until 5.1.0 this asked for the exact commit, so a list the user had
-  // accepted was taken again, and refused, as soon as anything was committed after it.
+  // The commit each run branch was at after its first start: what a branch committed since is work of the run, so a
+  // failure there is not shown to be old (rule 9). A branch made now has none.
+  const earlierRecord = jsonFile(path.join(runDir(cwd, feature), 'run.json')) || {};
+  const worked = (dir, base, created) => !created && committedByRun(dir, base).length > 0;
+  // The one rule for whether a record still counts (verify.js baselineStatus): same command, same plan, and its commit
+  // on this line of work. Until 5.1.0 this asked for the exact commit, so a list the user had accepted was taken again,
+  // and refused, as soon as anything was committed after it.
+  const baselineFor = (dir, command, repo, own) => {
+    const existing = jsonFile(path.join(dir, '.ultimate-workflow', 'baseline.json'));
+    if (baselineKept(existing, dir, command, plan, resume)) return { baseline: { taken: false, kept: true, failures: existing.failures.length } };
+    return takeBaseline(cwd, { plan, branch: name, dir, repo, worked: own });
+  };
   const planCommand = String(require('../hooks/lib/state.js').parseFrontMatter(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).data.test_command || '');
-  if (baselineKept(existing, cwd, planCommand, plan, resume)) baseline = { taken: false, kept: true, failures: existing.failures.length };
-  else {
-    const v = spawnSync(process.execPath, [path.join(pluginRoot, 'hooks', 'verify.js'), '--baseline', '--plan', plan], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    const recorded = (() => {
-      try {
-        return JSON.parse(fs.readFileSync(path.join(cwd, '.ultimate-workflow', 'baseline.json'), 'utf8'));
-      } catch {
-        return null;
-      }
-    })();
-    // A baseline that could not run left the record of an earlier one: that is not the answer of this run.
-    const fresh = v.status === 0 && recorded && recorded.head === head ? recorded : null;
-    if (fresh && Array.isArray(fresh.failures) && fresh.failures.length > 0 && fresh.accepted !== true) {
-      return { ok: false, needs: 'baseline', branch: branch.branch, failing: fresh.failures, reason: 'the suite already fails before the run: the user decides whether these are known failures (verify.js --accept-baseline), then run-start again' };
-    }
-    if (v.status !== 0 && !fresh) return { ok: false, needs: 'baseline', branch: branch.branch, reason: `the baseline run failed and named no test: ${(v.stdout + v.stderr).trim().split(/\r?\n/).slice(-3).join(' / ')}` };
-    // A failing suite whose output named no test was recorded as "0 failures" and the run started (2026-11-25).
-    if (fresh && fresh.exit !== 0 && fresh.accepted !== true) return redBaseline(cwd, branch.branch, fresh);
-    baseline = { taken: true, failures: fresh ? fresh.failures.length : 0 };
-  }
-  const verifyJs = path.join(pluginRoot, 'hooks', 'verify.js');
+  const main = baselineFor(cwd, planCommand, '', worked(cwd, earlierRecord.workBase, branch.created));
+  if (main.stop) return main.stop;
+  const baseline = main.baseline;
   const started = [];
   for (const r of others) {
     const made = branches.get(r.name);
-    const readBaseline = () => {
-      try {
-        return JSON.parse(fs.readFileSync(path.join(r.dir, '.ultimate-workflow', 'baseline.json'), 'utf8'));
-      } catch {
-        return null;
-      }
-    };
     const command = String(front[reposLib.keyFor('test_command', r.name)] || '').trim();
-    let its = { taken: false };
-    if (baselineKept(readBaseline(), r.dir, command, plan, resume)) its = { taken: false, kept: true, failures: readBaseline().failures.length };
-    else {
-      const headNow = git(r.dir, ['rev-parse', 'HEAD']).stdout.trim();
-      const run = spawnSync(process.execPath, [verifyJs, '--baseline', '--plan', plan, '--repo', r.name], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      const rec = readBaseline();
-      const fresh = run.status === 0 && rec && rec.head === headNow ? rec : null;
-      if (fresh && Array.isArray(fresh.failures) && fresh.failures.length > 0 && fresh.accepted !== true) {
-        return { ok: false, needs: 'baseline', repo: r.name, branch: name, failing: fresh.failures, reason: `the suite of repository ${r.name} already fails before the run: the user decides whether these are known failures (verify.js --accept-baseline --plan ${fwd(plan)} --repo ${r.name}), then run-start again` };
-      }
-      if (run.status !== 0 && !fresh) return { ok: false, needs: 'baseline', repo: r.name, branch: name, reason: `the baseline run of repository ${r.name} failed and named no test: ${(run.stdout + run.stderr).trim().split(/\r?\n/).slice(-3).join(' / ')}` };
-      if (fresh && fresh.exit !== 0 && fresh.accepted !== true) return redBaseline(r.dir, name, fresh, { repo: r.name });
-      its = { taken: true, failures: fresh ? fresh.failures.length : 0 };
-    }
+    const earlierBase = ((earlierRecord.repos || {})[r.name] || {}).base;
+    const taken = baselineFor(r.dir, command, r.name, worked(r.dir, earlierBase, made.created === true));
+    if (taken.stop) return taken.stop;
+    const its = taken.baseline;
     started.push({ name: r.name, dir: fwd(r.dir), branch: name, created: made.created === true, base: made.base || '', baseline: its, related: namesTests(front[reposLib.keyFor('test_related_command', r.name)]) });
   }
   // A card left at `running` is one a run died inside: --resume runs it again, and says so.
@@ -2592,6 +3074,12 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
     const how = resume.rerun ? `run again from its tests within the plan; the held work on ${resume.heldBranch} is superseded` : resume.accepted ? 'continues with the accepted decision in the plan' : 'continues from its parked work';
     resumeNotice = notify(cwd, { feature, kind: 'resumed', card: resume.card, reason: `${resume.card} ${how}`, action: `wait for the run to finish; its report is .ultimate-workflow/run/${feature}/report.md` }).desktop;
   }
+  // A plan that changed in nothing the user must confirm is confirmed again by code (rule 8). It is written here, after
+  // every refusal; the record keeps what the report lists as changed.
+  if (confirmationOf(cwd, path.resolve(cwd, plan)).stale) {
+    const file = path.resolve(cwd, plan);
+    fs.writeFileSync(file, require('./experts.js').setConfirmed(fs.readFileSync(file, 'utf8'), 'tests_confirmed', { byCode: true }));
+  }
   for (const c of planCards) {
     if (c.committed || c.parked || c.status) continue;
     setStatus(cwd, plan, c.name, 'pending');
@@ -2630,7 +3118,10 @@ function runStart(cwd, { plan, feature, resume = null, implementerModel = '', di
   const bases = { ...(runSaved.repos || {}) };
   for (const r of started) if (!bases[r.name] || !bases[r.name].base) bases[r.name] = { dir: r.dir, base: r.base || git(r.dir, ['rev-parse', '--short=12', 'HEAD']).stdout.trim() };
   // The folder this start used and its branch: while the run is active, its commands work only there.
-  fs.writeFileSync(runFile, `${JSON.stringify({ ...runSaved, feature, plan: fwd(plan), ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}) }, null, 2)}\n`);
+  const workBase = !branch.created && runSaved.workBase ? runSaved.workBase : headOf(cwd);
+  fs.writeFileSync(runFile, `${JSON.stringify({ ...runSaved, feature, plan: fwd(plan), workBase, ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}) }, null, 2)}\n`);
+  // A new run lists no work that an earlier one saved.
+  if (!resume) fs.rmSync(savedFile(cwd, feature), { force: true });
   fs.writeFileSync(path.join(runDir(cwd, feature), 'memory-warnings.json'), `${JSON.stringify(warnings)}
 `);
   fs.writeFileSync(activeFile(cwd), `${JSON.stringify({ feature, plan: fwd(plan), started: new Date().toISOString() })}\n`);
@@ -2711,8 +3202,11 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
 
 // ---- the loop of one card: rounds, repeats and the log of what the agent decided alone (5.3.0) ----
 
-const LOOP_ROUNDS = { task: 3, verify: 4 };
-const LOOP_KINDS = ['fix', 'test-correction', 'wiring', 'env'];
+const CARD_KINDS = ['task', 'verify'];
+const LOOP_KINDS = ['fix', 'test-correction', 'wiring', 'env', 'unproven', 'dispute', 'input', 'root-cause'];
+// The kinds of that log that have a row in lib/holds.js; and those the notes of the report and the final review get.
+const LOG_RULES = { input: 5, unproven: 10, 'root-cause': 11, 'test-correction': 12, 'test-record': 12, dispute: 13, env: 14 };
+const FLAG_KINDS = ['unproven', 'dispute', 'root-cause', 'test-record'];
 const FAILURE_CUT = 4000;
 
 const logFile = (cwd, feature) => path.join(runDir(cwd, feature), 'agent-decisions.json');
@@ -2722,30 +3216,73 @@ function readLog(cwd, feature) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
 }
 
-/** The failure with what changes between two runs of the same failure (paths, line numbers, timings) taken out. */
-function failureHash(text) {
-  const normal = text
-    .replace(/\r\n/g, '\n')
-    .replace(/[A-Za-z]:[\\/][^\s:()'"]*/g, '<path>')
-    .replace(/(^|[^\w<])\/[^\s:()'"]+/g, '$1<path>')
-    .replace(/:\d+(?::\d+)?/g, ':N')
-    .replace(/\d+(?:\.\d+)?\s?ms\b/g, '<t>ms')
-    .split('\n')
-    .map((l) => l.trimEnd())
-    .join('\n')
-    .trim();
-  return crypto.createHash('sha256').update(normal).digest('hex').slice(0, 16);
+// Rule 11: the rounds with failing tests that code cannot name end the loop at this number; at the second of them the
+// root cause is analysed.
+const UNREADABLE_LIMIT = 5;
+const UNREADABLE_ANALYSIS = 2;
+// How many names an answer and a reason hold: the whole list is compared.
+const NAMES_SHOWN = 20;
+const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+
+/** What verify.js recorded of a failed run in `dir`, taken away as it is read; null with none. A broken record is `{}`. */
+function takeFailedRecord(dir) {
+  const file = path.join(dir, require('../hooks/verify.js').FAILED_RECORD);
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  fs.rmSync(file, { force: true });
+  try {
+    return JSON.parse(text) || {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The failing tests of a red round, from what verify.js recorded in each repository of the plan, never from a text that
+ * an agent copied: `{ names }`, sorted, or `{ why }` when no list can be trusted. A list is trusted when verify.js says
+ * that its names account for every failure, and when the files are still those of that run, so that the run of an earlier
+ * round or of another agent never counts. For a full run (`fullRun`, its plan) each repository whose full run did not
+ * pass needs such a record. The records are taken away as they are read.
+ */
+function failingTests(cwd, { plan = '', fullRun = '' }) {
+  const planFile = fullRun || plan;
+  const places = planFile ? placesOf(cwd, fs.readFileSync(path.resolve(cwd, planFile), 'utf8')) : [{ name: '', dir: cwd }];
+  const taken = places.map((place) => ({ place, record: takeFailedRecord(place.dir) }));
+  const wanted = taken.filter((x) => (fullRun ? (jsonFile(path.join(x.place.dir, '.ultimate-workflow', 'verify.json')) || {}).passed !== true : x.record));
+  const no = (place, why) => ({ why: `${place && place.name ? `repository ${place.name}: ` : ''}${why}` });
+  if (wanted.length === 0) return no(null, 'verify.js recorded no failed run in this round');
+  const names = [];
+  for (const { place, record } of wanted) {
+    if (!record) return no(place, 'verify.js recorded no failed run in this round');
+    if (record.fingerprint !== require('./experts.js').testFingerprint(place.dir)) return no(place, 'the files changed after the failed run, so it is no run of the tree as it is');
+    if (record.recognised !== true || !Array.isArray(record.failures) || record.failures.length === 0) return no(place, 'the output of the failed run does not name each test that failed');
+    names.push(...record.failures.map((n) => (place.name ? `${place.name}: ${n}` : String(n))));
+  }
+  return { names: [...new Set(names)].sort() };
 }
 
 /**
  * The outcome of one round of a card's loop. Code decides, never the agent. Anything it cannot
  * read or does not understand ends as `decision`, so a broken loop stops and never runs on.
+ *
+ * Rule 11 is the one rule that ends a loop. It compares the lists of failing test names (failingTests; `plan` names
+ * the repositories, `fullRun` is the plan of a failed full run), and there is no round limit while the list changes.
+ * When a list repeats for the first time in the loop, the answer is `continue` with `analyse: 'list'`: the root cause is
+ * analysed before the next attempt. After that, a list that was seen before ends the loop with `decision`. Rounds whose
+ * names cannot be trusted are counted over the whole loop, and are no repeat and no new list: the second has
+ * `analyse: 'unreadable'`, the fifth is a `decision`. So a loop ends unless each round brings a list of names that is new.
+ * `failureFile` is what the round reported: the next round and the diagnosis read it.
  */
-function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFile = '', files = '', test = '', noted = false }) {
+function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFile = '', fullRun = '', plan = '', noted = false }) {
   const stop = (reason) => ({ ok: true, outcome: 'decision', reason });
   const n = Number(round);
   if (!Number.isInteger(n) || n < 1) return stop(`--round "${round}" is not a round number`);
-  if (!LOOP_ROUNDS[kind]) return stop(`--kind "${kind}" is not task or verify`);
+  if (!CARD_KINDS.includes(kind)) return stop(`--kind "${kind}" is not task or verify`);
   if (status !== 'green' && status !== 'red') return stop(`--status "${status}" is not green or red`);
   const file = path.join(cardDir(cwd, feature, card), 'loop.json');
   let state = { kind, rounds: {} };
@@ -2762,25 +3299,39 @@ function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFil
   const out = { ok: true, round: n, rounds: n };
   let outcome;
   let reason = '';
+  // Taken in every round, a green one too, so that no round reads the run of an earlier one.
+  const tests = failingTests(cwd, { plan, fullRun });
   if (status === 'green') {
     if (!noted) outcome = 'resolved';
     else if (readLog(cwd, feature).some((d) => d.card === String(card) && d.round === n)) outcome = 'resolved-note';
     else return stop(`round ${n} is green with a note, and the log has no loop-note of card ${card} for this round`);
   } else {
-    const failure = failureFile ? fs.readFileSync(path.resolve(cwd, failureFile), 'utf8') : '';
-    if (!failure.trim()) return stop('a red round has no failure text');
-    const chars = Array.from(failure);
+    const said = failureFile ? fs.readFileSync(path.resolve(cwd, failureFile), 'utf8') : '';
+    // A second call for a round that was judged keeps the list that the first one read.
+    const before = n > 1 ? state.rounds[n] : null;
+    const list = !tests.names && before && before.status === 'red' && before.names ? { names: before.names } : tests;
+    const shown = said.trim() ? said : (list.names || []).join('\n') || (fullRun ? list.why : '');
+    if (!shown.trim()) return stop('a red round has no failure text');
+    const chars = Array.from(shown);
     out.cut = chars.length > FAILURE_CUT;
-    out.failure = out.cut ? chars.slice(0, FAILURE_CUT).join('') : failure;
+    out.failure = out.cut ? chars.slice(0, FAILURE_CUT).join('') : shown;
     if (out.cut) out.dropped = chars.length - FAILURE_CUT;
-    entry.hash = failureHash(failure);
-    entry.files = (Array.isArray(files) ? files.map(String) : files.split(',')).map((f) => f.trim()).filter(Boolean).sort();
-    entry.test = test;
-    out.hash = entry.hash;
-    const earlier = Object.entries(state.rounds).filter(([r]) => Number(r) < n).map(([, e]) => e);
-    if (earlier.some((e) => e.hash === entry.hash)) reason = 'the same failure as an earlier round';
-    else if (entry.files.length && earlier.some((e) => e.files && e.files.join('\n') === entry.files.join('\n') && e.test === entry.test)) reason = 'the same changed files and the same failing test as an earlier round';
-    else if (n >= LOOP_ROUNDS[kind]) reason = `round ${n} is the last of ${LOOP_ROUNDS[kind]} for a ${kind} card`;
+    const earlier = Object.entries(state.rounds).filter(([r]) => Number(r) < n).map(([, e]) => e).filter((e) => e.status === 'red');
+    if (list.names) {
+      entry.names = list.names;
+      // The run compares this between two cards (rule 22). A round with no list has none.
+      entry.hash = out.hash = hashOf(JSON.stringify(list.names));
+      out.failures = list.names.slice(0, NAMES_SHOWN);
+      if (earlier.some((e) => e.hash === entry.hash)) {
+        if (earlier.some((e) => e.analyse === 'list')) reason = `failing tests that were seen before came back after the root-cause analysis: ${out.failures.join(', ')}${list.names.length > NAMES_SHOWN ? ` and ${list.names.length - NAMES_SHOWN} more` : ''}`;
+        else entry.analyse = out.analyse = 'list';
+      }
+    } else {
+      entry.unreadable = out.unreadable = list.why;
+      const count = earlier.filter((e) => e.unreadable).length + 1;
+      if (count >= UNREADABLE_LIMIT) reason = `code could not read the names of the failing tests in ${UNREADABLE_LIMIT} failed rounds, the limit for such rounds (the last time: ${list.why})`;
+      else if (count === UNREADABLE_ANALYSIS) entry.analyse = out.analyse = 'unreadable';
+    }
     outcome = reason ? 'decision' : 'continue';
   }
   state.rounds[n] = entry;
@@ -2789,38 +3340,185 @@ function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFil
   return { ...out, outcome, ...(reason ? { reason } : {}) };
 }
 
-/** The assertion calls of a test text: a comment that says "assert" is not one. A call is `assert(`, `assert.x(` or `expect(`. */
-function assertionCalls(text) {
-  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"\\])\/\/.*$/gm, '$1');
-  return (code.match(/\b(?:assert(?:\.[A-Za-z]+)*|expect)\s*\(/g) || []).length;
-}
-
-/** One entry of the log of decisions the agent made alone; a test correction is checked first. */
-function loopNote(cwd, { feature, card, round, kind, text, plan = '', planLine = '', file = '' }) {
+/** One entry of the log of what the agent decided alone or flagged. `textFile` holds a text that no command line carries. */
+function loopNote(cwd, { feature, card, round, kind, text, textFile = '' }) {
   const refuse = (reason) => ({ ok: false, reason });
   const n = Number(round);
+  const said = textFile ? fs.readFileSync(path.resolve(cwd, textFile), 'utf8').trim() : text;
   if (!LOOP_KINDS.includes(kind)) return refuse(`--kind "${kind}" is not one of ${LOOP_KINDS.join(', ')}`);
-  if (!String(text || '').trim()) return refuse('--text is empty');
+  if (!String(said || '').trim()) return refuse('--text is empty');
   if (!Number.isInteger(n) || n < 1) return refuse(`--round "${round}" is not a round number`);
   cardDir(cwd, feature, card);
-  if (kind === 'test-correction') {
-    const normal = (t) => String(t).replace(/\r\n/g, '\n');
-    const line = normal(planLine).trim();
-    // The line travels on a command line, which drops quotes and markup (plainArg in lib/phase-shared.js): both sides are squashed the same way.
-    const squash = (t) => normal(t).replace(/[^A-Za-z0-9 .,:;_()\/'-]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!plan || !line || !squash(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).includes(squash(line))) return refuse('a test correction must name a plan line that is in the plan (--plan and --plan-line)');
-    if (file) {
-      const before = git(cwd, ['show', `HEAD:${fwd(file)}`], { allowFail: true });
-      const was = before.status === 0 ? assertionCalls(before.stdout) : 0;
-      const now = assertionCalls(fs.readFileSync(path.resolve(cwd, file), 'utf8'));
-      if (now < was) return refuse(`the correction removes ${was - now} assertion call(s) of ${file} with no replacement`);
-    }
-  }
   const log = readLog(cwd, feature);
-  log.push({ card: String(card), round: n, kind, text: String(text), ...(planLine ? { planLine } : {}) });
+  log.push({ card: String(card), round: n, kind, text: String(said) });
   fs.mkdirSync(runDir(cwd, feature), { recursive: true });
   fs.writeFileSync(logFile(cwd, feature), JSON.stringify(log, null, 1));
   return { ok: true, file: rel(cwd, logFile(cwd, feature)) };
+}
+
+// ---- the tests a card changed (rule 12 of memory/holds.md) ----
+
+// Beside the test paths of the gates: files that a test takes its expected result from, wherever they are.
+const TEST_ORACLE = /(^|\/)(test_[^/]*\.py|conftest\.py)$|(^|\/)(__snapshots__|__fixtures__|fixtures|testdata|specs?)\/|\.snap$/i;
+const isTestOracle = (file) => TEST_ORACLE.test(fwd(file)) || require('../hooks/lib/gates.js').isTestPath(fwd(file));
+const writtenFile = (cwd, feature, card) => path.join(cardDir(cwd, feature, card), 'tests-written.json');
+const changesFile = (cwd, feature) => path.join(runDir(cwd, feature), 'test-changes.json');
+
+/**
+ * `test-snapshot`: the new tests of a card as its build wrote them, before any code. A new test that is still the same at
+ * the commit is the planned one. Every other change of a test is listed there.
+ */
+function testSnapshot(cwd, { plan, card, feature }) {
+  if (!plan) throw new Error('test-snapshot needs --plan');
+  const places = placesOf(cwd, fs.readFileSync(path.resolve(cwd, plan), 'utf8'));
+  const written = {};
+  for (const place of places) {
+    const base = git(place.dir, ['rev-parse', 'HEAD']).stdout.trim();
+    // A new file: its content. A file that was there: its content, and the commit it was written on.
+    written[place.name] = Object.fromEntries(workFiles(place.dir).all.filter(isTestOracle).map((f) => [f, inHead(place.dir, f) ? { wrote: heldLib.stateOf(place.dir, f), base } : heldLib.stateOf(place.dir, f)]));
+  }
+  const file = writtenFile(cwd, feature, card);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(written, null, 1)}\n`);
+  return { ok: true, card, tests: Object.values(written).reduce((n, files) => n + Object.keys(files).length, 0) };
+}
+
+/**
+ * Whether the staged change of a test file only adds to it: no line of HEAD goes away or changes, and it holds no new
+ * skip mark. An added line that changes what an older test does in another way is not seen here.
+ */
+function onlyAddsTests(dir, file) {
+  const [, gone] = git(dir, ['diff', '--cached', '--numstat', 'HEAD', '--', file]).stdout.split('\t');
+  if (gone !== '0') return false;
+  const { count } = require('../lib/test-guard.js');
+  return count(git(dir, ['show', `:${file}`]).stdout).skips <= count(git(dir, ['show', `HEAD:${file}`]).stdout).skips;
+}
+
+/**
+ * The test changes in what is staged in one repository, found by code: `[{ file, change, from? }]`. `written` holds the
+ * tests as the build wrote them (testSnapshot): a new file, or tests added to a file that was there, that are still as
+ * written are the planned ones. With no record, every added or edited test is a change.
+ */
+function stagedTestChanges(dir, written = {}) {
+  const parts = namesOf(dir, ['diff', '--cached', '--name-status', '-M', '-z', 'HEAD', '--', '.', ...EXCLUDES]);
+  const out = [];
+  for (let i = 0; i < parts.length; ) {
+    const status = parts[i++][0];
+    const from = status === 'R' || status === 'C' ? parts[i++] : '';
+    const file = parts[i++];
+    if (!isTestOracle(file) && !(from && isTestOracle(from))) continue;
+    if (status === 'A' && written[file] === heldLib.stateOf(dir, file)) continue;
+    if (status === 'M' && written[file] && written[file].wrote === heldLib.stateOf(dir, file) && onlyAddsTests(dir, file)) continue;
+    const change = status === 'A' ? 'added' : status === 'D' ? 'deleted' : status === 'R' ? 'renamed' : status === 'C' ? 'copied' : 'edited';
+    out.push({ file, change, ...(from ? { from } : {}) });
+  }
+  // A test that the build wrote and that went away again before any commit is in no diff.
+  for (const [file, as] of Object.entries(written)) {
+    if (typeof as === 'string') {
+      if (heldLib.stateOf(dir, file) === 'gone' && !inHead(dir, file)) out.push({ file, change: 'deleted' });
+    } else if (heldLib.stateOf(dir, file) !== as.wrote && git(dir, ['diff', '--quiet', as.base, '--', file], { allowFail: true }).status === 0) {
+      // So are tests added to a file that was there, when the file is back as it was.
+      out.push({ file, change: 'the tests that the build added were taken out again' });
+    }
+  }
+  return out;
+}
+
+/** The test changes of one commit of a card, each with the reason an agent gave (`reasonsFile`), named as the plan names files. */
+function testChangesOf(cwd, { card, feature, places, reasonsFile = '' }) {
+  const written = jsonFile(writtenFile(cwd, feature, card)) || {};
+  let reasons = [];
+  if (reasonsFile) reasons = [].concat(jsonFile(path.resolve(cwd, reasonsFile)) || []).filter((r) => r && r.file && r.why);
+  const named = (r) => fwd(String(r.file)).split('::')[0].replace(/^\.\//, '');
+  return places.flatMap((place) => stagedTestChanges(place.dir, written[place.name] || {}).map((c) => {
+    const files = [c.file, ...(c.from ? [c.from] : [])].map((f) => namedIn(place.name, [f])[0]);
+    const why = [...new Set(reasons.filter((r) => files.includes(named(r))).map((r) => String(r.why)))].join('; ');
+    return { card, file: files[0], change: c.from ? `${c.change} from ${files[1]}` : c.change, reason: why };
+  }));
+}
+
+// A record that adds up. With no file it is empty. A file that is there and holds no list is damaged: reading it throws,
+// so it never reads as empty, and nothing writes over it. What is added after that goes to `<file>.unsaved.json`.
+const unsavedFile = (file) => file.replace(/\.json$/, '.unsaved.json');
+
+function readList(file) {
+  let list;
+  try {
+    list = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];
+    throw new Error(`${path.basename(file)} is damaged (${err.message})`);
+  }
+  if (!Array.isArray(list)) throw new Error(`${path.basename(file)} is damaged (it holds no list)`);
+  return list;
+}
+
+/** Add entries to a record, each once: to the record itself, or beside it when it is damaged. */
+function addToList(file, entries) {
+  let target = file;
+  let list;
+  try {
+    list = readList(file);
+  } catch {
+    target = unsavedFile(file);
+    list = readList(target);
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(target, `${JSON.stringify(eachOnce([...list, ...entries]), null, 1)}\n`);
+}
+
+/** `{ entries, problem }`: what can be read of a record, and why the rest cannot ('' when all of it can). */
+function listRecord(file) {
+  let problem = '';
+  const entries = [file, unsavedFile(file)].flatMap((f) => {
+    try {
+      return readList(f);
+    } catch (err) {
+      problem = problem || err.message;
+      return [];
+    }
+  });
+  return { entries, problem };
+}
+
+const readTestChanges = (cwd, feature) => listRecord(changesFile(cwd, feature));
+
+function recordTestChanges(cwd, feature, changes) {
+  if (changes.length > 0) addToList(changesFile(cwd, feature), changes);
+}
+
+const testChangeText = (c, say = String) => `${say(c.file)} (${say(c.change)}); reason: ${c.reason ? say(c.reason) : 'missing'}`;
+
+const extraFilesFile = (cwd, feature) => path.join(runDir(cwd, feature), 'extra-files.json');
+const readExtraFiles = (cwd, feature) => listRecord(extraFilesFile(cwd, feature));
+
+function recordExtraFiles(cwd, feature, extra) {
+  if (extra.length > 0) addToList(extraFilesFile(cwd, feature), extra);
+}
+
+const extraText = (x, say = String) => `${say(x.file)}; reason: ${x.why ? say(x.why) : 'no reason given'}`;
+
+/** The flags and test changes of the run, one line each, for the final review. */
+function reviewRecordLines(cwd, feature) {
+  let log = [];
+  try {
+    log = readLog(cwd, feature);
+  } catch (err) {
+    log = [{ card: '', kind: 'unproven', text: `the log of the flags could not be read: ${err.message}` }];
+  }
+  let notes = {};
+  try {
+    notes = readNotes(cwd, feature);
+  } catch (err) {
+    notes = { '': { check: [`the record of the notes could not be read: ${err.message}`] } };
+  }
+  // Rule 17: the example environment files and container files that a card changed.
+  const files = Object.entries(notes).flatMap(([card, own]) => (own.check || []).map((what) => `card ${card}: a file to check: ${what}`));
+  const damaged = (what, record) => (record.problem ? [`the record of the ${what} could not be read, so this list can miss some: ${record.problem}`] : []);
+  const changes = readTestChanges(cwd, feature);
+  const extraRecord = readExtraFiles(cwd, feature);
+  const extra = extraRecord.entries.map((x) => `an extra file of the fix of the full run: ${extraText(x)}`);
+  return [...log.filter((d) => FLAG_KINDS.includes(d.kind)).map((d) => `card ${d.card}: ${d.kind}: ${d.text}`), ...damaged('test changes', changes), ...changes.entries.map((c) => `card ${c.card}: ${testChangeText(c)}`), ...files, ...damaged('extra files of the fix', extraRecord), ...extra];
 }
 
 /** `.ultimate-workflow/` in the project's .gitignore, so git-based scanners and `git add -A` skip it. */
@@ -2842,7 +3540,7 @@ function cli(argv, cwd, out, fail) {
   if (sub === 'journal') action = rest.shift();
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === '--resume' || a === '--adhoc' || a === '--accept' || a === '--take-over' || a === '--full-at-end' || a === '--needs-decision' || a === '--noted' || a === '--record' || a === '--review' || a === '--harvest' || a === '--full' || a === '--unresolved') {
+    if (a === '--resume' || a === '--adhoc' || a === '--accept' || a === '--take-over' || a === '--full-at-end' || a === '--retried' || a === '--needs-decision' ||a === '--noted' || a === '--record' || a === '--review' || a === '--harvest' || a === '--full' || a === '--unresolved') {
       o[a.slice(2)] = true;
       continue;
     }
@@ -2872,31 +3570,29 @@ function cli(argv, cwd, out, fail) {
   if (sub === 'unpark') return run(() => unpark(cwd, { plan: o.plan, card: o.card, feature: o.feature }));
   if (sub === 'drop-card') return run(() => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }));
   if (sub === 'commit-plan') return run(() => commitPlanFile(cwd, { plan: o.plan }));
-  if (sub === 'card-commit') return run(() => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']) }));
+  if (sub === 'card-commit') return run(() => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' }));
   if (sub === 'card-status') return run(() => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }));
   if (sub === 'fix-before') return run(() => fixBefore(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', pendingFile: o.pending || '' }));
-  if (sub === 'fix-after') return run(() => fixAfter(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', full: Boolean(o.full), unresolved: Boolean(o.unresolved) }));
+  if (sub === 'fix-after') return run(() => fixAfter(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', full: Boolean(o.full), unresolved: Boolean(o.unresolved), fix: o.fix || '' }));
   if (sub === 'fix-hold') return run(() => fixHold(cwd, { plan: o.plan, from: o.from }));
   if (sub === 'run-paths') return run(() => runPaths(cwd, { plan: o.plan, from: o.from }));
   if (sub === 'run-branch') return run(() => runBranch(cwd, { feature: o.feature }));
   if (sub === 'ensure-ignored') return run(() => ensureIgnored(cwd));
   if (sub === 'full-record') return run(() => ({ ...fullRecord(cwd, { plan: o.plan || '', repo: o.repo || '' }), ...(o.repo ? { repo: o.repo } : {}) }));
-  if (sub === 'claims') return run(() => claimsCheck(cwd, { plan: o.plan, feature: o.feature }));
-  if (sub === 'run-state') return run(() => runState(cwd, { feature: o.feature, record: Boolean(o.record), review: Boolean(o.review), harvest: Boolean(o.harvest), harvestBranch: o['harvest-branch'] || '', open: o.open }));
+  if (sub === 'run-state') return run(() => runState(cwd, { feature: o.feature, record: Boolean(o.record), review: Boolean(o.review), harvest: Boolean(o.harvest), harvestBranch: o['harvest-branch'] || '', open: o.open, holdReview: o['hold-review'] || '' }));
   if (sub === 'harvest-branch') return run(() => harvestBranch(cwd, { feature: o.feature, from: o.from }));
   // A loop command that cannot answer ends the loop: the agent never sees an error it could read as "go on".
   if (sub === 'loop-step') {
     return run(() => {
       try {
-        // --files-file: a JSON list, for names that do not go on a command line.
-        const files = o['files-file'] ? JSON.parse(fs.readFileSync(path.resolve(cwd, o['files-file']), 'utf8')) : o.files;
-        return loopStep(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, status: o.status, failureFile: o['failure-file'], files, test: o.test, noted: Boolean(o.noted) });
+        return loopStep(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, status: o.status, failureFile: o['failure-file'], fullRun: o['full-run'] || '', plan: o.plan || '', noted: Boolean(o.noted) });
       } catch (err) {
         return { ok: true, outcome: 'decision', reason: err.message };
       }
     });
   }
-  if (sub === 'loop-note') return run(() => loopNote(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, text: o.text, plan: o.plan, planLine: o['plan-line'], file: o.file }));
+  if (sub === 'loop-note') return run(() => loopNote(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, text: o.text, textFile: o['text-file'] }));
+  if (sub === 'test-snapshot') return run(() => testSnapshot(cwd, { plan: o.plan, card: o.card, feature: o.feature }));
   if (sub === 'run-report') return run(() => runReport(cwd, { result: o.result, out: o.out || '' }));
   if (sub === 'run-worktree') return run(() => runWorktree(cwd, { plan: o.plan, feature: o.feature }));
   if (sub === 'run-start') {
@@ -2916,6 +3612,6 @@ function cli(argv, cwd, out, fail) {
   return fail(`unknown autopilot command ${sub}`);
 }
 
-const COMMANDS = ['pack', 'handoff', 'park', 'unpark', 'drop-card', 'commit-plan', 'journal', 'card-commit', 'card-status', 'notify', 'decisions', 'run-branch', 'ensure-ignored', 'run-state', 'claims', 'full-record', 'harvest-branch', 'fix-before', 'fix-after', 'fix-hold', 'run-paths', 'loop-step', 'loop-note', 'run-report', 'run-worktree', 'run-start', 'run-finish'];
+const COMMANDS = ['pack', 'handoff', 'park', 'unpark', 'drop-card', 'commit-plan', 'journal', 'card-commit', 'card-status', 'notify', 'decisions', 'run-branch', 'ensure-ignored', 'run-state', 'full-record', 'harvest-branch', 'fix-before', 'fix-after', 'fix-hold', 'run-paths', 'loop-step', 'loop-note', 'test-snapshot', 'run-report', 'run-worktree', 'run-start', 'run-finish'];
 
 module.exports = { NOTIFY_LIMIT, desktopNotify,leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, NOTIFY_KINDS, cardStatus, notify, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

@@ -432,7 +432,13 @@ async function runCard(card) {
             // later change of a test (rule 12). A card with no record lists every test it adds.
             snapshot: async (files, asWritten) => {
               const [s, written] = await runSteps(`${card.name}:tests-before`, [`${GUARD} snapshot ${q(`${cardDir(card.name)}/tests-before.json`)} ${files.map(onDisk).map(q).join(' ')}`, ...(asWritten ? [cliCmd('test-snapshot', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE)] : [])])
-              if (asWritten && !(written && written.ok === true)) flags.push({ kind: 'test-record', text: 'the record of the tests as the build wrote them was not taken, so the list of test changes can miss a new test that was deleted before the commit' })
+              if (asWritten && !(written && written.ok === true)) {
+                const text = 'the record of the tests as the build wrote them was not taken, so the list of test changes can miss a new test that was deleted before the commit'
+                flags.push({ kind: 'test-record', text })
+                // In the log of the run too: a later session reads its flags from there.
+                const noted = await loopNoteOf({ cli: CLI, feature: FEATURE, steps: runSteps }, `${card.name}:note-test-record`, { card: card.name, round: 1, kind: 'test-record', text })
+                if (!noted.ok) log(`The flag on the record of the tests of ${card.name} was not written to the log of the run (${noted.reason}); it stays in the result`)
+              }
               return Boolean(s && s.ok === true)
             },
             check: async () => {

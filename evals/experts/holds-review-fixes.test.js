@@ -93,6 +93,13 @@ test('a blocking finding of an earlier check of the fixes stays open when a late
   assert.match(report, /MARK-EARLIER/);
   const check = world.cli(['check', '--range', `${done.result.base}..${head}`]).json;
   assert.ok(check.reviewed && check.open.some((f) => /MARK-EARLIER/.test(f.what)), JSON.stringify(check));
+
+  // The saved review holds the blocker of the check of the fix: the resume asks no reviewer and still names it.
+  const again = await go(world, { start: world.start({ resume: true }), findings: {} });
+  assert.deepStrictEqual(again.labels().filter((l) => /^review(-fixups(-\d+)?)?:/.test(l)), [], again.labels().join(' '));
+  assert.match(again.result.summary, /NOT READY TO MERGE: 1 blocking finding.*src\/b\.js:1/, again.result.summary);
+  const after = world.cli(['check', '--range', again.result.reviewed ? again.result.reviewed.ranges[0] : `${done.result.base}..HEAD`]).json;
+  assert.deepStrictEqual(after.open.map((f) => f.what.split(' ')[0]), ['MARK-EARLIER'], JSON.stringify(after));
 });
 
 // ---- finding 8: a finding of a general lens can be dismissed -----------------------------------
@@ -450,4 +457,36 @@ test('rule 30: a new commit in another repository of the plan makes the resume r
   world.repos.demo.write('src/d.js', source(2));
   world.repos.demo.commit('a change in the other repository only');
   assert.strictEqual(run(['run-state', '--feature', 'f']).heldReview, undefined, 'a commit in the other repository ends the saved review');
+});
+
+test('rule 30: the check of a range blocks on a general finding as the run does, until it is dismissed', async () => {
+  const world = setup({ files: PLAIN, front: { experts: '[quality]' } });
+  const general = (severity) => ({ correctness: [{ file: 'other/x.js', line: 1, what: 'MARK-GENERAL gives the wrong value', howItFails: 'wrong', confidence: 'high', severity }] });
+  const done = await go(world, { findings: general('high') });
+  assert.match(done.result.summary, /NOT READY TO MERGE: 1 blocking finding/, done.result.summary);
+  const range = done.result.base + '..' + world.main.head();
+  reportOf(world, done.result);
+  const blocked = world.cli(['check', '--range', range]);
+  assert.ok(blocked.status === 1 && blocked.json.open.some((f) => /MARK-GENERAL/.test(f.what)), said(blocked));
+  const dismissed = world.cli(['resolve', '--id', blocked.json.open[0].id, '--reason', 'MARK-REASON']);
+  assert.strictEqual(dismissed.status, 0, said(dismissed));
+  const open = world.cli(['check', '--range', range]);
+  assert.ok(open.status === 0 && open.json.ok === true, said(open));
+
+  // A general finding that is not high on both scales does not block.
+  const light = setup({ files: PLAIN, front: { experts: '[quality]' } });
+  const second = await go(light, { findings: general('medium') });
+  const lightRange = second.result.base + '..' + light.main.head();
+  reportOf(light, second.result);
+  const passes = light.cli(['check', '--range', lightRange]);
+  assert.ok(passes.status === 0 && passes.json.ok === true, said(passes));
+});
+
+test('rule 30: a review with a blocking finding that got no verdict is not saved, so the resume reviews again', async () => {
+  const world = setup({ files: PLAIN, front: { experts: '[quality]' } });
+  const first = await go(world, { findings: { quality: [finding('other/x.js')] }, override: (agent) => (agent.label === 'review:refute' ? { verdicts: [] } : undefined) });
+  assert.match(first.result.summary, /NOT READY TO MERGE: 1 blocking finding/, first.result.summary);
+  assert.ok(!first.labels().includes('settle:hold-review'), first.labels().join(' '));
+  const again = await go(world, { start: world.start({ resume: true }), findings: {} });
+  assert.ok(again.labels().includes('review:quality'), again.labels().join(' '));
 });

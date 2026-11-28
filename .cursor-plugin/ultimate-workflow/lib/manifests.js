@@ -348,8 +348,10 @@ function tableDep(name, value, at, { registry, elsewhere, python = false }) {
     if (version && !plainOther(version)) return [dep(name, version, sourceIdentity(version), { ...more, state: version })];
     return [dep(name, version, '', more)];
   }
-  const where = String(value[from[0]]);
-  return [dep(name, keys.sort().map((k) => `${k}=${value[k]}`).join(' '), from.map((k) => `${k}:${value[k]}`).join(' '), { ...more, state: where })];
+  // `subdirectory` and `develop` say how a source is used, not where it is: they are what to state only when alone.
+  const places = from.filter((k) => !/^(subdirectory|develop)$/.test(k));
+  const states = (places.length > 0 ? places : from).map((k) => String(value[k]));
+  return [dep(name, keys.sort().map((k) => `${k}=${value[k]}`).join(' '), from.map((k) => `${k}:${value[k]}`).join(' '), { ...more, states })];
 }
 const depTable = (options) => (v, at) => walkKeys(v, at, { '*': (value, where, name) => tableDep(name, value, where, options) });
 

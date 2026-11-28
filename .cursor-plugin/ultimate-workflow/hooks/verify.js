@@ -227,7 +227,7 @@ const SELF = `node "${__filename.split(path.sep).join('/')}"`;
 
 /** A test name as it compares: no timing in brackets, one space between words. */
 function cleanName(s) {
-  return String(s).replace(/\s*\(\s*\d+(\.\d+)?\s*m?s\s*\)\s*$/i, '').replace(/\s+/g, ' ').trim();
+  return String(s).replace(/\s*#\s*time=\d+(\.\d+)?\s*(ms|s)?\s*$/i, '').replace(/\s*\(\s*\d+(\.\d+)?\s*m?s\s*\)\s*$/i, '').replace(/\s+/g, ' ').trim();
 }
 
 /**

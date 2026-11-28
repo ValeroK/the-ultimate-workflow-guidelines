@@ -89,6 +89,7 @@ function responder(o = {}) {
     if (who === 'settle' && role === 'state') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '' });
     if (who === 'settle' && role === 'record') return steps({ ok: true, head: 'head2', reviewed: { head: 'head2', at: 'now', open: 0 } });
     if (who === 'settle' && role === 'hold-review') return steps({ ok: true, head: 'head2' });
+    if (role === 'note-test-record') return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
     if (/^review/.test(who) && role === 'refute') return { verdicts: (o.reviewFindings || []).map((_, index) => ({ index, verdict: 'confirmed', reason: 'yes' })) };
     if (/^review/.test(who)) return { lensVerdict: 'ok', findings: role === 'correctness' && who === 'review' ? o.reviewFindings || [] : [] };
     if (call.label === 'harvest') return { proposals: [], discarded: [] };
@@ -402,6 +403,10 @@ test('rule 12: a record of the written tests that was not taken is flagged, and 
   const failed = await flagged({ ok: false, reason: 'the disk is full' });
   assert.deepStrictEqual([failed.length, failed[0] && failed[0].card], [1, '1']);
   assert.match(failed[0].text, /was not taken/);
+  // It is written to the log of the run too, where a later session reads it.
+  const calls = correcting({ written: { ok: false, reason: 'the disk is full' } });
+  await run(baseArgs([card('1')]), calls);
+  assert.match(calls.prompt('1:note-test-record'), /loop-note --feature f --card 1 --round 1 --kind test-record /);
 });
 
 test('wrong tests: the diagnosis names every one, all go back to the tester in one pass, and the card goes on', async () => {

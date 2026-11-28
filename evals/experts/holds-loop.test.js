@@ -768,3 +768,11 @@ test('rule 5: a card whose input is missing gets one repair step before it is pa
     }
   }
 });
+
+test('rule 12: loop-note takes the flag on a record of the written tests, and the report shows it', () => {
+  const world = worldOf(['a']);
+  const r = world.cli(['loop-note', '--feature', 'f', '--card', 'a', '--round', '1', '--kind', 'test-record', '--text', 'MARK-record was not taken']);
+  assert.ok(r.json && r.json.ok === true, r.stdout + r.stderr);
+  const state = world.cli(['run-state', '--feature', 'f']);
+  assert.ok((state.json.flags || []).some((line) => line.includes('MARK-record')), JSON.stringify(state.json));
+});

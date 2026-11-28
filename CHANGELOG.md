@@ -42,6 +42,8 @@ Fewer stops. The workflow is now built around the plan and the right tests. Each
 - Desktop notices tell you of a held decision and of a stop when they happen.
 - When a blocking finding stays open, the review is saved: a resume with no new commit does not review again, so your dismissal still applies.
 - The report says of each finding whether the run fixed it, its severity, and whether it blocks. Its commands name the plugin's own file, so they work in any project.
+- The check before a merge (`check --range`) now also blocks on a blocking finding of a general reviewer, as the run does.
+- Your yes to changed tests no longer records a changed `volatile_paths` line: confirm the plan for that.
 - Tests that a card adds to an existing test file as planned are no longer listed as changed tests.
 - A new web address in a part of a package file that the question does not show gets its own question. A package that comes from a source is shown with that source. A package file that was already unreadable before the change, such as a template, is no longer treated as broken.
 - The release ZIP leaves out test files.

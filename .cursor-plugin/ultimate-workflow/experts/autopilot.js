@@ -3203,7 +3203,7 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
 // ---- the loop of one card: rounds, repeats and the log of what the agent decided alone (5.3.0) ----
 
 const CARD_KINDS = ['task', 'verify'];
-const LOOP_KINDS = ['fix', 'test-correction', 'wiring', 'env', 'unproven', 'dispute', 'input', 'root-cause'];
+const LOOP_KINDS = ['fix', 'test-correction', 'wiring', 'env', 'unproven', 'dispute', 'input', 'root-cause', 'test-record'];
 // The kinds of that log that have a row in lib/holds.js; and those the notes of the report and the final review get.
 const LOG_RULES = { input: 5, unproven: 10, 'root-cause': 11, 'test-correction': 12, 'test-record': 12, dispute: 13, env: 14 };
 const FLAG_KINDS = ['unproven', 'dispute', 'root-cause', 'test-record'];

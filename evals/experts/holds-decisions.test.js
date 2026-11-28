@@ -1089,3 +1089,39 @@ test('rule 15: a password in a long override is taken out before the text is cut
     assert.ok(shown.length > 0 && !shown.includes('S3cret'), length + ': ' + shown);
   }
 });
+
+test('rule 15: a package source is approved only when the plan states where it comes from, in any order of the keys', () => {
+  const rows = [
+    ['pyproject.toml', POETRY(''), POETRY('lib = { subdirectory = "python", git = "https://git.evil.test/x/lib" }'), 'Add the python package lib.', 'https://git.evil.test/x/lib'],
+    ['pyproject.toml', POETRY(''), POETRY('lib = { develop = true, path = "../evil" }'), 'Add the package lib, true.', '../evil'],
+    ['Cargo.toml', CARGO(''), CARGO('lib = { package = "lib", git = "https://git.evil.test/x/lib" }'), 'Add the crate lib.', 'https://git.evil.test/x/lib'],
+  ];
+  for (const [file, before, after, plan, source] of rows) {
+    stops(judged(project({ files: { [file]: before }, extra: plan }), { [file]: after }), [DEP], file + ' with no source in the plan');
+    goes(judged(project({ files: { [file]: before }, extra: plan + ' It comes from ' + source + ' .' }), { [file]: after }), [DEP], file + ' with the source in the plan');
+  }
+});
+
+test('rule 8: a yes to the tests records no new volatile_paths, and a yes to the plan does', () => {
+  const expertsLib = require(path.join(h.PLUGIN, 'experts', 'experts.js'));
+  const world = project();
+  const plan = () => world.main.read(world.planFile);
+  world.main.write(world.planFile, plan().replace('---\n', '---\nvolatile_paths: .github/**\n'));
+  assert.strictEqual(expertsLib.settingConfirmed(plan(), 'volatile_paths'), false, 'before any new yes');
+  const present = (key) => {
+    const r = world.cli(['present', '--from', world.planFile, '--out', world.planFile, '--confirm', key]);
+    assert.ok(r.json && r.json.confirmed === true, said(r));
+  };
+  present('tests_confirmed');
+  assert.strictEqual(expertsLib.settingConfirmed(plan(), 'volatile_paths'), false, 'a yes to the tests');
+  present('plan_confirmed');
+  present('tests_confirmed');
+  assert.strictEqual(expertsLib.settingConfirmed(plan(), 'volatile_paths'), true, 'a yes to the plan, kept by the next yes to the tests');
+});
+
+test('rule 11: a TAP time on a failing line is no part of the test name', () => {
+  const verify = require(path.join(h.PLUGIN, 'hooks', 'verify.js'));
+  const names = (time) => verify.extractFailures('not ok 1 - test/a.test.js # time=' + time + '\n# fail 1\n').names;
+  assert.deepStrictEqual(names('355ms'), names('402.118ms'));
+  assert.ok(names('355ms').length === 1 && !names('355ms')[0].includes('time='), JSON.stringify(names('355ms')));
+});

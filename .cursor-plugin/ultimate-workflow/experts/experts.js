@@ -754,6 +754,14 @@ function setConfirmed(text, key, { byCode = false } = {}) {
     record = withRepoSetups(settingsNow(next), was && was.perRepo);
     delete record.setup;
     if (was && was.setup) record.setup = was.setup;
+    // The same for `volatile_paths`: at this confirmation the user is shown the tests, not which files are left out.
+    if (was) {
+      if ('volatile_paths' in was) record.volatile_paths = was.volatile_paths;
+      else delete record.volatile_paths;
+      const perRepo = Object.fromEntries([...Object.entries(record.perRepo || {}).filter(([k]) => !k.startsWith('volatile_paths@')), ...Object.entries(was.perRepo || {}).filter(([k]) => k.startsWith('volatile_paths@'))]);
+      if (Object.keys(perRepo).length > 0) record.perRepo = perRepo;
+      else delete record.perRepo;
+    }
   }
   const tests = confirmLib.testsHash(lines);
   if (was && was.user) record.user = was.user;
@@ -1510,7 +1518,10 @@ function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
   const names = list(pluginRoot).experts.map((e) => e.name);
   const records = names.map((n) => readJson(rangeEvidenceFile(cwd, hash, n))).filter((r) => r && r.hash === hash);
   const waivers = readWaivers(cwd);
-  const open = records.flatMap((r) => (Array.isArray(r.findings) ? r.findings : []).map((f) => ({ ...f, waived: Boolean(waivers[f.id]) }))).filter((f) => blocking(f) && !f.waived);
+  // The general review lenses are no experts. Their blocking findings of this range count too, as they do in the run.
+  const lenses = readJson(rangeEvidenceFile(cwd, hash, GENERAL));
+  const found = [...records, ...(lenses && lenses.hash === hash ? [lenses] : [])];
+  const open = found.flatMap((r) => (Array.isArray(r.findings) ? r.findings : []).map((f) => ({ ...f, waived: Boolean(waivers[f.id]) }))).filter((f) => blocking(f) && !f.waived);
   if (records.length === 0) return { ok: false, range, reviewed: false, open: [], reason: `the range ${range} was not reviewed by the experts (no review of exactly this range is on record)` };
   return open.length === 0 ? { ok: true, range, reviewed: true, open: [], experts: records.map((r) => r.name) } : { ok: false, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
 }
@@ -1527,10 +1538,10 @@ function rangeFindings(cwd, names) {
   }));
 }
 
-const WHERE_IDS = 'experts.js findings lists the blocking findings of the working tree; for a finding of a run, take the id from experts.js check --range <base>..<head>, and for one of a general review lens from the report of the run';
+const WHERE_IDS = 'experts.js findings lists the blocking findings of the working tree; for a finding of a run, take the id from experts.js check --range <base>..<head>, and which lists those of a general review lens too';
 
-// The record of the blocking findings of the general review lenses, beside the records of the experts. No commit check
-// and no check of a range reads it: it holds the ids, so that `resolve` can dismiss one.
+// The record of the blocking findings of the general review lenses, beside the records of the experts. The check of a
+// range reads it, so that it agrees with the run. No commit check reads it. It holds the ids that `resolve` takes.
 const GENERAL = '_general';
 
 /** Dismiss one finding. The reason is the user's, kept as given, and shows up wherever findings do. */

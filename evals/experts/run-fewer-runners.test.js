@@ -675,6 +675,52 @@ test('once: a failed harvest branch is retried by the second call, and the parts
   assert.strictEqual(third.json.alreadyFinished, true);
 });
 
+const ledgerRows = (world) => (world.main.exists('.ultimate-workflow/ledger.jsonl') ? world.main.read('.ultimate-workflow/ledger.jsonl') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === 'run');
+
+test('once: a step after the parts that throws is retried by the second call, which adds one ledger row and no second notice', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
+  world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
+  // A folder where the ledger file goes: the row cannot be added.
+  fs.mkdirSync(`${world.main.dir}/.ultimate-workflow/ledger.jsonl`, { recursive: true });
+  const first = finishCli(world);
+  assert.notStrictEqual(first.status, 0, 'the failure is not hidden');
+  fs.rmSync(`${world.main.dir}/.ultimate-workflow/ledger.jsonl`, { recursive: true });
+  const second = finishCli(world);
+  assert.strictEqual(second.status, 0, second.stdout + second.stderr);
+  assert.notStrictEqual(second.json.alreadyFinished, true, 'the first call did not finish');
+  assert.strictEqual(ledgerRows(world).length, 1);
+  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 1);
+  const third = finishCli(world);
+  assert.strictEqual(third.json.alreadyFinished, true);
+  assert.strictEqual(ledgerRows(world).length, 1);
+});
+
+test('once: a result that is not ok gives one notice and one ledger row however often run-finish runs', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') } }));
+  world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: { ...done.result, ok: false, error: 'the run broke' } }));
+  const first = finishCli(world);
+  const second = finishCli(world);
+  assert.strictEqual(first.json.ok, false, first.stdout + first.stderr);
+  assert.strictEqual(second.json.ok, false);
+  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 1);
+  assert.strictEqual(ledgerRows(world).length, 1);
+});
+
+test('saved answer: an answer of another session is not read, and card-close saves the session it was given', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
+  const started = world.start();
+  const done = await world.run(started, h.standardModels({ cards: { a: work('a') } }));
+  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
+  const saved = JSON.parse(world.main.read('.ultimate-workflow/run/f/cards/a/close.json'));
+  assert.match(String(saved.session), /^[0-9a-f]{16}$/, 'the answer carries the session of the script');
+  const read = (session) => world.cli(['answer-read', '--feature', 'f', '--card', 'a', '--file', 'close.json', '--session', session]).json;
+  assert.strictEqual(read(saved.session).ok, true);
+  assert.strictEqual('session' in read(saved.session).answer, false);
+  assert.strictEqual(read('0000000000000000').ok, false);
+});
+
 // ---- gaps found by the expert review ----
 
 const garbled = '{"ok":tr';

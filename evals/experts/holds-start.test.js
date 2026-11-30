@@ -584,6 +584,63 @@ test('rule 9: a failure that the plan names or the work must repair is not recor
   assert.strictEqual(verify(s, '--full').status, 0, 'green when the named tests pass');
 });
 
+test('rule 9: a plan line that names a test as a known baseline failure does not excuse it', () => {
+  const names = ['adds two numbers', 'an old failure'];
+  const tests = '## Baseline\n\n- The known baseline failure is `an old failure`; it must stay failing.\n- Gate: `node --test --deselect an old failure` exits 0.\n- `adds two numbers` fails today, and the work repairs it';
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names) }, extra: tests, start: false });
+  succeeds(s.world, START);
+  assert.deepStrictEqual(recordedNames(s.main), ['an old failure']);
+  assert.deepStrictEqual(baselineOf(s.main).excluded, ['adds two numbers']);
+});
+
+test('rule 9: a plan line that asks to repair an old failing test still excludes it', () => {
+  const names = ['subtracts', 'an old failure', 'divides'];
+  const tests = '## Repairs\n\n- Card a repairs the old failing test `subtracts`.\n- The known failure `divides` must pass after card a.\n- `an old failure` is a known failure and stays failing.';
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names) }, extra: tests, start: false });
+  succeeds(s.world, START);
+  assert.deepStrictEqual(recordedNames(s.main), ['an old failure']);
+  assert.deepStrictEqual(baselineOf(s.main).excluded.sort(), ['divides', 'subtracts']);
+});
+
+test('rule 9: a deselect gate, or a known failure on a line about fixtures, does not exclude the test', () => {
+  const names = ['adds', 'an old failure', 'a seeded failure'];
+  const tests = '## Gates\n\n- Gate: node --test --deselect \'an old failure\' exits 0.\n- `a seeded failure` is a known failure; its fixture uses a fixed seed.';
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names) }, extra: tests, start: false });
+  succeeds(s.world, START);
+  assert.deepStrictEqual(recordedNames(s.main), ['a seeded failure', 'adds', 'an old failure']);
+  assert.strictEqual(baselineOf(s.main).excluded, undefined);
+});
+
+test('records: an agent edit of baseline.json is restored, the report says so, and the excused list is the code\'s', () => {
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  const true_ = baselineOf(s.main);
+  s.main.write('test/new.test.js', suiteOf(['a new failure']));
+  s.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [...true_.failures, 'a new failure'] }));
+  const red = verify(s, '--full');
+  assert.notStrictEqual(red.status, 0, 'the edited list excuses nothing');
+  assert.match(red.stdout, /an agent changed the record of old failures \(baseline\.json\); code restored it/);
+  assert.deepStrictEqual(baselineOf(s.main), true_);
+  s.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [] }));
+  const answer = s.world.cli(['full-record', '--plan', 'PLAN-f.md']);
+  assert.strictEqual(answer.json.ok, true, said(answer));
+  assert.deepStrictEqual(baselineOf(s.main), true_);
+  const report = reportNow(s);
+  assert.match(report, /an agent changed the record of old failures \(baseline\.json\); code restored it/);
+});
+
+test('records: an agent edit of check-baseline.json is restored', () => {
+  const s = runFolder({ front: { ...NODE, check_command: 'node -e "process.exit(1)"' }, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  const file = '.ultimate-workflow/check-baseline.json';
+  const true_ = JSON.parse(s.main.read(file));
+  s.main.write(file, JSON.stringify({ ...true_, command: 'true' }));
+  const answer = s.world.cli(['full-record', '--plan', 'PLAN-f.md']);
+  assert.strictEqual(answer.json.ok, true, said(answer));
+  assert.deepStrictEqual(JSON.parse(s.main.read(file)), true_);
+  assert.match(reportNow(s), /an agent changed the record of old failures \(check-baseline\.json\); code restored it/);
+});
+
 test('rule 9: run start stops when the tests cannot run or the failures have no names', () => {
   const stale = JSON.stringify({ command: 'node other.js', head: 'x', exit: 1, failures: ['an old name'], recognised: true, accepted: true, plan: 'PLAN-f.md', at: 'then' });
   const rows = {

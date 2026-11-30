@@ -35,6 +35,9 @@ export const meta = {
 
 const PLAN = String((args && args.plan) || '')
 const FEATURE = String((args && args.feature) || '')
+// Set by run-start for each start: a saved answer of an earlier session carries another one and is not read.
+const SESSION = String((args && args.session) || '')
+const sessionArgs = SESSION ? ['--session', SESSION] : []
 const CLI = String((args && args.cli) || '')
 const VERIFY = (args && typeof args.verify === 'string' && args.verify.trim()) || ''
 // A plan with no command for related tests (run-start says so): the agents name the tests they run, and the suite runs once.
@@ -253,7 +256,7 @@ ${commands.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
 const q = shellArg
 /** The answer that `card-close` or `fix-step` saved in the card folder: null when it is not there or the read gave no line. */
 async function savedAnswerOf(label, card, file) {
-  const [got] = await runSteps(label, [cliCmd('answer-read', '--feature', FEATURE, '--card', card, '--file', file)])
+  const [got] = await runSteps(label, [cliCmd('answer-read', '--feature', FEATURE, '--card', card, '--file', file, ...sessionArgs)])
   return got && got.ok === true && got.answer && typeof got.answer === 'object' ? got.answer : null
 }
 const cliCmd = (sub, ...rest) => `${CLI} ${sub} ${rest.join(' ')}`.trim()
@@ -541,7 +544,7 @@ async function runCard(card) {
   // A green card is closed by one step: the loop step of the green round, the decisions and the commit, in code.
   let closed = null
   if (build.green && build.close) {
-    const withFiles = withReasons(card.name, cliCmd('card-close', ...commitArgs(build), '--round', build.close.round, '--kind', isVerifyCard(card) ? 'verify' : 'task', ...(build.close.noted ? ['--noted'] : []), '--declared', q(declaredFile), '--lessons-file', q(lessonsFileOf(card.name))), build.testReasons || [])
+    const withFiles = withReasons(card.name, cliCmd('card-close', ...commitArgs(build), ...sessionArgs, '--round', build.close.round, '--kind', isVerifyCard(card) ? 'verify' : 'task', ...(build.close.noted ? ['--noted'] : []), '--declared', q(declaredFile), '--lessons-file', q(lessonsFileOf(card.name))), build.testReasons || [])
     const [line] = await cardSteps(`${card.name}:close`, [withFiles.command], [{ path: declaredFile, text: JSON.stringify(declaredOf(build)) }, ...withFiles.files])
     // A line that was lost or copied wrongly: card-close saved its whole answer, and may have committed already.
     closed = line && typeof line === 'object' ? line : await savedAnswerOf(`${card.name}:close-read`, card.name, 'close.json')
@@ -776,7 +779,7 @@ async function fixInLoop(tag, card, labelOf, promptOf, { schema = BUILT, once = 
 async function fixStepOf(label, { card, round, status, failure, once, full, nextPending }) {
   const failureFile = `.ultimate-workflow/run/${FEATURE}/cards/${card}/failure-${round}.txt`
   const pendingFile = `${RUN_DIR}/fix-pending.json`
-  const command = cliCmd('fix-step', '--feature', FEATURE, '--card', card, '--round', String(round), '--kind', 'task', '--status', status, '--plan', q(PLAN), '--base', q(BASE), ...(status === 'red' ? ['--failure-file', q(failureFile)] : []), ...(once ? ['--once'] : []), ...(full ? ['--full'] : []), ...(nextPending ? ['--next-pending', q(pendingFile)] : []))
+  const command = cliCmd('fix-step', ...sessionArgs, '--feature', FEATURE, '--card', card, '--round', String(round), '--kind', 'task', '--status', status, '--plan', q(PLAN), '--base', q(BASE), ...(status === 'red' ? ['--failure-file', q(failureFile)] : []), ...(once ? ['--once'] : []), ...(full ? ['--full'] : []), ...(nextPending ? ['--next-pending', q(pendingFile)] : []))
   let [got] = await runSteps(label, [command], [...(status === 'red' ? [{ path: failureFile, text: String(failure).trim() || '(the round reported no failure output)' }] : []), ...(nextPending ? [{ path: pendingFile, text: JSON.stringify(nextPending) }] : [])])
   // A lost line: fix-step saved its answer, fix-after included. Running fix-after again could compare against the next group's record.
   if (!got || typeof got !== 'object') got = (await savedAnswerOf(`${label}-read`, card, `fix-step-${round}.json`)) || got

@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.1] - 2026-11-30
+
+Fixes from a real run of 5.4.0. No rule in `memory/holds.md` changed.
+
+### Fixed
+
+- A test that a plan line names as a known, old, baseline or deselected failure (for example in a `--deselect` gate) is no longer taken as a test the work must repair, so it is recorded as old and not excused.
+- The records of old failures (`baseline.json`, `check-baseline.json`) are the code's. `run-start` saves each as a git blob and keeps the ids in `run.json`; `verify.js`, `loop-step`, `card-close`, `card-commit`, `full-record` and `fix-step` put back a record that an agent changed, and the report notes it. The env rule of every editing role says that files under `.ultimate-workflow/` are written only by code.
+- The Claims section of the report no longer lists the run's own files (`.ultimate-workflow/...`) as claimed but not in the diff.
+- `run-finish` writes its record of finished parts after the report, the ledger row and the plan status, each a part of its own, so a retry redoes only what did not finish. A result that is not ok sends its notice and adds its ledger row once.
+- A saved answer of `card-close` or `fix-step` carries the session id of the start that made it, and `answer-read` ignores one of an earlier session.
+- On Claude Code the user confirms the plan once. The plugin's hook of `ExitPlanMode` (`PostToolUse`) writes the confirmed plan from the user's answer in the plan dialog, from the plan file and the name that the session wrote to `.ultimate-workflow/run/confirm-target.json` before the dialog. A rejected plan, a missing target or another plan file confirms nothing and the hook says why. Before this, the session ran `present --confirm plan_confirmed` itself, which an automatic permission check could refuse so that the user had to paste it. The old text stays for hosts without the hook.
+- The run-folder question (this folder or a new folder) is asked with the plan's confirmation, right before `ExitPlanMode`, and the answer is written in the plan as `run_folder: here` or `new`. `run-place` prints `ask: false` and `chosen` when the field is set and the folder is still clean with no other run; it asks as before when the field is missing or the folder changed since (`askWhy`). The user no longer stays for a third stop.
+
 ## [5.4.0] - 2026-11-30
 
 Fewer agents that only run commands. A run does the same work and keeps every note, notice and decision; no rule in `memory/holds.md` changed.

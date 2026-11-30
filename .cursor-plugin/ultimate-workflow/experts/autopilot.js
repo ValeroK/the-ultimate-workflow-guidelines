@@ -314,7 +314,8 @@ function handoff(cwd, { card, feature, range, claimed = [], others = [] }) {
     }
     return plain;
   };
-  const missingClaims = claimed.map(asRel).filter((c) => c && !inDiff.has(c));
+  // The run's own records are not work files.
+  const missingClaims = claimed.map(asRel).filter((c) => c && !inDiff.has(c) && !/^\.ultimate-workflow\//.test(c));
   const kind = { A: 'added', M: 'changed', D: 'deleted' };
   // The choices the card made that the plan does not state (minor ones; a major one never commits).
   const decisionsFile = path.join(cardDir(cwd, feature, card), 'decisions.md');
@@ -2421,6 +2422,7 @@ function notesPart(cwd, r, cards) {
     for (const w of own.commit || []) out.push(`- card ${inert(name)}: commit check: ${inert(w)}`);
   }
   out.push(...savedNotes(cwd, r.feature));
+  out.push(...require('../lib/records.js').noteLines(cwd, r.feature, inert));
   out.push(...planNotes(cwd, r.feature));
   out.push(...warningNotices(cwd, r.feature));
   for (const c of r.verifyPassedFirst || []) for (const t of c.tests || []) out.push(`- card ${inert(c.card)}: ${wordsOf(10)}: ${inert(t)}`);
@@ -2667,7 +2669,9 @@ function movePlan(root, file, folder) {
  * `run-place` tells where a first start can run, before anything is made. A run on a new branch in this folder
  * needs no second folder, so the plan stays one file. A new folder is for a folder where other work goes on. It reads
  * what it can see: uncommitted files, a run that is active here, and the other worktrees. Another agent that left no
- * trace is not seen, so the user decides. A plan of several repositories keeps the new folder.
+ * trace is not seen, so the user decides. A plan of several repositories keeps the new folder. The plan's `run_folder`
+ * (`here` or `new`, the user's answer at the plan's confirmation) settles it with no question while the folder is
+ * still clean and has no other run; `ask` says whether the session asks, and `askWhy` why when the plan has the field.
  */
 function runPlace(cwd, { plan, feature }) {
   checkFeature(feature);
@@ -2690,8 +2694,12 @@ function runPlace(cwd, { plan, feature }) {
   if (files.length) why.push(`this folder has uncommitted changes (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', ...' : ''})`);
   if (active) why.push(`the run of "${active.feature}" is active in this folder`);
   const branch = branchName(cwd, { allowFail: true });
+  const set = String(require('../hooks/lib/state.js').parseFrontMatter(text).data.run_folder || '').trim();
+  const chosen = set === 'here' ? 'here' : set === 'new' ? 'folder' : null;
+  const stale = chosen !== null && (files.length > 0 || active !== null || (chosen === 'here' && several));
   return {
     ok: true,
+    ...(chosen && !stale ? { chosen, ask: false } : { ask: true, ...(set && !chosen ? { askWhy: `the plan's run_folder is "${set}", not here or new` } : stale ? { askWhy: `the plan says run_folder: ${set}, and the folder changed since: ${why.join('; ')}` } : { askWhy: 'the plan has no run_folder' }) }),
     recommend: why.length ? 'folder' : 'here',
     here: !several && files.length === 0 && !active,
     branch,
@@ -3236,7 +3244,7 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   const planNow = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const { situation, map: needMap } = cardsLib.parseNeeds(planNow);
   const situationArgs = situation ? { situation: situation.word, pinned: require('./needs.js').pinnedIds(planNow), verifyCards: [...new Set(needMap.flatMap((m) => m.verify))] } : {};
-  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, related: namesTests(front.test_related_command), ...situationArgs, ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir, related: r.related })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
+  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, related: namesTests(front.test_related_command), ...situationArgs, session: crypto.randomBytes(8).toString('hex'), ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir, related: r.related })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
   const memoryRoot = path.resolve(cwd, memoryLib.rootOfPlan(fs.readFileSync(path.resolve(cwd, plan), 'utf8')));
   let warnings = [];
   if (fs.existsSync(path.join(memoryRoot, 'memory.md'))) {
@@ -3257,7 +3265,7 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   for (const r of started) if (!bases[r.name] || !bases[r.name].base) bases[r.name] = { dir: r.dir, base: r.base || git(r.dir, ['rev-parse', '--short=12', 'HEAD']).stdout.trim() };
   // The folder this start used and its branch: while the run is active, its commands work only there.
   const workBase = !branch.created && runSaved.workBase ? runSaved.workBase : headOf(cwd);
-  writeJson(path.join(runDir(cwd, feature), 'run.json'), { ...runSaved, feature, plan: fwd(plan), workBase, ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}) }, 2);
+  writeJson(path.join(runDir(cwd, feature), 'run.json'), { ...runSaved, feature, plan: fwd(plan), workBase, ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}), records: require('../lib/records.js').saveAll(cwd, started) }, 2);
   // A new run lists no work that an earlier one saved.
   if (!resume) fs.rmSync(savedFile(cwd, feature), { force: true });
   writeJson(path.join(runDir(cwd, feature), 'memory-warnings.json'), warnings);
@@ -3354,14 +3362,20 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
   fs.mkdirSync(path.dirname(saved), { recursive: true });
   fs.writeFileSync(saved, raw);
   const result = ledger.unwrapResult(raw);
-  // The record of this result: what each end step did. A second call does only what did not finish.
+  // The record of this result: what each end step did, the report, the ledger row and the plan status too. A second call
+  // does only what did not finish, and a result that is not ok sends its notice and adds its row once.
   const key = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
-  const recordFile = result.feature ? path.join(runDir(cwd, result.feature), 'finished.json') : '';
-  const before = recordFile && result.ok === true ? jsonFile(recordFile) : null;
+  const recordFile = result.ok === true ? (result.feature ? path.join(runDir(cwd, result.feature), 'finished.json') : '') : path.join(cwd, '.ultimate-workflow', 'run', `finished-${key}.json`);
+  const before = recordFile ? jsonFile(recordFile) : null;
   const again = Boolean(before && before.key === key);
-  if (again && Object.values(before.parts || {}).every((p) => p && p.ok !== false)) {
+  const everyPartOk = again && Object.values(before.parts || {}).every((p) => p && p.ok !== false);
+  if (everyPartOk && result.ok === true) {
     const rebuilt = runReport(cwd, { result: saved, patch: before.patch });
     return { ok: true, alreadyFinished: true, report: rebuilt.report, summary: rebuilt.summary, counts: rebuilt.counts, stopped: rebuilt.stopped, finish: before.parts };
+  }
+  if (everyPartOk && Object.keys(before.parts || {}).length > 0) {
+    const l = before.parts.ledger || {};
+    return { ok: false, alreadyFinished: true, reason: result.error || 'the run result is not ok', finish: before.parts, ledger: l.ledger || {} };
   }
   // The run is over, however it ended: its mark goes, so the next run can start.
   let ended = result.feature || '';
@@ -3394,33 +3408,65 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
     ...(plan || result.plan ? { plan: plan || result.plan } : {}),
   };
   // The end of the run, which the script leaves to code: a run that did not finish has only its notice.
-  let finished = {};
+  const parts = {};
+  const prior = again ? before.parts || {} : {};
+  let broke = null;
+  const step = (name, fn) => {
+    if (prior[name] && prior[name].ok !== false) return (parts[name] = prior[name]);
+    try {
+      return (parts[name] = { ok: true, ...fn() });
+    } catch (err) {
+      broke = broke || err;
+      parts[name] = { ok: false, reason: err.message };
+      return null;
+    }
+  };
   let patch = null;
   if (result.ok === true) {
-    ({ done: finished, patch } = finishRun(cwd, result, again ? before.parts : {}));
-    if (recordFile) writeJson(recordFile, { key, runId: row.runId, parts: finished, patch }, 1);
-  }
-  else if (ended) {
+    const made = finishRun(cwd, result, prior);
+    Object.assign(parts, made.done);
+    patch = made.patch;
+  } else if (ended) {
     try {
-      finished = { notice: notify(cwd, { feature: ended, kind: 'finished', reason: `stopped: ${result.error || 'the run result is not ok'}` }) };
+      parts.notice = prior.notice && prior.notice.ok !== false ? prior.notice : notify(cwd, { feature: ended, kind: 'finished', reason: `stopped: ${result.error || 'the run result is not ok'}` });
     } catch (err) {
-      finished = { notice: { ok: false, reason: err.message } };
+      parts.notice = { ok: false, reason: err.message };
     }
   }
   if (patch) Object.assign(result, patch);
-  const report = result.ok === true ? runReport(cwd, { result: saved, patch }) : null;
-  // A retry of the parts that failed adds no second ledger row.
-  const entry = again ? null : ledger.addRun(cwd, 'run', row, raw);
-  const catches = entry ? ledger.readAll(cwd).filter((e) => e.kind === 'catch' && e.run === entry.id).length : 0;
+  let report = null;
+  if (result.ok === true) {
+    try {
+      report = runReport(cwd, { result: saved, patch });
+      parts.report = { ok: true };
+    } catch (err) {
+      broke = broke || err;
+      parts.report = { ok: false, reason: err.message };
+    }
+  }
+  // The row is added once, however often the end steps run again.
+  let ledgerPart = null;
+  if (!(result.ok === true && !report)) {
+    ledgerPart = step('ledger', () => {
+      const entry = ledger.addRun(cwd, 'run', row, raw);
+      const catches = ledger.readAll(cwd).filter((e) => e.kind === 'catch' && e.run === entry.id).length;
+      return { ledger: { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches } };
+    });
+  }
   // The plan's own record of the run: a Run status block, and every card's last status (the last
   // card's sha was written after its commit), committed on the run branch.
-  let planStatus = null;
   const planFile = plan || result.plan;
   if (report && planFile && fs.existsSync(path.resolve(cwd, planFile))) {
-    const counts = writeRunStatus(cwd, planFile, { branch: result.branch || `uw/run/${result.feature}`, harvest: result.harvest && result.harvest.branch, report: report.report, date: new Date().toISOString().slice(0, 10) });
-    planStatus = { counts, ...commitPlan(cwd, planFile, `plan: run status for ${result.feature}`) };
+    step('planStatus', () => {
+      const counts = writeRunStatus(cwd, planFile, { branch: result.branch || `uw/run/${result.feature}`, harvest: result.harvest && result.harvest.branch, report: report.report, date: new Date().toISOString().slice(0, 10) });
+      return { planStatus: { counts, ...commitPlan(cwd, planFile, `plan: run status for ${result.feature}`) } };
+    });
   }
-  return { ok: result.ok === true, ...(report ? { report: report.report, summary: report.summary, counts: report.counts, stopped: report.stopped } : { reason: result.error || 'the run result is not ok' }), ...(planStatus ? { planStatus } : {}), finish: finished, ledger: { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches } };
+  if (recordFile) writeJson(recordFile, { key, runId: row.runId, parts, patch }, 1);
+  if (broke) throw broke;
+  const planStatus = parts.planStatus && parts.planStatus.planStatus;
+  const shown = (ledgerPart && ledgerPart.ledger) || { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches: 0 };
+  return { ok: result.ok === true, ...(report ? { report: report.report, summary: report.summary, counts: report.counts, stopped: report.stopped } : { reason: result.error || 'the run result is not ok' }), ...(planStatus ? { planStatus } : {}), finish: parts, ledger: shown };
 }
 
 // ---- the loop of one card: rounds, repeats and the log of what the agent decided alone ----
@@ -3818,7 +3864,7 @@ const commands = {
   'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),
   'card-commit': (cwd, o, claimed) => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' }),
   'card-close': (cwd, o, claimed) => savedAnswer(cwd, o, 'close.json', () => cardClose(cwd, o, claimed)),
-  'answer-read': (cwd, o) => answerRead(cwd, { feature: o.feature, card: o.card, file: o.file }),
+  'answer-read': (cwd, o) => answerRead(cwd, { feature: o.feature, card: o.card, file: o.file, session: o.session || '' }),
   'card-status': (cwd, o) => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }),
   notify: (cwd, o) => notify(cwd, { feature: o.feature, kind: o.kind, card: o.card || '', reason: o.reason || '', reasonFile: o['reason-file'] || '', action: o.action || '', actionFile: o['action-file'] || '' }),
   decisions: (cwd, o) => detectDecisions(cwd, { plan: o.plan, card: o.card, feature: o.feature || '', declaredFile: o.declared || '' }),
@@ -3875,16 +3921,21 @@ function savedAnswer(cwd, o, name, make) {
   const answer = make();
   fs.mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(answer)}\n`);
+  fs.writeFileSync(tmp, `${JSON.stringify(o.session ? { ...answer, session: String(o.session) } : answer)}\n`);
   fs.renameSync(tmp, file);
   return answer;
 }
 
 /** `answer-read`: the answer that `card-close` or `fix-step` saved, as that command printed it. */
-function answerRead(cwd, { feature, card, file }) {
+function answerRead(cwd, { feature, card, file, session = '' }) {
   if (!/^[a-z0-9-]+\.json$/.test(String(file || ''))) throw new Error(`--file "${file || ''}" is not a saved answer`);
-  const answer = jsonFile(path.join(cardDir(cwd, feature, card), file));
-  return answer && typeof answer === 'object' && !Array.isArray(answer) ? { ok: true, answer } : { ok: false, reason: `no saved answer ${file} for card ${card}` };
+  const saved = jsonFile(path.join(cardDir(cwd, feature, card), file));
+  // With a session, only an answer that this session saved counts: a file of an earlier session is another call's.
+  if (saved && typeof saved === 'object' && !Array.isArray(saved) && (!session || saved.session === session)) {
+    const { session: _, ...answer } = saved;
+    return { ok: true, answer };
+  }
+  return { ok: false, reason: `no saved answer ${file} for card ${card}` };
 }
 
 /**
@@ -3932,6 +3983,9 @@ function cardClose(cwd, o, claimed) {
   return { ...out, ok: true };
 }
 
+// The commands that read the records of old failures: an agent's edit of one is undone first.
+const GUARDED = new Set(['loop-step', 'card-commit', 'card-close', 'full-record', 'fix-step']);
+
 // `journal` has two actions, so it is read apart from the table.
 const COMMANDS = [...Object.keys(commands), 'journal'];
 
@@ -3971,7 +4025,10 @@ function cli(argv, cwd, out, fail) {
     return fail('journal: expected add or compact');
   }
   if (!Object.hasOwn(commands, sub)) return fail(`unknown autopilot command ${sub}`);
-  return run(() => commands[sub](cwd, o, claimed));
+  return run(() => {
+    if (GUARDED.has(sub)) require('../lib/records.js').guard(cwd, { card: o.card || '' });
+    return commands[sub](cwd, o, claimed);
+  });
 }
 
 module.exports = { functionNotes, NOTIFY_LIMIT, desktopNotify, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, NOTIFY_KINDS, cardStatus, notify, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

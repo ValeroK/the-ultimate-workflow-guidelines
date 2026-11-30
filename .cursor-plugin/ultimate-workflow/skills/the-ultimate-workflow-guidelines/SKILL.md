@@ -188,7 +188,7 @@ Where `agents/uw-expert-*.md` exist (architect, softarch, developer, devops, qua
 
 ### The commit check: one blocking check, on by default
 
-The phase commands make ordering structural -- a phase you have not started cannot be skipped. Under them is one backstop for work done outside the phases, or when an agent drifts off them: since 5.0.0 exactly one thing refuses, **`git commit`**. No hook refuses an edit, no hook stops a turn from ending, and no hook writes the plan file. It is **on by default**; set `ULTIMATE_WORKFLOW_GATES=off` (or `0`, `false`, `no`) to turn it off.
+The phase commands make ordering structural -- a phase you have not started cannot be skipped. Under them is one backstop for work done outside the phases, or when an agent drifts off them: since 5.0.0 exactly one thing refuses, **`git commit`**. No hook refuses an edit, no hook stops a turn from ending, and no hook writes the plan file, except that on Claude Code the hook of the plan dialog confirms the plan on your own answer. It is **on by default**; set `ULTIMATE_WORKFLOW_GATES=off` (or `0`, `false`, `no`) to turn it off.
 
 With a `PLAN-<feature>.md` open, a commit by hand that changes source is refused only for these two. The refusal lists each missing one with the command that fixes it:
 

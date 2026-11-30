@@ -22,6 +22,7 @@ const experts = require('../experts/experts.js');
 const verify = require('./verify.js');
 const contextLib = require('./lib/context.js');
 const commitTarget = require('./lib/commit-target.js');
+const planConfirm = require('./lib/plan-confirm.js');
 const repos = require('../lib/repos.js');
 const os = require('node:os');
 
@@ -271,6 +272,11 @@ async function main() {
   ev.cwd = cwd;
 
   const reminder = contextReminder(ev, process.env);
+  // The user's answer in the plan dialog is the one source of a plan's confirmation by a hook.
+  if (ev.event === 'postTool' && ev.tool === 'exitplanmode') {
+    const said = planConfirm.confirmFromDialog(ev, cwd);
+    return adapters.respond(ev.vendor, 'context', { text: said, hookEventName: ev.rawEvent });
+  }
   const shell = ev.tool === 'shell';
   let result;
   if (ev.event === 'preTool' && shell && commitTarget.isCommitCommand(ev.command)) result = judgeCommits(ev, cwd, from);

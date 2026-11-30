@@ -822,7 +822,7 @@ function checkBeforeConfirm(cwd, planText) {
  * `confirm` sets the `plan_confirmed` (or `tests_confirmed`) line to true in what is written.
  */
 function present(opts) {
-  const { result: resultFile = '', field = '', from = '', confirm = '', append = false, replace = false, replaceSection = '', cwd = process.cwd() } = opts || {};
+  const { result: resultFile = '', field = '', from = '', confirm = '', append = false, replace = false, replaceSection = '', runFolder = '', cwd = process.cwd() } = opts || {};
   if (replaceSection && append) throw new Error('present takes --replace-section or --append, not both');
   let outFile = (opts && opts.out) || '';
   const at = (p) => path.resolve(cwd, p);
@@ -885,6 +885,11 @@ function present(opts) {
       throw new Error(`--replace-section needs ${outFile} to exist: ${err.message}`);
     }
     text = require('../lib/plan-state.js').replaceSection(existing, replaceSection, text);
+  }
+  // What the user chose at the plan's confirmation (here or new); it is part of what they confirmed.
+  if (runFolder) {
+    if (!/^(here|new)$/.test(runFolder)) throw new Error('run_folder is \'here\' or \'new\'');
+    text = setFrontLine(text, 'run_folder', runFolder);
   }
   if (confirm) text = setConfirmed(text, confirm);
   // Before anything is written: a refused plan leaves the file as it was.

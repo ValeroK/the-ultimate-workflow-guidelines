@@ -963,6 +963,17 @@ test('handoff takes an absolute claimed path inside the project as the same file
   assert.deepStrictEqual(r.missingClaims, []);
 });
 
+test('handoff leaves the files of the run folder out of the claims', () => {
+  const dir = repo();
+  const base = git(dir, 'rev-parse', 'HEAD');
+  write(dir, 'test/parse.test.js', "require('node:test')('p', () => {});\n");
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'p');
+  const lessons = '.ultimate-workflow/run/calc/cards/2/lessons.txt';
+  const r = json(cli(dir, 'handoff', '--card', '2', '--feature', 'calc', '--range', `${base}..HEAD`, '--claimed', `test/parse.test.js,${lessons},${path.join(dir, lessons)},src/ghost.js`));
+  assert.deepStrictEqual(r.missingClaims, ['src/ghost.js']);
+});
+
 // --- PLAN-memory-index, card gate: the autopilot and the memory check ------------------------------
 // card-commit regenerates a stale index and commits it with the card; it refuses a new broken link or an
 // invalid header, not one already there at HEAD. run-start reports what the check finds as warnings.

@@ -163,6 +163,9 @@ function normalize(payload) {
     path: target,
     cwd,
     command: input.command || null,
+    // The answer of a tool (the plan dialog's, for ExitPlanMode) and the plan file its input names.
+    toolResponse: payload.tool_response === undefined ? null : payload.tool_response,
+    planFile: input.planFilePath || null,
     status: payload.status || null,
     ok,
     transcriptPath: payload.transcript_path || null,

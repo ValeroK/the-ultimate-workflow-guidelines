@@ -559,6 +559,52 @@ test('run-place names the other worktrees of the repository', () => {
   assert.strictEqual(place.recommend, 'here', 'another worktree does not use this folder');
 });
 
+test('run-place does not ask when the plan says run_folder new, and the run goes to the worktree', () => {
+  const world = repository({ front: { run_folder: 'new' } });
+  const place = succeeds(world, placeArgs());
+  assert.deepStrictEqual([place.ask, place.chosen], [false, 'folder']);
+  const made = succeeds(world, worktreeArgs());
+  assert.ok(fs.existsSync(made.folder) && fs.realpathSync(made.folder) !== fs.realpathSync(world.main.dir), 'a new folder');
+  assert.strictEqual(git(world, made.folder, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/f');
+});
+
+test('run-place does not ask when the plan says run_folder here, and the run stays in this folder', () => {
+  const world = repository({ front: { run_folder: 'here' } });
+  const place = succeeds(world, placeArgs());
+  assert.deepStrictEqual([place.ask, place.chosen], [false, 'here']);
+  succeeds(world, startArgs());
+  assert.strictEqual(git(world, world.main.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/f');
+  assert.strictEqual(git(world, world.main.dir, 'worktree', 'list').split('\n').length, 1, 'no second folder');
+});
+
+test('run-place still asks when run_folder is set and the folder changed since, and says why', () => {
+  const dirty = repository({ front: { run_folder: 'here' } });
+  dirty.main.write('notes.txt', 'mine\n');
+  const a = succeeds(dirty, placeArgs());
+  assert.deepStrictEqual([a.ask, a.chosen === undefined, a.here], [true, true, false]);
+  assert.match(a.askWhy, /run_folder: here.*changed since.*uncommitted changes/);
+
+  const busy = repository({ front: { run_folder: 'new' } });
+  busy.main.write('.ultimate-workflow/run/active.json', JSON.stringify({ feature: 'g', started: '2026-11-29T10:00:00Z' }));
+  const b = succeeds(busy, placeArgs());
+  assert.strictEqual(b.ask, true);
+  assert.match(b.askWhy, /the run of "g" is active/);
+
+  const odd = repository({ front: { run_folder: 'sideways' } });
+  const c = succeeds(odd, placeArgs());
+  assert.strictEqual(c.ask, true);
+  assert.match(c.askWhy, /not here or new/);
+});
+
+test('run-place asks as before when the plan has no run_folder', () => {
+  const world = repository();
+  const place = succeeds(world, placeArgs());
+  assert.strictEqual(place.ask, true);
+  assert.strictEqual(place.chosen, undefined);
+  assert.match(place.askWhy, /no run_folder/);
+  assert.strictEqual(place.recommend, 'here');
+});
+
 test('a run in the folder of the plan works on its new branch with one plan file', () => {
   const world = h.createWorld({ files: FILES });
   world.main.write('PLAN-f.md', planOf());

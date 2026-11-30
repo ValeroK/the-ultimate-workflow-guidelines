@@ -347,17 +347,31 @@ const ofRun = (cwd) => Boolean(runFeature(cwd)) || fs.existsSync(require('../lib
 const NAMED_BEFORE = /(?:^|[`"'(\[‘“]|::|: |, )$/;
 const NAMED_AFTER = /^(?:$|[`"')\]’”]|[.,;:!?](?:\s|$)| --| —| –| - | \()/;
 
-/** Whether a line of the plan names this failing test: whole, or by the part after its last `::`. */
+// A line that keeps a test failing does not ask the work to repair it: a gate that deselects it, or words that say it is a
+// known failure that stays, with no word of repair. A plain "old" is not enough: "repairs the old failing test" asks for
+// the repair.
+const KEPT_FAILING = /\b(?:known(?: baseline| old| pre-existing)? failures?|baseline failures?|pre-?existing failures?|stays? failing|must still fail|still fails?|left failing)\b/i;
+const REPAIR_WORDS = /\b(?:repair|repairs|repairing|fix|fixes|fixing|make[sd]? (?:it |them )?pass|passes after|must pass|turns? green)\b/i;
+
+/** Whether a line of the plan names this failing test as one to write, change or repair: whole, or by the part after its last `::`. */
 function planNames(lines, failure) {
   const names = [...new Set([failure, failure.split('::').pop()])].filter(Boolean);
+  const file = failure.includes('::') ? failure.split('::')[0] : '';
   return lines.some((line) => {
     const text = line.replace(/^\s*(?:(?:[-*+]|\d+[.)]|#{1,6})\s+)?(?:\[[ xX]\]\s+)?/, '').trimEnd();
-    return names.some((name) => {
+    const named = names.some((name) => {
       for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
         if (NAMED_BEFORE.test(text.slice(0, at)) && NAMED_AFTER.test(text.slice(at + name.length))) return true;
       }
       return false;
     });
+    if (!named) return false;
+    // The test's own name and file do not count as words of the line.
+    let rest = text;
+    for (const n of [failure, ...names, file].filter(Boolean).sort((a, b) => b.length - a.length)) rest = rest.split(n).join(' ');
+    if (REPAIR_WORDS.test(rest)) return true;
+    const deselected = names.some((name) => new RegExp(`--deselect[= ]+[\`'"]?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
+    return !(deselected || KEPT_FAILING.test(rest));
   });
 }
 
@@ -916,6 +930,8 @@ function main(argv, startDir = process.cwd()) {
   if (opts.baseline && opts.checkOnly) return tryCheck(cwd, data, { planFile: planOfCall(), greenOnly: opts.greenOnly });
   if (opts.baseline) return captureBaseline(cwd, data, { planFile: planOfCall(), repo: opts.repo, greenOnly: opts.greenOnly });
   if (opts.acceptBaseline) return acceptBaseline(cwd, opts);
+  // In a run the records of old failures are the code's: an edit of one is undone before it is read.
+  for (const r of require('../lib/records.js').guard(cwd)) console.log(`verify: an agent changed the record of old failures (${r.file}); code restored it`);
 
   if (opts.ifStale && !opts.full) {
     console.error('verify: --if-stale only goes with --full.');

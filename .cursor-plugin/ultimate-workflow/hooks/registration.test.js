@@ -98,11 +98,12 @@ test('the pre-tool matcher includes Bash, or the commit gate (G6) can never see 
 // ---- PLAN-simplify, card reminders ----
 
 test('registration: no event is registered that gate.js no longer acts on, and edits are not matched', () => {
-  // gate.js acts on a commit (PreToolUse), on a typed test run (PostToolUse and PostToolUseFailure), on the start of a
+  // gate.js acts on a commit (PreToolUse), on a typed test run (PostToolUse and PostToolUseFailure), on the plan dialog's answer (PostToolUse of ExitPlanMode), on the start of a
   // session (SessionStart, the brief) and on a prompt (UserPromptSubmit, the context size reminder only). Since 5.1.0 it
   // says nothing at the end of a turn, so Stop is not registered. A matcher that names an edit tool would wake it for nothing.
   assert.deepStrictEqual(Object.keys(config.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']);
   for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']) {
-    for (const g of config.hooks[event]) assert.strictEqual(g.matcher, 'Bash', `${event} matches Bash only`);
+    // The one other match: the user's answer in the plan dialog (PostToolUse of ExitPlanMode) confirms the plan.
+    for (const g of config.hooks[event]) assert.ok(g.matcher === 'Bash' || (event === 'PostToolUse' && g.matcher === 'ExitPlanMode'), `${event} matches Bash only (and ExitPlanMode after the plan dialog)`);
   }
 });

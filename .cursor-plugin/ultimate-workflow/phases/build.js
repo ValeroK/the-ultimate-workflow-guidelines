@@ -85,7 +85,7 @@ async function runSteps(label, commands, files = []) {
   const writes = files.map((f, i) => `${i + 1}. Write the file ${f.path} with the Write tool. Its whole content is between the markers, exactly, nothing added:\n<<<CONTENT\n${f.text}\nCONTENT>>>`)
   const r = await agent(
     `${files.length ? `First:\n${writes.join('\n')}\n\nThen run` : 'Run'} each of these shell commands with the Bash tool, one per Bash call, in order. Do not change them, do not add any, and do not fix anything they report. For each, report the command and the last line of its output that is a JSON object (it starts with an opening brace), whole and verbatim; when no line is one, report its last line.\n\n${commands.map((c, i) => `${i + files.length + 1}. ${c}`).join('\n')}`,
-    { agentType: agentName('uw-implementer'), label, phase: 'Verify', schema: STEPS, ...modelOpt(IMPLEMENTER_MODEL) }
+    { agentType: agentName('uw-runner'), label, phase: 'Verify', schema: STEPS, ...modelOpt(IMPLEMENTER_MODEL) }
   )
   const outs = r && Array.isArray(r.outputs) ? r.outputs : []
   return commands.map((c, i) => {

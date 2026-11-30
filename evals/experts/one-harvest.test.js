@@ -138,7 +138,8 @@ test('one review, one harvest: phases/run.js and phases/harvest.js declare no ha
 
 test('harvest: an empty answer and a failed branch step are not recorded as done (run-phase 57, 57b), and the run still uses one harvest agent', () => {
   const run = fs.readFileSync(path.join(__dirname, 'run-phase.test.js'), 'utf8');
-  assert.ok(/57: the review and the harvest are recorded apart/.test(run) && /57b: a harvest whose branch step failed is not recorded as done/.test(run));
+  const end = fs.readFileSync(path.join(__dirname, 'run-fewer-runners.test.js'), 'utf8');
+  assert.ok(/57: the review and the harvest are recorded apart/.test(run) && /end: a harvest branch that run-finish could not make is not recorded as done/.test(end));
   const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
   assert.strictEqual((experts.assemblePhase(PLUGIN, 'run').match(/agentType: agentName\('uw-harvester'\)/g) || []).length, 1);
 });

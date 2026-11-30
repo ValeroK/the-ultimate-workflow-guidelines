@@ -7,9 +7,9 @@
 //
 // Commands, run as `experts.js <command> [--option value]`; `cli` below names the options of each:
 //   before the run   run-place, run-worktree, run-start, ensure-ignored, run-branch
-//   a card           pack, handoff, test-snapshot, loop-step, loop-note, decisions, card-commit, card-status, journal add|compact
+//   a card           pack, handoff, test-snapshot, loop-step, loop-note, decisions, card-commit, card-close, answer-read, card-status, journal add|compact
 //   held work        park, unpark, drop-card, commit-plan
-//   fixes            fix-before, fix-after, fix-hold, run-paths, full-record
+//   fixes            fix-before, fix-after, fix-step, fix-clear, fix-hold, run-paths, full-record
 //   after the run    run-state, harvest-branch, run-report, run-finish, notify
 //
 // Where things live: .ultimate-workflow/run/<feature>/journal.md and
@@ -746,9 +746,9 @@ function runFilesOf(cwd, places, feature, base) {
  * the files of fixes that resolved and are not committed yet. Any other uncommitted file is nobody's fix: it is held, so
  * that no commit of a fix takes it.
  */
-function fixBefore(cwd, { plan, feature, base = '', pendingFile = '' }) {
+function fixBefore(cwd, { plan, feature, base = '', pendingFile = '', pendingList = null }) {
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
-  const pending = pendingFile ? JSON.parse(fs.readFileSync(path.resolve(cwd, pendingFile), 'utf8')) : [];
+  const pending = pendingList || (pendingFile ? JSON.parse(fs.readFileSync(path.resolve(cwd, pendingFile), 'utf8')) : []);
   const places = placesOf(cwd, planText);
   const record = { feature, pending, held: [], repos: [] };
   for (const r of places) {
@@ -758,12 +758,29 @@ function fixBefore(cwd, { plan, feature, base = '', pendingFile = '' }) {
     const open = uncommitted(r.dir).filter((f) => !isVolatile(f));
     const named = (f) => namedIn(r.name, [f])[0];
     const known = heldLib.read(r.dir);
-    heldLib.hold(r.dir, open.filter((f) => !left.has(f) && !known.has(f) && !pending.includes(named(f))), 'before');
+    const added = open.filter((f) => !left.has(f) && !known.has(f) && !pending.includes(named(f)));
+    heldLib.hold(r.dir, added, 'before');
     record.held.push(...namedIn(r.name, [...heldLib.read(r.dir).keys()]));
-    record.repos.push({ name: r.name, head: headOf(r.dir), branch: branchName(r.dir), files: Object.fromEntries(open.map((f) => [f, heldLib.stateOf(r.dir, f)])), left: open.filter((f) => left.has(f)) });
+    record.repos.push({ name: r.name, head: headOf(r.dir), branch: branchName(r.dir), added, files: Object.fromEntries(open.map((f) => [f, heldLib.stateOf(r.dir, f)])), left: open.filter((f) => left.has(f)) });
   }
   writeJson(fixBeforeFile(cwd, feature), record);
   return { ok: true, runFiles: runFilesOf(cwd, places, feature, base), held: heldIn(places) };
+}
+
+/** A fix-before that no fix followed: the files it recorded as held are taken back, and so is its record. */
+function fixClear(cwd, { plan, feature }) {
+  const file = fixBeforeFile(cwd, feature);
+  const before = jsonFile(file);
+  if (!before) return { ok: true, released: [] };
+  const released = [];
+  for (const r of placesOf(cwd, fs.readFileSync(path.resolve(cwd, plan), 'utf8'))) {
+    const was = before.repos.find((x) => x.name === r.name);
+    if (!was || !Array.isArray(was.added)) continue;
+    heldLib.release(r.dir, was.added);
+    released.push(...namedIn(r.name, was.added));
+  }
+  fs.rmSync(file, { force: true });
+  return { ok: true, released };
 }
 
 /**
@@ -1756,6 +1773,15 @@ function commitPlanFile(cwd, { plan }) {
   return { ok: true, committed: true, commit: headOf(cwd).slice(0, 12), check, ...(notices.length ? { notices } : {}) };
 }
 
+/** The lessons file that the implementer wrote, when it is there and says something; else ''. */
+function lessonsSource(cwd, file) {
+  try {
+    return file && fs.readFileSync(path.resolve(cwd, file), 'utf8').trim() ? file : '';
+  } catch {
+    return '';
+  }
+}
+
 /** Append a card's lessons to the run journal, holding it to its size rule. */
 function journalAdd(cwd, { feature, card, from, status = '', at = new Date().toISOString() }) {
   if (!cardsLib.NAME.test(String(card || ''))) throw new Error('journal add needs --card');
@@ -1787,6 +1813,33 @@ function journalAdd(cwd, { feature, card, from, status = '', at = new Date().toI
   const count = lines(next).length;
   const entries = journalEntries(next);
   return { ok: true, card, journal: rel(cwd, file), lines: count, ...(mine.length > 0 ? { replaced: mine.length } : {}), ...(tooLong ? { warning: tooLong } : {}), ...(count > JOURNAL_MAX_LINES ? { overLimit: true, oldest: entries.slice(0, Math.max(1, entries.length - 3)).map((e) => e.card) } : {}) };
+}
+
+/**
+ * `journal add`, then, when the journal is over its limit, `journal compact` of its oldest entry with a one-line summary that
+ * code makes (the first line of that entry). `text` is the entry when no file is given.
+ */
+function journalClose(cwd, { feature, card, from = '', text = '', status = '' }) {
+  let source = from;
+  if (!source) {
+    const dir = cardDir(cwd, feature, card);
+    fs.writeFileSync(path.join(dir, 'journal.txt'), `${String(text).trim()}\n`);
+    source = rel(cwd, path.join(dir, 'journal.txt'));
+  }
+  const added = journalAdd(cwd, { feature, card, from: source, status });
+  if (!added.overLimit) return added;
+  const oldest = added.oldest[0];
+  try {
+    const all = lines(fs.readFileSync(path.join(runDir(cwd, feature), 'journal.md'), 'utf8'));
+    const at = journalEntries(all.join('\n')).find((e) => e.card === oldest);
+    const first = (all.slice(at.start + 1).find((l) => /^\s*[-*]\s/.test(l)) || '- (no lines)').replace(/^\s*[-*]\s+/, '').slice(0, 200);
+    const file = path.join(cardDir(cwd, feature, card), 'summary.txt');
+    fs.writeFileSync(file, `- ${first}\n`);
+    journalCompact(cwd, { feature, card: oldest, from: rel(cwd, file) });
+    return { ...added, compacted: oldest };
+  } catch (err) {
+    return { ...added, compactError: err.message };
+  }
 }
 
 function journalEntries(text) {
@@ -2410,9 +2463,9 @@ function notesPart(cwd, r, cards) {
  * commit or parked branch and reason, the findings card, the review, the fix-up card, the harvest
  * branch and the findings still pending.
  */
-function runReport(cwd, { result: resultFile, out = '' }) {
+function runReport(cwd, { result: resultFile, out = '', patch = null }) {
   const rawText = fs.readFileSync(path.resolve(cwd, resultFile), 'utf8');
-  const r = require('./ledger.js').unwrapResult(rawText);
+  const r = { ...require('./ledger.js').unwrapResult(rawText), ...(patch || {}) };
   if (r.ok !== true) throw new Error(`the run result is not ok: ${r.error || 'no error given'}`);
   // What each card cost: the Workflow output file lists every agent with its label and its tokens.
   let wrapper = {};
@@ -2658,6 +2711,25 @@ function otherRun(cwd, feature) {
   return current === `uw/run/${mark.feature}` ? mark : null;
 }
 
+/** The failing tests and the ends of the output of the last full run that failed, for the diagnosis: the run itself saved both. */
+function failureOfFullRun(cwd) {
+  const read = (rel) => {
+    try {
+      return fs.readFileSync(path.join(cwd, '.ultimate-workflow', rel), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  let names = [];
+  try {
+    names = JSON.parse(read('verify-failed.json')).failures;
+  } catch {}
+  const log = read('verify.log');
+  const half = 1500;
+  const output = log.length <= 2 * half ? log : `${log.slice(0, half)}\n(cut: ${log.length - 2 * half} characters were dropped from the middle; the whole output is in .ultimate-workflow/verify.log until the next verify run)\n${log.slice(-half)}`;
+  return { failures: Array.isArray(names) ? names.slice(0, 30).map(String) : [], output };
+}
+
 /**
  * The record of the last full run, as verify.js wrote it, and whether it is of the project as it is now: the same
  * commit and the same changes. The run takes "the full suite passed" from here, not from an agent's answer.
@@ -2674,7 +2746,8 @@ function fullRecord(mainCwd, { plan = '', repo = '' } = {}) {
   if (!rec || rec.mode !== 'full') return { ok: true, current: false, passed: false, reason: 'there is no record of a full run (.ultimate-workflow/verify.json)' };
   const same = Boolean(head) && rec.head === head && rec.fingerprint === require('./experts.js').testFingerprint(cwd);
   const held = namedIn(repo, heldLib.fixEdits(cwd));
-  return { ok: true, current: same, passed: same && rec.passed === true, ...(held.length ? { held } : {}), at: rec.at, ...(same ? {} : { reason: `the last full run on record (${rec.at || 'no time'}) is not of the project as it is now` }) };
+  const failed = same && rec.passed !== true ? failureOfFullRun(cwd) : {};
+  return { ok: true, current: same, passed: same && rec.passed === true, ...(held.length ? { held } : {}), ...failed, at: rec.at, ...(same ? {} : { reason: `the last full run on record (${rec.at || 'no time'}) is not of the project as it is now` }) };
 }
 
 const SETUP_TIMEOUT_MS = 15 * 60 * 1000;
@@ -3191,8 +3264,73 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   writeJson(activeFile(cwd), { feature, plan: fwd(plan), started: new Date().toISOString() });
   const s = require('./experts.js').stageScript(pluginRoot, cwd, 'run', { argsFile });
   const embedded = JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(s.scriptPath, 'utf8'))[1]);
+  // The notices of the packs just built: a warning once, however many cards carry it, and each pack over its budget.
+  const told = new Set();
+  for (const c of embedded.cards) {
+    const pre = c.preflight || {};
+    for (const w of (pre.warnings || []).filter((x) => !told.has(x))) {
+      told.add(w);
+      notify(cwd, { feature, kind: 'warning', card: c.name, reason: w });
+    }
+    if (pre.overBudget) notify(cwd, { feature, kind: 'over-budget', card: c.name, reason: `the context pack is about ${pre.tokens} tokens, over its budget of ${pre.budget}: the required entries alone are too large` });
+  }
   const failed = embedded.cards.filter((c) => c.preflight && c.preflight.ok === false).map((c) => ({ card: c.name, reason: c.preflight.reason }));
   return { ok: true, branch: branch.branch, created: branch.created, ...(started.length ? { repos: started } : {}), warnings, ...(ignoreCommit ? { ignoreCommit } : {}), ...(setupRan ? { setup: 'ran' } : {}), baseline, scriptPath: s.scriptPath, cards: embedded.cards.map((c) => c.name), preflightFailed: failed, ...(interrupted.length ? { interrupted } : {}), ...(resumeNotice ? { resumeNotice } : {}) };
+}
+
+/**
+ * What the script leaves for the end, in the order the script used to do it: the notes still queued, the harvest branch, the
+ * saved review, the run-state record, and the one finished notice. `result.finish` holds what they need. Returns what each
+ * did and `patch`: the parts of the result that hold what only these steps know (the harvest branch, the head recorded).
+ * `prior` is what an earlier call of the same result did: a part that finished then is not done again.
+ */
+function finishRun(cwd, result, prior = {}) {
+  const feature = result.feature;
+  const f = result.finish || {};
+  const dir = runDir(cwd, feature);
+  const fileOf = (name, data) => {
+    const file = path.join(dir, name);
+    writeJson(file, data, 1);
+    return file;
+  };
+  const attempt = (fn) => {
+    try {
+      return fn();
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    }
+  };
+  const done = {};
+  const had = (name) => Boolean(prior[name]) && prior[name].ok !== false;
+  if (Array.isArray(f.notes) && f.notes.length > 0) done.notes = had('notes') ? prior.notes : attempt(() => loopNotes(cwd, { feature, notesFile: fileOf('notes-finish.json', f.notes) }));
+  let harvest = result.harvest || {};
+  let harvestAgain = false;
+  if (Array.isArray(f.proposals)) {
+    harvestAgain = !had('harvest');
+    const made = harvestAgain ? attempt(() => harvestBranch(cwd, { feature, from: fileOf('harvest.json', f.proposals) })) : prior.harvest;
+    harvest = { ...harvest, branch: made.ok ? made.branch : null, commits: made.ok ? made.commits : [], ...(made.ok ? {} : { error: made.reason || 'harvest-branch printed nothing' }) };
+    done.harvest = made;
+  }
+  if (f.holdReview) done.holdReview = had('holdReview') ? prior.holdReview : attempt(() => runState(cwd, { feature, holdReview: fileOf('review-held.json', f.holdReview) }));
+  const record = f.record || {};
+  const harvestDone = Boolean(harvest.ran) && !harvest.error;
+  let recState = null;
+  if (record.review || harvestDone) {
+    const branch = /^uw\/harvest\/[A-Za-z0-9._-]+$/.test(harvest.branch || '') ? harvest.branch : '';
+    recState = had('record') && !harvestAgain ? prior.record : attempt(() => runState(cwd, { feature, record: true, review: Boolean(record.review), harvest: harvestDone, harvestBranch: branch, open: record.open }));
+    done.record = recState;
+  }
+  const head = (record.review && recState && recState.ok && recState.reviewed && recState.reviewed.head) || '';
+  const put = (text) => (typeof text === 'string' ? text.split('..@@HEAD@@').join(`..${head || 'HEAD'}`).split('@@HEAD@@').join(head || 'the run head').split('@@ON@@').join(harvest.branch ? ` on ${harvest.branch}` : '') : text);
+  const patch = {
+    harvest,
+    summary: put(result.summary),
+    reviewedText: put(result.reviewedText),
+    ...(result.reviewed ? { reviewed: { ...result.reviewed, head: result.reviewed.head === '@@HEAD@@' ? head : result.reviewed.head, ...(Array.isArray(result.reviewed.ranges) ? { ranges: result.reviewed.ranges.map(put) } : {}) } } : {}),
+  };
+  const notice = f.notice || {};
+  done.notice = had('notice') ? prior.notice : attempt(() => notify(cwd, { feature, kind: 'finished', reason: put(notice.reason) || '', action: String(put(notice.action) || '').replace(/\s*\r?\n\s*/g, ' ').trim() }));
+  return { done, patch };
 }
 
 /**
@@ -3216,6 +3354,15 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
   fs.mkdirSync(path.dirname(saved), { recursive: true });
   fs.writeFileSync(saved, raw);
   const result = ledger.unwrapResult(raw);
+  // The record of this result: what each end step did. A second call does only what did not finish.
+  const key = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  const recordFile = result.feature ? path.join(runDir(cwd, result.feature), 'finished.json') : '';
+  const before = recordFile && result.ok === true ? jsonFile(recordFile) : null;
+  const again = Boolean(before && before.key === key);
+  if (again && Object.values(before.parts || {}).every((p) => p && p.ok !== false)) {
+    const rebuilt = runReport(cwd, { result: saved, patch: before.patch });
+    return { ok: true, alreadyFinished: true, report: rebuilt.report, summary: rebuilt.summary, counts: rebuilt.counts, stopped: rebuilt.stopped, finish: before.parts };
+  }
   // The run is over, however it ended: its mark goes, so the next run can start.
   let ended = result.feature || '';
   try {
@@ -3246,9 +3393,25 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
     ...(starts.length ? { durationMs: Math.max(...ends) - Math.min(...starts) } : {}),
     ...(plan || result.plan ? { plan: plan || result.plan } : {}),
   };
-  const report = result.ok === true ? runReport(cwd, { result: saved }) : null;
-  const entry = ledger.addRun(cwd, 'run', row, raw);
-  const catches = ledger.readAll(cwd).filter((e) => e.kind === 'catch' && e.run === entry.id).length;
+  // The end of the run, which the script leaves to code: a run that did not finish has only its notice.
+  let finished = {};
+  let patch = null;
+  if (result.ok === true) {
+    ({ done: finished, patch } = finishRun(cwd, result, again ? before.parts : {}));
+    if (recordFile) writeJson(recordFile, { key, runId: row.runId, parts: finished, patch }, 1);
+  }
+  else if (ended) {
+    try {
+      finished = { notice: notify(cwd, { feature: ended, kind: 'finished', reason: `stopped: ${result.error || 'the run result is not ok'}` }) };
+    } catch (err) {
+      finished = { notice: { ok: false, reason: err.message } };
+    }
+  }
+  if (patch) Object.assign(result, patch);
+  const report = result.ok === true ? runReport(cwd, { result: saved, patch }) : null;
+  // A retry of the parts that failed adds no second ledger row.
+  const entry = again ? null : ledger.addRun(cwd, 'run', row, raw);
+  const catches = entry ? ledger.readAll(cwd).filter((e) => e.kind === 'catch' && e.run === entry.id).length : 0;
   // The plan's own record of the run: a Run status block, and every card's last status (the last
   // card's sha was written after its commit), committed on the run branch.
   let planStatus = null;
@@ -3257,7 +3420,7 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
     const counts = writeRunStatus(cwd, planFile, { branch: result.branch || `uw/run/${result.feature}`, harvest: result.harvest && result.harvest.branch, report: report.report, date: new Date().toISOString().slice(0, 10) });
     planStatus = { counts, ...commitPlan(cwd, planFile, `plan: run status for ${result.feature}`) };
   }
-  return { ok: result.ok === true, ...(report ? { report: report.report, summary: report.summary, counts: report.counts, stopped: report.stopped } : { reason: result.error || 'the run result is not ok' }), ...(planStatus ? { planStatus } : {}), ledger: { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches } };
+  return { ok: result.ok === true, ...(report ? { report: report.report, summary: report.summary, counts: report.counts, stopped: report.stopped } : { reason: result.error || 'the run result is not ok' }), ...(planStatus ? { planStatus } : {}), finish: finished, ledger: { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches } };
 }
 
 // ---- the loop of one card: rounds, repeats and the log of what the agent decided alone ----
@@ -3401,19 +3564,72 @@ function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFil
 }
 
 /** One entry of the log of what the agent decided alone or flagged. `textFile` holds a text that no command line carries. */
-function loopNote(cwd, { feature, card, round, kind, text, textFile = '' }) {
+function loopNote(cwd, { feature, card, round, kind, text, textFile = '', notesFile = '' }) {
+  if (notesFile) return loopNotes(cwd, { feature, notesFile });
   const refuse = (reason) => ({ ok: false, reason });
-  const n = Number(round);
   const said = textFile ? fs.readFileSync(path.resolve(cwd, textFile), 'utf8').trim() : text;
-  if (!LOOP_KINDS.includes(kind)) return refuse(`--kind "${kind}" is not one of ${LOOP_KINDS.join(', ')}`);
-  if (!String(said || '').trim()) return refuse('--text is empty');
-  if (!Number.isInteger(n) || n < 1) return refuse(`--round "${round}" is not a round number`);
+  const bad = loopNoteProblem({ card, round, kind, text: said });
+  if (bad) return refuse(bad);
   cardDir(cwd, feature, card);
   const log = readLog(cwd, feature);
-  log.push({ card: String(card), round: n, kind, text: String(said) });
+  log.push({ card: String(card), round: Number(round), kind, text: String(said) });
   fs.mkdirSync(runDir(cwd, feature), { recursive: true });
   fs.writeFileSync(logFile(cwd, feature), JSON.stringify(log, null, 1));
   return { ok: true, file: rel(cwd, logFile(cwd, feature)) };
+}
+
+/** Why one entry cannot be written to the log, or ''. */
+function loopNoteProblem({ round, kind, text }) {
+  const n = Number(round);
+  if (!LOOP_KINDS.includes(kind)) return `--kind "${kind}" is not one of ${LOOP_KINDS.join(', ')}`;
+  if (!String(text || '').trim()) return '--text is empty';
+  if (!Number.isInteger(n) || n < 1) return `--round "${round}" is not a round number`;
+  return '';
+}
+
+/**
+ * `loop-note --notes-file`: a JSON list of entries (`card`, `round`, `kind`, `text`, as one call has them), all written to the
+ * log in one command. An entry that cannot be written is named and the others are written; `ok` is false then. An entry
+ * that the log holds already (the same card, round, kind and text) is skipped and counted in `already`, so the command can run twice.
+ */
+function loopNotes(cwd, { feature, notesFile }) {
+  let list;
+  try {
+    list = JSON.parse(fs.readFileSync(path.resolve(cwd, notesFile), 'utf8'));
+  } catch (err) {
+    return { ok: false, reason: `the notes file cannot be read: ${err.message}`, written: 0 };
+  }
+  if (!Array.isArray(list)) return { ok: false, reason: 'the notes file is not a list', written: 0 };
+  const log = readLog(cwd, feature);
+  const before = log.slice();
+  const refused = [];
+  let written = 0;
+  let already = 0;
+  list.forEach((e, i) => {
+    const bad = !e || typeof e !== 'object' ? 'the entry is not an object' : loopNoteProblem(e) || (cardsLib.NAME.test(String(e.card || '')) ? '' : `--card "${e.card || ''}" is not a card name`);
+    if (bad) return refused.push(`entry ${i + 1}: ${bad}`);
+    // `textFile`: the agent wrote the text itself, and `text` is what code makes when the file is not there.
+    let said = String(e.text).trim();
+    if (e.textFile) {
+      const inside = path.resolve(cwd, String(e.textFile));
+      if (!inside.startsWith(`${runDir(cwd, feature)}${path.sep}`)) return refused.push(`entry ${i + 1}: textFile ${e.textFile} is not in the run folder`);
+      const given = fs.existsSync(inside) ? fs.readFileSync(inside, 'utf8').trim() : '';
+      if (given) said = given;
+    }
+    const entry = { card: String(e.card), round: Number(e.round), kind: e.kind, text: said };
+    // An entry the log holds from an earlier run of this command is not written again.
+    if (before.some((x) => x && x.card === entry.card && x.round === entry.round && x.kind === entry.kind && String(x.text).trim() === entry.text)) {
+      already += 1;
+      return;
+    }
+    log.push(entry);
+    written += 1;
+  });
+  if (written > 0) {
+    fs.mkdirSync(runDir(cwd, feature), { recursive: true });
+    fs.writeFileSync(logFile(cwd, feature), JSON.stringify(log, null, 1));
+  }
+  return refused.length > 0 ? { ok: false, reason: refused.join('; '), written, already } : { ok: true, written, already, file: rel(cwd, logFile(cwd, feature)) };
 }
 
 // ---- the tests a card changed (rule 12 of memory/holds.md) ----
@@ -3590,7 +3806,7 @@ function ensureIgnored(cwd) {
 }
 
 // Options that stand alone; every other option takes the next argument as its value.
-const FLAGS = new Set(['--resume', '--adhoc', '--accept', '--take-over', '--full-at-end', '--retried', '--needs-decision', '--noted', '--record', '--review', '--harvest', '--full', '--unresolved']);
+const FLAGS = new Set(['--resume', '--adhoc', '--accept', '--take-over', '--full-at-end', '--retried', '--needs-decision', '--noted', '--compact', '--record', '--review', '--harvest', '--full', '--unresolved', '--once']);
 
 // One entry for each command: what it runs from the options `o` (`claimed`: the --claimed list). The answer is one JSON line.
 const commands = {
@@ -3601,6 +3817,8 @@ const commands = {
   'drop-card': (cwd, o) => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),
   'card-commit': (cwd, o, claimed) => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' }),
+  'card-close': (cwd, o, claimed) => savedAnswer(cwd, o, 'close.json', () => cardClose(cwd, o, claimed)),
+  'answer-read': (cwd, o) => answerRead(cwd, { feature: o.feature, card: o.card, file: o.file }),
   'card-status': (cwd, o) => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }),
   notify: (cwd, o) => notify(cwd, { feature: o.feature, kind: o.kind, card: o.card || '', reason: o.reason || '', reasonFile: o['reason-file'] || '', action: o.action || '', actionFile: o['action-file'] || '' }),
   decisions: (cwd, o) => detectDecisions(cwd, { plan: o.plan, card: o.card, feature: o.feature || '', declaredFile: o.declared || '' }),
@@ -3611,6 +3829,8 @@ const commands = {
   'harvest-branch': (cwd, o) => harvestBranch(cwd, { feature: o.feature, from: o.from }),
   'fix-before': (cwd, o) => fixBefore(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', pendingFile: o.pending || '' }),
   'fix-after': (cwd, o) => fixAfter(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', full: Boolean(o.full), unresolved: Boolean(o.unresolved), fix: o.fix || '' }),
+  'fix-step': (cwd, o) => savedAnswer(cwd, o, `fix-step-${Number(o.round)}.json`, () => fixStep(cwd, o)),
+  'fix-clear': (cwd, o) => fixClear(cwd, { plan: o.plan, feature: o.feature }),
   'fix-hold': (cwd, o) => fixHold(cwd, { plan: o.plan, from: o.from }),
   'run-paths': (cwd, o) => runPaths(cwd, { plan: o.plan, from: o.from }),
   // A loop command that cannot answer ends the loop: the agent never sees an error it could read as "go on".
@@ -3621,7 +3841,7 @@ const commands = {
       return { ok: true, outcome: 'decision', reason: err.message };
     }
   },
-  'loop-note': (cwd, o) => loopNote(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, text: o.text, textFile: o['text-file'] }),
+  'loop-note': (cwd, o) => loopNote(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, text: o.text, textFile: o['text-file'], notesFile: o['notes-file'] || '' }),
   'test-snapshot': (cwd, o) => testSnapshot(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'run-report': (cwd, o) => runReport(cwd, { result: o.result, out: o.out || '' }),
   'run-place': (cwd, o) => runPlace(cwd, { plan: o.plan, feature: o.feature }),
@@ -3634,6 +3854,83 @@ const commands = {
   },
   'run-finish': (cwd, o) => runFinish(cwd, { output: o.output, runId: o['run-id'] || '', plan: o.plan || '' }),
 };
+
+/** What a command part prints when it fails: the same line the command line prints. */
+function printed(fn) {
+  try {
+    return fn();
+  } catch (err) {
+    return { ok: false, ...(err.result || {}), reason: err.message };
+  }
+}
+
+/**
+ * A command that changes state saves its whole answer in the card folder before it prints, so that a line the runner lost
+ * can be read back. The old file goes first: a file that is there is the answer of this call.
+ */
+function savedAnswer(cwd, o, name, make) {
+  const dir = cardDir(cwd, o.feature, o.card);
+  const file = path.join(dir, name);
+  fs.rmSync(file, { force: true });
+  const answer = make();
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(answer)}\n`);
+  fs.renameSync(tmp, file);
+  return answer;
+}
+
+/** `answer-read`: the answer that `card-close` or `fix-step` saved, as that command printed it. */
+function answerRead(cwd, { feature, card, file }) {
+  if (!/^[a-z0-9-]+\.json$/.test(String(file || ''))) throw new Error(`--file "${file || ''}" is not a saved answer`);
+  const answer = jsonFile(path.join(cardDir(cwd, feature, card), file));
+  return answer && typeof answer === 'object' && !Array.isArray(answer) ? { ok: true, answer } : { ok: false, reason: `no saved answer ${file} for card ${card}` };
+}
+
+/**
+ * One round of a fix in the loop: the loop step of the round. When the loop has ended (the step is not `continue`, or
+ * `--once`), also `fix-after` with `--unresolved` unless the step resolved it, and, when it resolved and left nothing for
+ * the user (no commit of its own, no conflict, no major item), `fix-before` of the next group with the files of
+ * `--next-pending` plus what the fix changed. The line is the line of loop-step with `fixAfter` and `nextBefore`; each part
+ * holds what the command prints alone. The step changes state, so it runs once.
+ */
+function fixStep(cwd, o) {
+  const loop = commands['loop-step'](cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind || 'task', status: o.status, 'failure-file': o['failure-file'], plan: o.plan || '' });
+  if (loop && loop.ok === true && loop.outcome === 'continue' && !o.once) return loop;
+  const resolved = Boolean(loop) && loop.ok === true && ['resolved', 'resolved-note'].includes(loop.outcome);
+  const out = { ...loop, ended: true };
+  out.fixAfter = printed(() => fixAfter(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', full: Boolean(o.full), unresolved: !resolved, fix: o.card }));
+  const a = out.fixAfter;
+  const clean = a.ok === true && [a.changed, a.commits, a.conflicts, a.major].every(Array.isArray) && a.commits.length === 0 && a.conflicts.length === 0 && a.major.length === 0;
+  if (resolved && clean && o['next-pending']) {
+    out.nextBefore = printed(() => fixBefore(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', pendingList: [...JSON.parse(fs.readFileSync(path.resolve(cwd, o['next-pending']), 'utf8')), ...a.changed] }));
+  }
+  return out;
+}
+
+/**
+ * The green end of a card, in order: the loop step of the green round (not with `--round 0`, a card that ran no code round),
+ * then `decisions`, then `card-commit` only when decisions has no major item and no broken manifest, then the journal
+ * entry of the card. The answer holds the line of each part; `stoppedAt` names the part that stopped it (loop, decisions,
+ * commit) or is null. What each part prints on failure is what the part prints alone.
+ */
+function cardClose(cwd, o, claimed) {
+  const round = Number(o.round);
+  const out = { ok: false, loop: null, decisions: null, commit: null, stoppedAt: null };
+  if (round > 0) {
+    out.loop = commands['loop-step'](cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind || 'task', status: 'green', plan: o.plan || '', noted: Boolean(o.noted) });
+    if (!out.loop || out.loop.ok !== true || !['resolved', 'resolved-note'].includes(out.loop.outcome)) return { ...out, stoppedAt: 'loop' };
+  }
+  out.decisions = printed(() => commands.decisions(cwd, { plan: o.plan, card: o.card, feature: o.feature, declared: o.declared || '' }));
+  const d = out.decisions;
+  const broken = d.ok === true && Array.isArray(d.broken) ? d.broken.filter((b) => b && b.file) : [];
+  if (broken.length > 0 || d.ok !== true || !Array.isArray(d.major) || d.major.length > 0) return { ...out, stoppedAt: 'decisions' };
+  out.commit = printed(() => commands['card-commit'](cwd, { plan: o.plan, card: o.card, feature: o.feature, 'full-at-end': o['full-at-end'], 'test-reasons': o['test-reasons'] || '' }, claimed));
+  if (out.commit.ok !== true) return { ...out, stoppedAt: 'commit' };
+  // Held with the card: the lessons of its last answer, or one line that code makes.
+  out.journal = printed(() => journalClose(cwd, { feature: o.feature, card: o.card, status: 'committed', from: lessonsSource(cwd, o['lessons-file']), text: `rounds: ${round}; files: ${out.commit.files}` }));
+  return { ...out, ok: true };
+}
 
 // `journal` has two actions, so it is read apart from the table.
 const COMMANDS = [...Object.keys(commands), 'journal'];
@@ -3668,7 +3965,8 @@ function cli(argv, cwd, out, fail) {
     }
   };
   if (sub === 'journal') {
-    if (action === 'add') return run(() => journalAdd(cwd, { feature: o.feature, card: o.card, from: o.from, status: o.status || '' }));
+    // `--lessons-file`: the lessons the implementer wrote, used instead of `--from` (the entry code makes) when there are any.
+    if (action === 'add') return run(() => (o.compact ? journalClose : journalAdd)(cwd, { feature: o.feature, card: o.card, from: lessonsSource(cwd, o['lessons-file']) || o.from, status: o.status || '' }));
     if (action === 'compact') return run(() => journalCompact(cwd, { feature: o.feature, card: o.card, from: o.from }));
     return fail('journal: expected add or compact');
   }
@@ -3676,4 +3974,4 @@ function cli(argv, cwd, out, fail) {
   return run(() => commands[sub](cwd, o, claimed));
 }
 
-module.exports = { functionNotes, NOTIFY_LIMIT, desktopNotify, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, NOTIFY_KINDS, cardStatus, notify, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };
+module.exports = { functionNotes, NOTIFY_LIMIT, desktopNotify, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, NOTIFY_KINDS, cardStatus, notify, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

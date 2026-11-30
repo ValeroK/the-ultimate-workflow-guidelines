@@ -845,10 +845,10 @@ test('drop-card keeps the held branch, records the drop and blocks every card th
   assert.strictEqual(done.result.review.ran, true, done.result.summary);
   assert.match(done.result.fullSuite.text, /^Full suite: passed/, done.result.summary);
   assert.strictEqual(done.result.harvest.ran, true, done.result.summary);
+  const report = finishRun(world, done.result);
   const notices = main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'blocked' || n.kind === 'finished');
   assert.deepStrictEqual(notices.map((n) => n.kind), ['finished']);
   assert.doesNotMatch(`${notices[0].reason} ${notices[0].action}`, /blocked: |settle |--resume/);
-  const report = finishRun(world, done.result);
   assert.match(report, /\| a \| card a \| dropped \|/);
   for (const name of ['b', 'c']) assert.match(report, new RegExp(`\\| ${name} \\| card ${name} \\| blocked \\|.*dropped`));
 

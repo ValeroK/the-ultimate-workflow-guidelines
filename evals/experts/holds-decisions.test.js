@@ -778,7 +778,6 @@ async function declaringCalls() {
         return agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
       },
       override: (agent) => {
-        if (agent.label === 'full-suite:run') agent.world.main.write('.ultimate-workflow/full-red', '');
         if (/:diagnose/.test(agent.label)) return { cause: 'the value', signature: agent.label, suggestedFix: 'set the value', confidence: 'high', kind: 'fix' };
         if (/^review-fix:\d+$/.test(agent.label)) {
           const changed = agent.edit({ 'src/a.js': `// checked\n${source(2)}` });
@@ -786,7 +785,7 @@ async function declaringCalls() {
         }
         return undefined;
       },
-    }));
+    }), { before: (step) => (step.label === 'full-suite:run' ? world.main.write('.ultimate-workflow/full-red', '') : undefined) });
     all.push(...done.calls.filter((c) => /^a:attempt-\d+$|^review-fix:\d+$|^full-suite:fix-\d+$/.test(c.label)));
   }
   for (const want of [/^a:attempt-1$/, /^a:attempt-2$/, /^review-fix:1$/, /^full-suite:fix-\d+$/]) assert.ok(all.some((c) => want.test(c.label)), `no ${want} in ${all.map((c) => c.label).join(' ')}`);

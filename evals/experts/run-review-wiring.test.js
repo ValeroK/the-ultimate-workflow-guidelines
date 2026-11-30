@@ -26,6 +26,9 @@ const numstat = (repo, range, ...paths) => repo.git('diff', '--numstat', range, 
   .split('\n').filter(Boolean)
   .reduce((sum, l) => sum + l.split('\t').slice(0, 2).reduce((n, x) => n + (x === '-' ? 0 : Number(x)), 0), 0);
 
+/** The prepare command of a step: with one repository the state step carries it, with two the review step has it alone. */
+const prepareOf = (step) => step.commands.find((c) => / prepare --range /.test(c));
+const isPrepareStep = (step) => (step.label === 'settle:state' || step.label === 'review:prepare') && Boolean(prepareOf(step));
 /** The range the prepare command of the run names. */
 const rangeOf = (command) => {
   const m = /prepare --range "([^"]+)"/.exec(command);
@@ -44,12 +47,12 @@ test('the real prepare step prints the files and the changed line count of its r
     cards: { a: { tests: WORK.tests, code: { ...WORK.code, 'docs/stray.js': 'module.exports = 1;\n// two\n' } } },
   }), {
     before(step) {
-      if (step.label !== 'review:prepare') return;
+      if (!isPrepareStep(step)) return;
       // Not committed, so not part of the range.
       world.main.write('notes/outside.txt', lines(9));
-      const range = rangeOf(step.commands[0]);
+      const range = rangeOf(prepareOf(step));
       // The command alone, asked on its own, exactly as the script built it.
-      seen.first = world.sh(step.commands[0]);
+      seen.first = world.sh(prepareOf(step));
       seen.saved = JSON.parse(world.main.read('.ultimate-workflow/run/f/review-prepare.json'));
       // The plan's own lines are the run's bookkeeping: git counts them, and every other number here is by hand.
       seen.expected = CARD_LINES + 2 + numstat(world.main, range, 'PLAN-f.md');
@@ -58,7 +61,7 @@ test('the real prepare step prints the files and the changed line count of its r
       world.main.write('docs/stray.js', `${stray}${lines(400, '// a much longer line of the same file, number')}`);
       world.main.git('add', 'docs/stray.js');
       world.main.git('commit', '-q', '-m', 'longer');
-      seen.longer = world.sh(step.commands[0]);
+      seen.longer = world.sh(prepareOf(step));
       world.main.git('rm', '-q', 'notes/outside.txt', '--ignore-unmatch');
       world.main.remove('notes/outside.txt');
     },
@@ -97,7 +100,7 @@ test('the changed line count is exact for lines that look like diff headers, and
   const seen = {};
   const done = await world.run(world.start(), h.standardModels({ cards: { a: WORK } }), {
     before(step) {
-      if (step.label !== 'review:prepare') return;
+      if (!isPrepareStep(step)) return;
       world.main.write('lookalike.txt', lookAfter);
       world.main.git('mv', 'old.txt', 'moved.txt');
       world.main.write('moved.txt', lines(12).replace('line 5\n', 'line five\n'));
@@ -107,8 +110,8 @@ test('the changed line count is exact for lines that look like diff headers, and
       demo.write('lib.txt', '++ y\nkeep\nnew\n');
       demo.git('add', 'lib.txt');
       demo.git('commit', '-q', '-m', 'the other repository');
-      seen.answer = world.sh(step.commands[0]);
-      seen.plan = numstat(world.main, rangeOf(step.commands[0]), 'PLAN-f.md');
+      seen.answer = world.sh(prepareOf(step));
+      seen.plan = numstat(world.main, rangeOf(prepareOf(step)), 'PLAN-f.md');
     },
   });
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
@@ -126,8 +129,8 @@ async function sizedRun(total, { experts = '[]', relay } = {}) {
   let counted = null;
   const done = await world.run(world.start(), h.standardModels({ cards: { a: WORK } }), {
     before(step) {
-      if (step.label !== 'review:prepare') return;
-      const range = rangeOf(step.commands[0]);
+      if (!isPrepareStep(step)) return;
+      const range = rangeOf(prepareOf(step));
       world.main.write('docs/filler.txt', lines(total - numstat(world.main, range)));
       world.main.git('add', 'docs/filler.txt');
       world.main.git('commit', '-q', '-m', 'filler');
@@ -159,10 +162,13 @@ test('(guard) a prepare answer with no count gives the full review', async () =>
   let taken = false;
   const done = await sizedRun(600, {
     relay(step, outputs) {
-      if (step.label !== 'review:prepare') return outputs;
-      const { changedLines, ...rest } = JSON.parse(outputs[0].output);
+      if (!isPrepareStep(step)) return outputs;
       taken = true;
-      return [{ command: outputs[0].command, output: JSON.stringify(rest) }];
+      return outputs.map((o) => {
+        if (!/ prepare --range /.test(o.command)) return o;
+        const { changedLines, ...rest } = JSON.parse(o.output);
+        return { command: o.command, output: JSON.stringify(rest) };
+      });
     },
   });
   assert.ok(taken);

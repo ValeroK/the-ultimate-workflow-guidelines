@@ -490,12 +490,14 @@ test('a copied decisions answer that lacks the major list does not commit the ca
     const a = work('a', { 'src/key.js': CALL });
     const done = await world.run(world.start(), h.standardModels({ cards: { a } }), {
       relay(step, outputs) {
-        if (step.label !== 'a:decisions') return outputs;
-        const real = JSON.parse(outputs[0].output);
-        assert.strictEqual(real.major.length, 1, outputs[0].output);
-        return [{ command: outputs[0].command, output: JSON.stringify({ ok: true, ...(major === undefined ? {} : { major }) }) }];
+        if (step.label !== 'a:close') return outputs;
+        const line = JSON.parse(outputs[0].output);
+        assert.strictEqual(line.decisions.major.length, 1, outputs[0].output);
+        assert.strictEqual(line.commit, null, 'the close step does not commit with a major decision');
+        return [{ command: outputs[0].command, output: JSON.stringify({ ...line, decisions: { ok: true, ...(major === undefined ? {} : { major }) } }) }];
       },
     });
+    assert.ok(!done.commands.some((c) => /card-commit/.test(c.command)), `${text(major)}: ${done.labels().join(', ')}`);
     assert.ok(!done.labels().includes('a:commit'), `${text(major)}: ${done.labels().join(', ')}`);
     const held = done.result.cards.find((c) => c.card === 'a');
     assert.notStrictEqual(held.status, 'committed', done.result.summary);

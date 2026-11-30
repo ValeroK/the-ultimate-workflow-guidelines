@@ -363,12 +363,7 @@ test("rule 30: the run's review honors a dismissal that resolve wrote, as the co
   world.confirm();
   world.main.commit('the confirmed plan');
   const found = (extra = {}) => ({ file: 'other/x.js', line: 1, what: 'MARK-DISMISSED gives the wrong value', howItFails: 'it gives the wrong value', confidence: 'high', severity: 'high', ...extra });
-  const reportOf = (result) => {
-    world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result }));
-    const finished = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
-    assert.strictEqual(finished.json && finished.json.ok, true, said(finished));
-    return world.main.read(finished.json.report);
-  };
+  const reportOf = (result) => world.main.read(world.finish(result).report);
   const notice = () => world.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop();
   /** One more session of the run: the review reports `findings` again. */
   const resume = async (findings) => (await world.run(world.start({ resume: true }), h.standardModels({ findings: { quality: findings } }))).result;
@@ -391,8 +386,8 @@ test("rule 30: the run's review honors a dismissal that resolve wrote, as the co
   assert.ok(again.reviewed && again.reviewed.ranges.length === 1, again.summary);
   const checked = world.cli(['check', '--range', again.reviewed.ranges[0]]).json;
   assert.strictEqual(checked.ok, true, JSON.stringify(checked));
-  assert.match(notice().action, /then merge uw\/run\/f/);
   const report = reportOf(again);
+  assert.match(notice().action, /then merge uw\/run\/f/);
   assert.doesNotMatch(report, /Do not merge/i);
   const line = report.split('\n').find((l) => l.includes('MARK-DISMISSED'));
   assert.ok(line && /dismissed by the user: MARK-REASON/.test(line), report);

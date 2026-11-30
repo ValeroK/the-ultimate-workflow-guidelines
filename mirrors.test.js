@@ -236,7 +236,7 @@ test('the bootstrap skill and its rule mirror both describe the generated index'
   assert.match(skill, /memory index/, 'the workflow skill never says the index is generated');
 });
 
-test('plugin manifests and the CHANGELOG say 5.3.0', () => {
+test('plugin manifests and the CHANGELOG say 5.4.0', () => {
   const versions = [
     JSON.parse(pread('.claude-plugin/plugin.json')).version,
     JSON.parse(pread('.cursor-plugin/plugin.json')).version,
@@ -244,15 +244,15 @@ test('plugin manifests and the CHANGELOG say 5.3.0', () => {
     JSON.parse(read('.claude-plugin/marketplace.json')).plugins[0].version,
     JSON.parse(read('.cursor-plugin/marketplace.json')).plugins[0].version,
   ];
-  assert.deepEqual(versions, ['5.3.0', '5.3.0', '5.3.0', '5.3.0', '5.3.0']);
-  assert.match(read('CHANGELOG.md'), /^## \[5\.3\.0\] - \d{4}-\d{2}-\d{2}$/m);
+  assert.deepEqual(versions, ['5.4.0', '5.4.0', '5.4.0', '5.4.0', '5.4.0']);
+  assert.match(read('CHANGELOG.md'), /^## \[5\.4\.0\] - \d{4}-\d{2}-\d{2}$/m);
   assert.match(read('docs/gates.md'), /Staging does not move the fingerprint/);
   // 5.1.1 was prepared and never released: its entries are under 5.2.0, and it has no heading of its own.
   assert.doesNotMatch(read('CHANGELOG.md'), /^## \[5\.1\.1\]/m);
 });
 // --- the write-isolation invariant ----------------------------------------
 
-test('exactly one agent can write, and it is the implementer', () => {
+test('only the implementer and the runner can write; the runner has Bash and Write only', () => {
   const dir = pjoin('agents');
   const writers = fs
     .readdirSync(dir)
@@ -262,12 +262,15 @@ test('exactly one agent can write, and it is the implementer', () => {
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(t);
       return fm && /tools:.*\b(Write|Edit)\b/.test(fm[1]);
     });
-  assert.deepEqual(writers, ['uw-implementer.md'], `expected only uw-implementer to have write tools, got ${writers.join(', ')}`);
+  assert.deepEqual(writers, ['uw-implementer.md', 'uw-runner.md'], `expected only uw-implementer and uw-runner to have write tools, got ${writers.join(', ')}`);
+  const runner = /^---\r?\n([\s\S]*?)\r?\n---/.exec(pread('agents/uw-runner.md'))[1];
+  assert.match(runner, /^tools:\s*Bash,\s*Write\s*$/m, 'uw-runner has Bash and Write only');
+  assert.doesNotMatch(runner, /readonly/, 'uw-runner writes the files a step gives it');
 });
 
 test('every read-only agent carries the Cursor readonly key too', () => {
   const dir = pjoin('agents');
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.md') && x !== 'uw-implementer.md')) {
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.md') && !['uw-implementer.md', 'uw-runner.md'].includes(x))) {
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(path.join(dir, f), 'utf8'));
     assert.match(fm[1], /readonly:\s*true/, `${f} restricts tools for Claude Code but not writes for Cursor`);
   }

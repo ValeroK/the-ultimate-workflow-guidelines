@@ -71,12 +71,9 @@ const fixes = (agent, change, extra = {}) => {
 const red = (failureOutput, changed = []) => ({ green: false, filesChanged: changed, failureOutput, summary: `tried ${failureOutput}` });
 
 function reportOf(world, result) {
-  world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result }));
-  const r = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
-  assert.ok(r.json && r.json.ok === true, r.stdout + r.stderr);
-  return world.main.read(r.json.report);
+  return world.main.read(world.finish(result).report);
 }
-const finishedNotice = (world) => world.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop();
+const finishedNotice = (world) => (world.finishLast(), world.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop());
 const subjects = (world) => world.main.git('log', '--format=%s').split('\n');
 const committed = (world, base) => world.main.git('log', '--format=', '--name-only', `${base}..HEAD`).split('\n').filter((f) => f && !f.startsWith('PLAN-') && f !== '.gitignore');
 
@@ -102,7 +99,7 @@ function ready(world, result) {
 
 // ---- rule 24 -----------------------------------------------------------------------------------
 
-const isCommit = (c) => / card-commit /.test(c.command);
+const isCommit = (c) => / card-(commit|close) /.test(c.command);
 const commitsOf = (done) => done.commands.filter(isCommit);
 /** The test runs that the run itself asked for after the card was first committed: not the ones of a model role. */
 const testRunsOf = (done) => {
@@ -114,7 +111,7 @@ const testRunsOf = (done) => {
 async function commitRun(change, files = PLAIN) {
   const world = setup({ files, cards: [CARD] });
   let n = 0;
-  const done = await go(world, { before: ({ commands }) => { if (commands.some((c) => / card-commit /.test(c))) change(world, ++n); } });
+  const done = await go(world, { before: ({ commands }) => { if (commands.some((c) => / card-(commit|close) /.test(c))) change(world, ++n); } });
   return { world, done };
 }
 const touch = (world) => world.main.write('src/a.js', `${source(2)}// written after the tests ran\n`);
@@ -195,7 +192,7 @@ test('rule 24: the retry runs again what covered each repository, and never the 
   let n = 0;
   const done = await go(named, {
     cards: { a: work },
-    before: ({ commands }) => { if (commands.some((c) => / card-commit /.test(c)) && ++n === 1) touch(named); },
+    before: ({ commands }) => { if (commands.some((c) => / card-(commit|close) /.test(c)) && ++n === 1) touch(named); },
     override: (agent) => {
       if (!/^a:attempt-1$/.test(agent.label)) return undefined;
       const changed = agent.edit({ 'src/a.js': source(2) });
@@ -216,7 +213,7 @@ test('rule 24: the retry runs again what covered each repository, and never the 
   world.main.commit('the confirmed plan');
   let m = 0;
   const both = await go(world, {
-    before: ({ commands }) => { if (commands.some((c) => / card-commit /.test(c)) && ++m === 1) demo.write('src/d.js', `${source(2)}// later\n`); },
+    before: ({ commands }) => { if (commands.some((c) => / card-(commit|close) /.test(c)) && ++m === 1) demo.write('src/d.js', `${source(2)}// later\n`); },
     override: (agent) => {
       if (!/^a:attempt-1$/.test(agent.label)) return undefined;
       const changed = agent.edit({ 'src/a.js': source(2), 'demo:src/d.js': source(2) });
@@ -236,7 +233,7 @@ test('rule 24: a sensitive file that the tests of the retry write is judged agai
   const writer = `${testOf('a', 2)}test('writes', () => { const fs = require('node:fs'); if (fs.readFileSync('src/a.js', 'utf8').includes('written after')) fs.writeFileSync('.npmrc', 'registry=other\\n'); });\n`;
   const work = { tests: { 'test/a.test.js': writer }, code: WORK.code };
   const rows = [
-    ['a card commit', /^a:commit/, {}],
+    ["a card commit", /^a:(commit|close)/, {}],
     ['the commit of a review fix', /^review-fix:commit/, { correctness: [finding('src/a.js')] }],
   ];
   for (const [name, label, findings] of rows) {
@@ -245,7 +242,7 @@ test('rule 24: a sensitive file that the tests of the retry write is judged agai
     const done = await go(world, {
       cards: { a: work },
       findings,
-      before: (step) => { if (label.test(step.label) && step.commands.some((c) => / card-commit /.test(c)) && ++n === 1) touch(world); },
+      before: (step) => { if (label.test(step.label) && step.commands.some((c) => / card-(commit|close) /.test(c)) && ++n === 1) touch(world); },
       override: (agent) => (isReviewFix(agent) ? fixes(agent, { 'src/a.js': `${source(2)}// fixed\n` }) : undefined),
     });
     assert.ok(n >= 1, `${name}: the commit step ran: ${done.labels().join(' ')}`);
@@ -559,8 +556,8 @@ const RISKS = {
 // A change of the manifest makes the related run of the card the whole suite: here the whole-branch test counts only
 // once the full run of the end has begun.
 const LATE = WHOLE.replace("fs.readFileSync('src/a.js', 'utf8').includes('2')", "fs.existsSync('.ultimate-workflow/full-now')");
-const markFullRun = (agent) => {
-  if (/^full-suite.*:run$/.test(agent.label)) agent.world.main.write('.ultimate-workflow/full-now', '');
+const markFullRun = (world) => (step) => {
+  if (/^full-suite.*:run$/.test(step.label)) world.main.write('.ultimate-workflow/full-now', '');
 };
 
 test('rule 27: an undeclared sensitive change of a final repair is found by code and not committed', async () => {
@@ -573,8 +570,8 @@ test('rule 27: an undeclared sensitive change of a final repair is found by code
     const done = await go(world, {
       cards: { a: row.review ? { tests: WORK.tests, code: { ...TOUCHING_WORK.code, 'src/c.js': AGREED } } : TOUCHING_WORK },
       findings: row.review ? { correctness: [finding('src/a.js')] } : {},
+      before: markFullRun(world),
       override: (agent) => {
-        markFullRun(agent);
         if (!isRepair(agent)) return undefined;
         before = world.main.head();
         return fixes(agent, { ...row.change, ...(row.review ? { 'src/a.js': `// fixed\n${source(2)}` } : { 'src/c.js': AGREED }) });
@@ -594,8 +591,8 @@ test('rule 27: an undeclared sensitive change of a final repair is found by code
   const base = world.main.head();
   const done = await go(world, {
     cards: { a: TOUCHING_WORK },
+    before: markFullRun(world),
     override: (agent) => {
-      markFullRun(agent);
       return isFullFix(agent) ? fixes(agent, { 'src/c.js': AGREED, 'src/b.js': "module.exports = 'https://api.planned.test/x';\n" }) : undefined;
     },
   });
@@ -674,7 +671,8 @@ test('rule 27: the notes of the check of a final repair reach the report and the
 
 const SAFETY = {
   'an unreadable fix result': {
-    relay: (step, out) => (/tree-after$/.test(step.label) ? out.map((o) => ({ ...o, output: 'garbled' })) : out),
+    // The fix-after of a fix is read in its loop step: its part of the line is not usable.
+    relay: (step, out) => (/^full-suite:loop-\d+$/.test(step.label) ? out.map((o) => ({ ...o, output: JSON.stringify({ ...JSON.parse(o.output), fixAfter: { ok: false, reason: 'garbled' } }) })) : out),
     override: (agent) => (isFullFix(agent) ? fixes(agent, { 'src/c.js': AGREED }) : undefined),
     reason: /could not be read/,
   },
@@ -753,14 +751,10 @@ test('rule 27: a run with red tests or uncommitted repairs is never shown as rea
 
   // A fake "passed" answer with a red real record stays red.
   const lying = setup();
+  // The step of the full run says that the run passed; the record says it did not.
   const lied = await go(lying, {
-    override: (agent) => {
-      if (/^full-suite.*:run$/.test(agent.label)) {
-        agent.sh(/`([^`]*verify\.js[^`]* --full)`/.exec(agent.prompt)[1]);
-        return { passed: true, failures: [], summary: 'full run passed' };
-      }
-      return isFullFix(agent) ? red('not ok - still') : undefined;
-    },
+    relay: (step, outputs) => outputs.map((o) => (/verify\.js/.test(o.command) ? { ...o, output: '{"ok":true}' } : o)),
+    override: (agent) => (isFullFix(agent) ? red('not ok - still') : undefined),
   });
   assert.match(lied.result.fullSuite.text, /^FULL SUITE NOT GREEN/, lied.result.summary);
   notReady(lying, lied.result, 'a fake pass');

@@ -202,12 +202,14 @@ test('run-md 82: run.md says which notices reach the desktop, and when', () => {
   assert.ok(RUN_MD.includes(`at most ${require('../../.cursor-plugin/ultimate-workflow/experts/autopilot.js').NOTIFY_LIMIT} beside`), 'the number is the one in the code');
 });
 
-test('one-notice 64: run.md tells the session to send notify --kind finished with stopped when the run ended without one', () => {
-  const at = RUN_MD.indexOf('When the run ended without its own finished notice');
+test('one-notice 64: run.md says run-finish sends the one finished notice, with stopped for a result that is not ok, and the session sends none', () => {
+  const at = RUN_MD.indexOf('`run-finish` also does what the script leaves for the end');
   assert.ok(at > RUN_MD.indexOf('## 4. When it returns'), 'the rule is in the section about the return');
   const rule = RUN_MD.slice(at, at + 1200);
-  assert.match(rule, /notify --feature <feature> --kind finished --reason "stopped: /);
-  assert.match(rule, /exactly one/);
+  assert.match(rule, /sends the one finished notice/);
+  assert.match(rule, /A result that is not ok gets a `stopped` finished notice/);
+  assert.match(rule, /Send no end notice yourself/);
+  assert.doesNotMatch(RUN_MD, /When the run ended without its own finished notice/);
 });
 
 // --- release (PLAN-run-fixes.md, card release, test 86) -------------------------------------------
@@ -239,17 +241,6 @@ test('release 86: CHANGELOG 4.8.0 names the unattended-run fixes', () => {
   };
   for (const [n, phrase] of Object.entries(items)) assert.ok(section.includes(phrase), `item ${n} is not named: "${phrase}"`);
   assert.doesNotMatch(log, /^## \[4\.9\.0\]/m, 'these fixes ship inside 4.8.0');
-});
-
-// Review of the whole branch (2026-11-13): the session-side fallback must also cover a run whose script
-// finished while the step that sends the finished notice returned nothing, and say how to tell.
-test('one-notice 64b: run.md tells the session to look in notifications.jsonl for a finished entry of this run before sending one', () => {
-  const at = RUN_MD.indexOf('When the run ended without its own finished notice');
-  const rule = RUN_MD.slice(at, at + 1200);
-  assert.match(rule, /the script finished but the step that sends the finished notice returned nothing/);
-  assert.match(rule, /`\.ultimate-workflow\/run\/<feature>\/notifications\.jsonl`/);
-  assert.match(rule, /`"kind":"finished"`[^.]*newer than the run's start/);
-  assert.match(rule, /If there is one, send nothing/);
 });
 
 // PLAN-needs-driven-flow.md, card 4: source-level checks that the two guides say what the scripts now do. The end-to-end tests

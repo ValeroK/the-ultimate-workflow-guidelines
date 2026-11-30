@@ -49,7 +49,7 @@ function taskText(firstPrompt) {
 
 // What a role is when the prompt says nothing more specific: the agent type, from the
 // `<agent>.meta.json` the host writes beside a subagent transcript.
-const BY_TYPE = { 'uw-explorer': 'reader', 'uw-harvester': 'harvest-reader', 'uw-critic': 'critic', 'uw-implementer': 'implementer', 'uw-reviewer': 'reviewer' };
+const BY_TYPE = { 'uw-explorer': 'reader', 'uw-harvester': 'harvest-reader', 'uw-critic': 'critic', 'uw-implementer': 'implementer', 'uw-runner': 'runner', 'uw-reviewer': 'reviewer' };
 
 function role(firstPrompt, agentType = '') {
   const t = taskText(firstPrompt);

@@ -153,7 +153,7 @@ test('rule 10: a test that still passes is reported not proven with its reason a
       override: (agent) => {
         if (agent.who !== 'a') return undefined;
         if (agent.role === 'write-tests') return wrote(row.beside)(agent);
-        if (agent.role === 'repair-tests') return row.repair;
+        if (agent.role === 'repair-tests') return row.repair && agent.writesUnproven(row.repair);
         if (/^attempt-/.test(agent.role)) return codeA(agent);
         return undefined;
       },
@@ -170,7 +170,7 @@ test('rule 10: a test that still passes is reported not proven with its reason a
     override: (agent) => {
       if (agent.who !== 'a') return undefined;
       if (agent.role === 'write-tests') return wrote(true)(agent);
-      if (agent.role === 'repair-tests') return still;
+      if (agent.role === 'repair-tests') return agent.writesUnproven(still);
       if (/^attempt-/.test(agent.role)) return session === 1 ? null : codeA(agent);
       return undefined;
     },
@@ -188,9 +188,20 @@ test('rule 10: a test that still passes is reported not proven with its reason a
 // ---- a run with fake commands, for what is only about which agents are called ------------------
 
 const stepsOf = (...lines) => ({ outputs: lines.map((l) => ({ command: '', output: JSON.stringify(l) })) });
+// The commands of a step, as numbered in its prompt (the files it writes first are not commands).
+const commandLines = (call) => String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)/.test(l));
+// The commands a step carries in front of its own (the queued notes, then the status of a card that has no tests-before step) answer first.
+const withNotes = (call, r) => {
+  if (!r || !Array.isArray(r.outputs)) return r;
+  const lines = commandLines(call);
+  const lead = [];
+  if (lines[0] && /loop-note [^\n]*--notes-file/.test(lines[0])) lead.push({ command: '', output: '{"ok":true}' }) && lines.shift();
+  if (lines[0] && /card-status /.test(lines[0]) && !/:(tests-before|status)$/.test(call.label)) lead.push({ command: '', output: '{"ok":true}' });
+  return lead.length ? { outputs: [...lead, ...r.outputs] } : r;
+};
 function fakeRun(cards, extra, own) {
   const calls = [];
-  const respond = async (call) => {
+  const answer = async (call) => {
     calls.push(call);
     const at = String(call.label).indexOf(':');
     const [who, role] = at === -1 ? [call.label, ''] : [call.label.slice(0, at), call.label.slice(at + 1)];
@@ -199,12 +210,13 @@ function fakeRun(cards, extra, own) {
     if (/^loop-\d+$/.test(role)) return stepsOf({ ok: true, outcome: 'resolved' });
     if (role === 'commit') return stepsOf({ ok: true, commit: `c-${who}`, files: 1, handoff: 'h', missingClaims: [] });
     if (role === 'decisions') return stepsOf({ ok: true, major: [], minor: [] });
-    if (call.schema && call.schema.required && call.schema.required[0] === 'outputs') return stepsOf({ ok: true });
+    if (call.schema && call.schema.required && call.schema.required[0] === 'outputs') return stepsOf(...commandLines(call).map(() => ({ ok: true })));
     if (/^review/.test(who)) return { lensVerdict: 'ok', findings: [], experts: [] };
     if (role === 'run') return { passed: true, summary: 'passed' };
     if (call.label === 'harvest') return { proposals: [], discarded: [] };
     throw new Error(`unexpected agent ${call.label}`);
   };
+  const respond = async (call) => withNotes(call, await answer(call));
   const args = { plan: 'PLAN-f.md', feature: 'f', cli: 'node "/p/experts/experts.js"', base: 'abc1234', command: 'npm test', available: [], expertsDir: '/p/experts', protocol: 'rules', cards: cards.map((name) => ({ name, title: name, paths: [`src/${name}/**`], depends: [], carried: [], experts: [], briefs: [], reviewSkills: {}, preflight: { ok: true, contextFile: 'c.md' } })), ...extra };
   return loadWorkflow(RUN)(args, respond).then(({ result }) => ({ result, calls, labels: () => calls.map((c) => c.label) }));
 }
@@ -630,6 +642,7 @@ test('rule 13: a dispute only about a test is repaired and flagged and never sto
           agent.edit({ 'src/a.js': source(2) });
           const verified = agent.verify();
           assert.notStrictEqual(verified.status, 0);
+          if (row.disputes) agent.writesDisputes(1, row.disputes);
           return h.built(verified, ['src/a.js'], row.disputes ? { testDisputes: row.disputes } : {});
         }
         if (agent.role === 'diagnose-1') return row.diagnosis;

@@ -336,13 +336,23 @@ test('the interactive harvest prompts tell the harvester to run memory check', a
 const card1 = (extra = {}) => ({ name: '1', title: 'card 1', paths: ['src/1/**'], depends: [], carried: [], experts: ['quality'], briefs: [], reviewSkills: {}, preflight: { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md' }, ...extra });
 const runArgs = (cards) => ({ plan: 'PLAN-f.md', feature: 'f', cli: 'node "/p/experts/experts.js"', base: 'abc1234', verify: 'node "/p/hooks/verify.js" --plan "PLAN-f.md"', command: 'npm test', available: [{ name: 'quality', agent: 'uw-expert-quality', description: 'tests', stages: ['plan', 'tests', 'review'] }], expertsDir: '/p/experts', protocol: 'rules', cards });
 const steps = (...lines) => ({ outputs: lines.map((l) => ({ command: '', output: typeof l === 'string' ? l : JSON.stringify(l) })) });
+// The commands a step carries in front of its own (the queued notes, then the status of a card that has no tests-before step) answer first.
+const withNotes = (call, r) => {
+  if (!r || !Array.isArray(r.outputs)) return r;
+  const lines = String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)/.test(l));
+  const lead = [];
+  if (lines[0] && /loop-note [^\n]*--notes-file/.test(lines[0])) lead.push({ command: '', output: '{"ok":true}' }) && lines.shift();
+  if (lines[0] && /card-status /.test(lines[0]) && !/:(tests-before|status)$/.test(call.label)) lead.push({ command: '', output: '{"ok":true}' });
+  return lead.length ? { outputs: [...lead, ...r.outputs] } : r;
+};
 function healthy(calls) {
-  return async (call) => {
+  const answer = async (call) => {
     calls.push(call);
     const [who, role] = String(call.label).includes(':') ? call.label.split(':') : [call.label, ''];
-    if (role === 'run' && /^full-suite/.test(who)) return { passed: true, failures: [], summary: 'full run passed' };
-    if (role === 'proof' && /^full-suite/.test(who)) return steps({ ok: true, current: true, passed: true });
-    if (role === 'tests-before') return steps({ ok: true, files: 1 }, { ok: true });
+    // The full run and its records in one step: a passing run.
+    if (role === 'run' && /^full-suite/.test(who)) return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. /.test(l)).map((l) => (/full-record/.test(l) ? { ok: true, current: true, passed: true } : { ok: true })));
+    // One answer for each command of the step: the guard's count, then ok for the rest (card-status, test-snapshot, a targeted run).
+    if (role === 'tests-before') return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => (/test-guard/.test(l) ? { ok: true, files: 1 } : { ok: true })));
     if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: [], before: {} });
     if (role === 'write-tests') return { filesWritten: [`test/${who}.test.js`], testsFailAsExpected: true, summary: 'red' };
     if (/^attempt-/.test(role)) return { green: true, fullSuiteGreen: true, filesChanged: [`src/${who}/x.js`], summary: 'done' };
@@ -354,7 +364,6 @@ function healthy(calls) {
     if (role === 'recheck') return { experts: [] };
     if (role === 'commit') return steps({ ok: true, card: who, commit: `c-${who}`, files: 1, handoff: 'h', missingClaims: [] });
     if (role === 'decisions') return steps({ ok: true, card: who, major: [], minor: [] });
-    if (role === 'start') return steps(...String(call.prompt).split('\n').filter((l) => /card-status/.test(l)).map(() => ({ ok: true })));
     if (role === 'journal' || role === 'carry') return steps({ ok: true });
     if (who === 'settle') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '' });
     if (who === 'review') return { lensVerdict: 'ok', findings: [] };
@@ -363,29 +372,26 @@ function healthy(calls) {
     if (/ notify /.test(call.prompt)) return steps({ ok: true, desktop: 'sent' });
     throw new Error(`unexpected agent ${call.label}`);
   };
+  return async (call) => withNotes(call, await answer(call));
 }
 
-test('the run harvest prompt tells the harvester to run memory check, and the branch step runs even with no proposals', async () => {
+test('the run harvest prompt tells the harvester to run memory check, and the branch is asked of run-finish even with no proposals', async () => {
   const calls = [];
-  await loadWorkflow(RUN)(runArgs([card1()]), healthy(calls));
+  const { result } = await loadWorkflow(RUN)(runArgs([card1()]), healthy(calls));
   const prompt = calls.find((c) => c.label === 'harvest');
   assert.ok(prompt, 'the harvester ran');
   assert.match(prompt.prompt, /node "\/p\/experts\/experts\.js" memory check/, 'the prompt holds the command');
-  assert.ok(calls.some((c) => c.label === 'harvest:branch' && /harvest-branch/.test(c.prompt)), 'harvest-branch is asked for although the harvester proposed nothing, so a project can be migrated');
+  assert.deepStrictEqual(result.finish.proposals, [], 'harvest-branch is asked for although the harvester proposed nothing, so a project can be migrated');
+  assert.ok(!calls.some((c) => c.label === 'harvest:branch'), 'it is no step of the script');
 });
 
-test('a warning pack() returns reaches the run as one notice, however many cards carry it', async () => {
+test('a warning of a pack that run-start built is no step of the run: run-start sent it', async () => {
   const calls = [];
   const warning = 'pack_budget "plenty" is not a positive number: using 15000';
   const pre = (n, warnings) => ({ ok: true, contextFile: `.ultimate-workflow/run/f/cards/${n}/context.md`, tokens: 100, budget: 15000, overBudget: false, warnings });
   const two = { ...card1({ preflight: pre('2', [warning]) }), name: '2', title: 'card 2', paths: ['src/2/**'] };
   await loadWorkflow(RUN)(runArgs([card1({ preflight: pre('1', [warning]) }), two]), healthy(calls));
-  const notices = calls.filter((c) => / notify /.test(c.prompt) && /--kind warning/.test(c.prompt));
-  assert.equal(notices.length, 1, notices.map((c) => c.label).join(','));
-  assert.match(notices[0].prompt, /pack_budget/);
-  const quiet = [];
-  await loadWorkflow(RUN)(runArgs([card1({ preflight: pre('1', []) })]), healthy(quiet));
-  assert.equal(quiet.filter((c) => /--kind warning/.test(c.prompt)).length, 0);
+  assert.deepStrictEqual(calls.filter((c) => /--kind warning/.test(c.prompt)).map((c) => c.label), []);
 });
 
 test('commands/harvest.md names memory index and memory check after the proposals are applied', () => {
@@ -477,14 +483,21 @@ test('memory under a nested root, not migrated: a proposal there brings the migr
   assert.doesNotMatch(out.stdout, /not migrated/);
 });
 
-test('text to file: a warning holding $(...) and backticks reaches the notify command as a file path, and q() is applied to no plan or agent text', async () => {
+test('text to file: a warning of a pack made again after a repair goes once to the notify command as a file path, however many cards carry it', async () => {
   const calls = [];
   const evil = 'the plan cites `$(touch PWNED)`, which does not exist';
-  const pre = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 100, budget: 15000, overBudget: false, warnings: [evil] };
-  await loadWorkflow(RUN)(runArgs([card1({ preflight: pre })]), healthy(calls));
-  const notice = calls.find((c) => / notify /.test(c.prompt) && /--kind warning/.test(c.prompt));
-  assert.ok(notice, 'the warning is still shown');
-  const command = notice.prompt.split('\n').find((l) => /^\d+\. .* notify .*--kind warning/.test(l));
+  const made = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 100, budget: 15000, overBudget: false, warnings: [evil] };
+  const broken = { ok: false, reason: 'missing input: docs/spec.md' };
+  const two = { ...card1({ preflight: broken }), name: '2', title: 'card 2', paths: ['src/2/**'] };
+  const base = healthy(calls);
+  await loadWorkflow(RUN)(runArgs([card1({ preflight: broken }), two]), async (call) => {
+    if (/:repair-input$/.test(call.label)) return { repaired: true, summary: 'wrote it' };
+    if (/:pack$/.test(call.label)) return steps(made);
+    return base(call);
+  });
+  const notices = calls.filter((c) => / notify /.test(c.prompt) && /--kind warning/.test(c.prompt));
+  assert.equal(notices.length, 1, notices.map((c) => c.label).join(','));
+  const command = notices[0].prompt.split('\n').find((l) => /^\d+\. .* notify .*--kind warning/.test(l));
   assert.ok(command && !command.includes('$(') && !command.includes('`') && /--reason-file/.test(command), command);
-  assert.ok(notice.prompt.includes('$(touch PWNED)'), 'the text is in the file the agent writes');
+  assert.ok(notices[0].prompt.includes('$(touch PWNED)'), 'the text is in the file the agent writes');
 });

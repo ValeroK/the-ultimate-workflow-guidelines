@@ -111,10 +111,11 @@ for (const [name, row] of Object.entries(STOPS)) {
     assert.match(String(result.stopped), row.reason, result.summary);
     if (row.reach) assert.ok(done.labels().includes(row.reach), done.labels().join(' '));
     // Every later step of the run already has the one stop call.
-    const later = seen.filter((s) => s.label === 'harvest' || s.label === 'finished:notify');
-    assert.ok(later.some((s) => s.label === 'finished:notify'), JSON.stringify(seen.map((s) => s.label)));
-    if (!row.held) assert.ok(later.some((s) => s.label === 'harvest'), JSON.stringify(seen.map((s) => s.label)));
+    const later = seen.filter((s) => s.label === 'harvest');
+    if (!row.held) assert.ok(later.length > 0, JSON.stringify(seen.map((s) => s.label)));
     for (const s of later) assert.strictEqual(s.stops, 1, `at ${s.label}: ${JSON.stringify(notices.calls())}`);
+    assert.strictEqual(notices.of('finished').length, 0, 'the script sends no end notice');
+    world.finish(done.result);
     const stops = notices.of('stopped');
     assert.strictEqual(stops.length, 1, JSON.stringify(notices.calls()));
     assert.match(stops[0].body, row.reason);
@@ -126,7 +127,7 @@ for (const [name, row] of Object.entries(STOPS)) {
       assert.match(c.body, /needs a decision the plan does not state/);
       assert.ok(c.body.includes(`Next: /ultimate-workflow:feature --resume ${row.held[i]} --accept`), `the next command is there: ${c.body}`);
     }
-    if (row.held) assert.strictEqual(seen.find((s) => s.label === 'b:start').held, 1, 'the held notice comes before the next card');
+    if (row.held) assert.strictEqual(seen.find((s) => s.label === 'b:tests-before').held, 1, 'the held notice comes before the next card');
     assert.strictEqual(notices.of('finished').length, 1, 'the end notice stays');
     assert.strictEqual(notices.calls().length, stops.length + held.length + 1, JSON.stringify(notices.calls()));
   });
@@ -241,6 +242,7 @@ async function heldRun({ mode = '', broken = false } = {}) {
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
   const finish = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
   assert.ok(finish.json && finish.json.ok === true, `${finish.stdout}${finish.stderr}`);
+  const ended = finish.json.finish.notice;
   const normal = (text) => String(text).split(world.root).join('ROOT').replace(/\b[0-9a-f]{7,40}\b/g, 'ID').replace(/\d{4}-\d\d-\d\d(T[\d:.]+Z)?/g, 'DAY');
   const seen = {
     cards: done.result.cards.map((c) => [c.card, c.status, c.branch, c.parkOk, normal(c.reason)]),
@@ -249,7 +251,7 @@ async function heldRun({ mode = '', broken = false } = {}) {
     report: normal(world.main.read(finish.json.report)).replace(/^.*\b(tokens|duration|agents)\b.*$/gim, ''),
     parked: world.main.git('for-each-ref', '--format=%(refname)', 'refs/heads/uw/parked').split('\n').filter(Boolean),
   };
-  return { world, done, notices, seen };
+  return { world, done, notices, seen, ended };
 }
 
 test('a notice that fails never changes or hides the stop: the run ends as with a notice that works', async () => {
@@ -261,7 +263,7 @@ test('a notice that fails never changes or hides the stop: the run ends as with 
     const bad = await heldRun({ mode });
     assert.deepStrictEqual(bad.seen, good.seen, mode);
     assert.strictEqual(bad.notices.calls().length, 4, mode);
-    const answers = bad.done.commands.filter((c) => / notify /.test(c.command)).map((c) => c.json);
+    const answers = [...bad.done.commands.filter((c) => / notify /.test(c.command)).map((c) => c.json), bad.ended];
     assert.ok(answers.length >= 4 && answers.every((a) => a && a.ok === true), `${mode}: ${JSON.stringify(answers)}`);
     const kept = linesOf(bad.world, 'notifications.jsonl').map((l) => JSON.parse(l));
     assert.strictEqual(kept.filter((n) => /^failed: /.test(n.desktop)).length, 4, `${mode}: ${JSON.stringify(kept)}`);
@@ -275,7 +277,7 @@ test('a notice that fails never changes or hides the stop: a notice file that ca
   assert.strictEqual(bad.seen.stopped, good.seen.stopped);
   assert.deepStrictEqual(bad.seen.parked, good.seen.parked);
   assert.strictEqual(bad.notices.calls().length, 4, 'the user still gets each notice');
-  const answers = bad.done.commands.filter((c) => / notify /.test(c.command)).map((c) => c.json);
+  const answers = [...bad.done.commands.filter((c) => / notify /.test(c.command)).map((c) => c.json), bad.ended];
   assert.ok(answers.length >= 4 && answers.every((a) => a && a.ok === true && /notifications\.md/.test(a.fileError)), JSON.stringify(answers));
 });
 
@@ -372,10 +374,6 @@ test('names with shell syntax reach the run commands as literal text and run not
         agent.edit({ [CODE]: source(4) });
         return verified(agent, [CODE]);
       }
-      if (/^full-suite(-again)?:run$/.test(agent.label)) {
-        const r = agent.sh(`${args.verify} --full`);
-        return { passed: r.status === 0, failures: [], summary: 'ran', output: r.stdout };
-      }
       return undefined;
     },
   }));
@@ -386,7 +384,7 @@ test('names with shell syntax reach the run commands as literal text and run not
   assert.strictEqual(result.stopped, undefined, result.summary);
   assert.match(result.fullSuite.text, /^Full suite: passed/, result.summary);
   assert.deepStrictEqual(result.review.fixed.map((f) => f.file), [CODE], JSON.stringify(result.review));
-  for (const label of ['a:tests-before', 'a:loop-1', 'a:commit','review-fix:loop-1', 'review-fix:commit', 'full-suite:run']) assert.ok(done.commands.some((c) => c.label === label), `${label} did not run a command: ${done.commands.map((c) => c.label).join(' ')}`);
+  for (const label of ['a:tests-before', 'a:loop-1', 'a:close', 'review-fix:loop-1', 'review-fix:commit', 'full-suite:run']) assert.ok(done.commands.some((c) => c.label === label), `${label} did not run a command: ${done.commands.map((c) => c.label).join(' ')}`);
   for (const c of done.commands) assert.ok(c.status === 0 && (!c.json || c.json.ok !== false), `${c.label}: ${c.command}\n${c.stdout}${c.stderr}`);
   // Each name arrived whole, with no quote changed.
   const tracked = world.main.git('ls-files', '-z').split('\0').filter(Boolean);

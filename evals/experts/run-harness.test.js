@@ -128,12 +128,12 @@ test('E1 part A: park a card, commit a second card with a rewritten volatile fil
   const done = await world.run(world.start(), models, {
     before(step) {
       if (step.label === 'a:park') atStep.park = main.read('times.json');
-      if (step.label === 'b:commit') atStep.commit = { times: main.read('times.json'), lock: main.read('package-lock.json') };
+      if (step.label === 'b:close') atStep.commit = { times: main.read('times.json'), lock: main.read('package-lock.json') };
     },
     relay(step, outputs) {
       if (step.label === 'a:park') same('after the park', 'times.json in the tree', main.read('times.json'), atStep.park);
-      if (step.label === 'b:commit') {
-        const committed = JSON.parse(outputs[0].output);
+      if (step.label === 'b:close') {
+        const committed = JSON.parse(outputs[0].output).commit;
         assert.strictEqual(committed.ok, true, outputs[0].output);
         atStep.second = main.head();
         same('the commit of card b', 'package-lock.json in the commit', main.show('HEAD', 'package-lock.json'), atStep.commit.lock);
@@ -208,16 +208,21 @@ test('harness: each command step runs for real and a command that fails reaches 
   }), {
     before(step) {
       // What the process prints, asked on its own before the harness runs the step: a refused commit changes no file of the tree.
-      if (step.label === 'a:commit') printed = world.sh(step.commands[0]);
+      // The close step runs the commit as its last part, so the same command with `card-commit` is asked.
+      if (step.label === 'a:close') printed = world.sh(step.commands[0].replace(' card-close ', ' card-commit '));
     },
   });
 
   assert.ok(printed, 'the run reached the commit step');
   assert.strictEqual(printed.json.ok, false, printed.stdout);
   assert.strictEqual(printed.json.gate, 'G7', printed.stdout);
-  const ran = done.commands.find((c) => c.label === 'a:commit');
+  const ran = done.commands.find((c) => c.label === 'a:close');
   assert.strictEqual(ran.status, printed.status);
-  assert.deepStrictEqual({ ok: ran.json.ok, gate: ran.json.gate, reason: ran.json.reason }, { ok: false, gate: 'G7', reason: printed.json.reason });
+  // The close step names the part that stopped it and holds that part's own line.
+  assert.strictEqual(ran.json.stoppedAt, 'commit');
+  assert.strictEqual(ran.json.loop.outcome, 'resolved');
+  assert.strictEqual(ran.json.decisions.ok, true);
+  assert.deepStrictEqual({ ok: ran.json.commit.ok, gate: ran.json.commit.gate, reason: ran.json.commit.reason }, { ok: false, gate: 'G7', reason: printed.json.reason });
   // The script's own words hold the reason the process printed.
   const [held] = done.result.cards;
   assert.strictEqual(held.status, 'parked', JSON.stringify(held));

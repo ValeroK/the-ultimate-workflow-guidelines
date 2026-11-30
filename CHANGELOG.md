@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.0] - 2026-11-30
+
+Fewer agents that only run commands. A run does the same work and keeps every note, notice and decision; no rule in `memory/holds.md` changed.
+
+### Changed: a run starts fewer command agents
+
+- Notes are queued and written with the next step that runs a command, not by an agent of their own. What is still queued at the end is written by `run-finish`.
+- The notices of the start of a run (a warning, a pack over its budget) are sent by `run-start`. A card no longer starts agents for its start, its budget or its warnings.
+- A green card ends in one step, `close`, instead of the loop step, the decisions step and the commit step. A card that needs another round still runs those steps.
+- The fix step reads the tree after a fix in the same step that judges the round.
+- The full suite is one step: the run and the read of its record.
+- `run-finish` does the end steps: the harvest branch, the run-state record, the notes that are left and the one finished notice. It does each part once per result: a second call on the same result sends no second notice, makes no second branch and writes no notes again, rebuilds `report.md` and exits 0. A part that failed is done again by the next call, and the parts that finished are not.
+- The journal agent is gone. The implementer's lessons are the journal: it writes them to `cards/<card>/lessons.txt` itself.
+- `card-close` and `fix-step` save their whole answer in the card folder before they print it. A line that the runner loses is read back with `answer-read`; a card whose outcome cannot be read at all is parked with a reason that says so and names the branch to check.
+- Text that an agent wrote (lessons, the reason of a test that is not proven, a dispute of the code round, the account of a repaired input) is no longer put in the prompt of a command step: the agent saves it to a file and the step gets the path.
+- When the run script fails, the notes still queued are written by one last step before the error goes on.
+- A new agent, `uw-runner`, runs the commands of a step. Only `uw-implementer` edits the project.
+
+### Harness counts
+
+- A green card: 6 runners before, 2 now.
+- After the cards: 13 before, 6 now.
+- A whole run: about 22 before, about 8 now.
+
 ## [5.3.0] - 2026-11-26
 
 Fewer stops. The workflow is now built around the plan and the right tests. Each stop, warning and note was decided one at a time; the list is in `memory/holds.md` in the plugin.

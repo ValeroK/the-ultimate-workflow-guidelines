@@ -268,9 +268,12 @@ test('a card of a second repository proves a passing verify test with its target
   }));
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
   assert.ok(!done.labels().includes('v1:attempt-1'), done.labels().join(' '));
-  const [confirm] = commandsOf(done, 'v1:confirm-passed');
-  assert.match(confirm || '', /--repo demo --targeted-file /);
-  assert.strictEqual(done.commands.find((c) => c.label === 'v1:confirm-passed').line, '{"ok":true}');
+  // The tests-before step makes the one targeted run: nothing runs them a second time.
+  assert.ok(!done.labels().includes('v1:confirm-passed'), done.labels().join(' '));
+  const confirm = commandsOf(done, 'v1:tests-before').filter((c) => /--targeted-file /.test(c));
+  assert.strictEqual(confirm.length, 1, confirm.join('\n'));
+  assert.match(confirm[0], /--repo demo --targeted-file /);
+  assert.strictEqual(done.commands.find((c) => c.label === 'v1:tests-before' && /--targeted-file /.test(c.command)).line, '{"ok":true}');
   const rec = JSON.parse(recordOf(s.demo, 'verify-related.json'));
   assert.deepStrictEqual([rec.passed, rec.command], [true, 'node --test test/v.test.js']);
   assert.strictEqual(recordOf(s.main, 'verify-related.json'), null);

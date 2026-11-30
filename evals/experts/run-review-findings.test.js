@@ -55,7 +55,7 @@ const staysRed = (agent, files) => {
   const changed = agent.edit(files);
   return { green: false, filesChanged: changed, failureOutput: 'still failing', summary: 'red' };
 };
-const finishedNotice = (s) => s.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop();
+const finishedNotice = (s) => (s.world.finishLast(), s.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop());
 function finishRun(world, result) {
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result }));
   const r = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
@@ -150,7 +150,7 @@ test('a file name that holds shell text runs nothing in any command of the run',
       return undefined;
     },
   });
-  const claimed = done.commands.find((c) => c.label === 'a:commit');
+  const claimed = done.commands.find((c) => c.label === 'a:close');
   assert.ok(claimed.command.includes('CLAIMED'), `the name is in the command: ${claimed.command}`);
   assert.ok(done.commands.some((c) => c.label === 'blocked:status' && c.command.includes('BLOCKED')), 'the dependency is in the command of the blocked card');
   const markers = () => allFiles(s.world.root).map((f) => path.basename(f)).filter((f) => /^(CLAIMED|TICKED|HELD|BLOCKED)$/.test(f));
@@ -194,17 +194,25 @@ test('the desktop notice passes its title and body as data, never inside a scrip
 
 // ---- an answer around a fix that cannot be used ----
 
-const unusable = (label) => (step, outputs) => (step.label === label ? [{ command: outputs[0].command, output: 'the command printed no JSON' }] : outputs);
+// The answer of the first command of the step (or of the one `which` picks) is no JSON line; `change` makes another bad line of a good one.
+const unusable = (label, which = () => true, change = () => 'the command printed no JSON') => (step, outputs) => {
+  if (step.label !== label) return outputs;
+  const at = outputs.findIndex((o) => which(o.command));
+  return outputs.map((o, i) => (i === at ? { command: o.command, output: change(o.output) } : o));
+};
 const reviewCase = { findings: { correctness: [finding('a fault')] }, override: (agent) => (isReviewFix(agent) ? fixes(agent, { 'src/b.js': source(3) }) : undefined) };
 const fullCase = { override: (agent) => (isFullFix(agent) ? fixes(agent, { 'src/c.js': AGREED }) : undefined) };
-for (const [name, files, options, label, stops, startsNoAgent] of [
-  ['tree-before of the full fix', FILES, fullCase, 'full-suite:tree-before', /the tree could not be read before the fix \(fix-before gave no usable answer\)/, /^full-suite:fix-/],
-  ['tree-before of a review fix', GREEN_FILES, reviewCase, 'review-fix:tree-before', /the tree could not be read before the fix of src\/b\.js:1/, /^review-fix:\d+$/],
-  ['tree-after of the full fix', FILES, fullCase, 'full-suite:tree-after', /what the fix of the full run changed could not be read/, null],
+// A fix-before of the first review fix is read in the step of the review record, and the fix-after of every fix in its loop step.
+const badAfter = (line) => JSON.stringify({ ...JSON.parse(line), fixAfter: { ok: false, reason: 'git failed' } });
+for (const [name, files, options, label, relay, stops, startsNoAgent] of [
+  ['tree-before of the full fix', FILES, fullCase, 'full-suite:tree-before', unusable('full-suite:tree-before'), /the tree could not be read before the fix \(fix-before gave no usable answer\)/, /^full-suite:fix-/],
+  ['tree-before of a review fix', GREEN_FILES, reviewCase, 'review:record', unusable('review:record', (c) => /fix-before/.test(c)), /the tree could not be read before the fix of src\/b\.js:1/, /^review-fix:\d+$/],
+  ['tree-after of the full fix', FILES, fullCase, 'full-suite:loop-1', unusable('full-suite:loop-1', () => true, badAfter), /what the fix of the full run changed could not be read/, null],
+  ['tree-after of a review fix', GREEN_FILES, reviewCase, 'review-fix:loop-1', unusable('review-fix:loop-1', () => true, badAfter), /what the fix of src\/b\.js:1 changed could not be read/, null],
 ]) {
   test(`an unusable answer of ${name} stops the run and commits nothing of the fix`, async () => {
     const s = setup({ files });
-    const done = await go(s, { ...options, run: { relay: unusable(label) } });
+    const done = await go(s, { ...options, run: { relay } });
     assert.ok(done.labels().includes(label), done.labels().join(' '));
     assert.match(String(done.result.stopped), stops, done.result.summary);
     assert.deepStrictEqual(done.labels().filter((l) => /^(review-fix|full-suite):commit$/.test(l)), []);

@@ -74,7 +74,14 @@ function hold(dir, files, why = 'fix') {
   write(dir, entries);
 }
 
+/** Take back entries of `before`: files that a fix-before recorded and no fix needed. An entry of a fix stays. */
+function release(dir, files) {
+  const entries = read(dir);
+  for (const file of files) if (entries.has(file) && entries.get(file).why === 'before') entries.delete(file);
+  write(dir, entries);
+}
+
 /** The uncommitted edits of fixes in one repository. */
 const fixEdits = (dir) => [...read(dir)].filter(([, e]) => e.why === 'fix').map(([file]) => file).sort();
 
-module.exports = { RECORD, stateOf, read, hold, fixEdits };
+module.exports = { RECORD, stateOf, read, hold, release, fixEdits };

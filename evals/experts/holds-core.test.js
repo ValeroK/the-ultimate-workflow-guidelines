@@ -409,7 +409,6 @@ test('G1: the user words and the agent words come from the row', async () => {
     cards: { a: work('a') }, findings: { correctness: [{ file: 'src/a.js', line: 1, what: 'w', howItFails: 'f', confidence: 'high', severity: 'high' }] },
     fix: { 'src/a.js': `// fixed\n${source(2)}` },
     override: (agent) => {
-      if (/^full-suite.*:run$/.test(agent.label)) agent.world.main.write('.ultimate-workflow/full-now', '');
       if (/^full-suite.*:diagnose$/.test(agent.label)) return { cause: 'c', signature: 's', suggestedFix: 'fix', confidence: 'low', kind: 'fix' };
       if (agent.label === 'full-suite:fix-1') {
         agent.world.main.write('.ultimate-workflow/fixed', '');
@@ -425,7 +424,7 @@ test('G1: the user words and the agent words come from the row', async () => {
       if (/^diagnose-/.test(agent.role)) return { cause: 'wrong', signature: 's', suggestedFix: 'fix', confidence: 'low' };
       return undefined;
     },
-  }));
+  }), { before: (step) => (/^full-suite.*:run$/.test(step.label) ? world.main.write('.ultimate-workflow/full-now', '') : undefined) });
   const asked = done.calls.map((c) => ({ label: c.label, text: `${c.prompt}\n${JSON.stringify(c.schema)}` }));
   for (const [label, words] of [['a:repair-tests', ['10', '14']], ['a:attempt-1', ['12', '13', '14', '21', 'function']], ['a:attempt-3', ['11', '12', '13', '14', '21', 'function']], ['review-fix:1', ['14', '21', 'function']], ['full-suite:fix-1', ['14', '21', '25', 'function']]]) {
     const one = asked.find((c) => c.label === label);
@@ -501,10 +500,12 @@ test('rule 21: a note that the command runner copies badly is not lost', async (
   for (const [name, bad] of Object.entries(forms)) {
     const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
     let copiedBadly = 0;
+    // The decisions of the close step are one part of its line: a copy that changed them changes that part.
     const relay = (step, outputs) => outputs.map((o) => {
-      if (!/ decisions --plan /.test(o.command)) return o;
+      if (!/ card-close --plan /.test(o.command)) return o;
       copiedBadly += 1;
-      return { command: o.command, output: JSON.stringify(bad(JSON.parse(o.output))) };
+      const line = JSON.parse(o.output);
+      return { command: o.command, output: JSON.stringify({ ...line, decisions: bad(line.decisions) }) };
     });
     const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a', { decisions: choices }) } }), { relay });
     assert.strictEqual(copiedBadly, 1, name);

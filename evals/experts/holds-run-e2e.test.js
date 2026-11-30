@@ -62,9 +62,10 @@ function ready(world, result, report) {
 const cardCommits = (world, from) => world.main.git('log', '--reverse', '--format=%s', `${from}..HEAD`).split('\n').filter((l) => /^card /.test(l)).map((l) => l.split(':')[0].slice(5));
 
 /** Every note that the real decisions command gave in the run, by card. */
-const decisionNotes = (done) => done.commands.filter((c) => / decisions /.test(c.command)).flatMap((c) => {
-  assert.ok(c.json && c.json.ok === true, c.line);
-  return [...c.json.major, ...c.json.minor].map((d) => ({ card: c.label.split(':')[0], ...d }));
+const decisionNotes = (done) => done.commands.filter((c) => / (decisions|card-close) /.test(c.command)).flatMap((c) => {
+  const answer = / card-close /.test(c.command) ? c.json && c.json.decisions : c.json;
+  assert.ok(answer && answer.ok === true, c.line);
+  return [...answer.major, ...answer.minor].map((d) => ({ card: c.label.split(':')[0], ...d }));
 });
 
 /** Run the command for an environment note, as the prompt names it (rule 14). */
@@ -135,7 +136,7 @@ test('rule 21: N1 each note, warning and flag of a whole run reaches the report'
     override: (agent) => {
       if (agent.who !== 'a') return undefined;
       if (agent.role === 'write-tests') return firstPassing('a', { 'test/a.test.js': valueOf('a') })(agent);
-      if (agent.role === 'repair-tests') return stillPassing('a', 'MARK-unproven-reason the module is there already');
+      if (agent.role === 'repair-tests') return agent.writesUnproven(stillPassing('a', 'MARK-unproven-reason the module is there already'));
       if (agent.role !== 'attempt-1') return undefined;
       noteRepair(agent, 'MARK-env-repair installed the listed dependencies');
       const changed = agent.edit(A_CODE);
@@ -268,7 +269,7 @@ test('rule 7: N3 an interrupted run restarts, saves the uncommitted work and fin
     override: (agent) => {
       if (agent.who === 'a') {
         if (agent.role === 'write-tests') return firstPassing('a', { 'test/a.test.js': testOf('a', 2) })(agent);
-        if (agent.role === 'repair-tests') return stillPassing('a', 'MARK-unproven-reason');
+        if (agent.role === 'repair-tests') return agent.writesUnproven(stillPassing('a', 'MARK-unproven-reason'));
         if (agent.role !== 'attempt-1') return undefined;
         const changed = agent.edit({ 'src/a.js': 'const key = process.env.MARK_RESTART_KEY;\nmodule.exports = key ? 3 : 2;\n', 'test/base.test.js': "require('node:test')('the base', () => {});\n" });
         return h.built(agent.verify(), changed, { testEdits: [{ file: 'test/base.test.js', why: 'MARK-test-change-reason' }], decisions: [{ what: 'MARK-minor-decision: the key is read one time', major: false }] });
@@ -322,7 +323,7 @@ test('rule 11: N4 a card passes more than four distinct failures, a first-passin
       // One test of the card asks for 3, against the plan.
       // The name of the test holds the value it got, so each wrong round has other failing tests (rule 11).
       if (agent.role === 'write-tests') return firstPassing('a', { 'test/a.test.js': testOf('a', 3).replace("test('a is 3', ", "test(`a is 3, got ${require('../src/a.js')}`, ") })(agent);
-      if (agent.role === 'repair-tests') return stillPassing('a', 'MARK-unproven-reason');
+      if (agent.role === 'repair-tests') return agent.writesUnproven(stillPassing('a', 'MARK-unproven-reason'));
       const attempt = /^attempt-(\d+)$/.exec(agent.role);
       if (attempt) {
         const n = Number(attempt[1]);
@@ -447,12 +448,12 @@ test('rule 24: N6 an old test result at a card commit is retried and the run fin
   let commits = 0;
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') } }), {
     before: ({ commands }) => {
-      if (commands.some((c) => / card-commit /.test(c)) && ++commits === 1) world.main.write('src/a.js', LATER);
+      if (commands.some((c) => / card-(commit|close) /.test(c)) && ++commits === 1) world.main.write('src/a.js', LATER);
     },
     maxCalls: 100,
   });
   assert.deepStrictEqual(statuses(done.result), { a: 'committed' }, done.result.summary);
-  assert.strictEqual(done.commands.filter((c) => c.label.startsWith('a:') && / card-commit /.test(c.command)).length, 2, 'the refused commit and one retry');
+  assert.strictEqual(done.commands.filter((c) => c.label.startsWith('a:') && / card-(commit|close) /.test(c.command)).length, 2, 'the refused commit (inside the close step) and one retry');
   assert.deepStrictEqual(cardCommits(world, head), ['a']);
   assert.strictEqual(world.main.show('HEAD', 'src/a.js'), LATER);
   const report = finalReport(world, done.result);

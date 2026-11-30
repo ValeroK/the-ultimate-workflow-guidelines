@@ -212,6 +212,7 @@ function fakeAgents(w, o = {}) {
     }
     throw new Error(`unexpected agent ${call.label}`);
   };
+  fn.runsCommands = true;
   fn.tokens = 0;
   fn.seen = seen;
   fn.labels = () => seen.map((c) => c.label);
@@ -329,11 +330,11 @@ test('end-to-end: a new-feature plan runs harness, tasks, then verify, and the v
   const { result } = await runPhase(w, undefined, agents);
   assert.deepStrictEqual(result.cards.map((c) => `${c.card} ${c.status}`), ['h committed', '1 committed', 'v1 committed'], JSON.stringify(result.cards.map((c) => c.reason)));
   // The exact order of the agents that write, in the plan's order, each card's tests, code, then its commit before the next card.
-  const writers = agents.labels().filter((l) => /^(h|1|v1):(write-tests|attempt-\d+|commit)$/.test(l));
-  assert.deepStrictEqual(writers, ['h:write-tests', 'h:attempt-1', 'h:commit', '1:write-tests', '1:attempt-1', '1:commit', 'v1:write-tests', 'v1:attempt-1', 'v1:commit']);
+  const writers = agents.labels().filter((l) => /^(h|1|v1):(write-tests|attempt-\d+|close)$/.test(l));
+  assert.deepStrictEqual(writers, ['h:write-tests', 'h:attempt-1', 'h:close', '1:write-tests', '1:attempt-1', '1:close', 'v1:write-tests', 'v1:attempt-1', 'v1:close']);
   // A verify card is given the verify kind in its loop command, a task card the task kind.
-  const kinds = agents.seen.filter((c) => /:loop-\d+$/.test(c.label)).map((c) => [c.label, /--kind (\w+)/.exec(c.prompt)[1]]);
-  assert.deepStrictEqual(kinds, [['h:loop-1', 'task'], ['1:loop-1', 'task'], ['v1:loop-1', 'verify']]);
+  const kinds = agents.seen.filter((c) => /:close$/.test(c.label)).map((c) => [c.label, /--kind (\w+)/.exec(c.prompt)[1]]);
+  assert.deepStrictEqual(kinds, [['h:close', 'task'], ['1:close', 'task'], ['v1:close', 'verify']]);
 });
 
 // Each row breaks one loop command. The script must end the card as a decision, name the step that failed, and make no later agent call for the card.
@@ -344,7 +345,7 @@ const BREAKS = [
   { step: 'loop-step', label: /^1:loop-1$/, broken: () => ({ outputs: [{ command: 'loop-step', output: JSON.stringify({ ok: true, outcome: 'maybe' }) }] }) },
   { step: 'loop-note', label: /^1:note-1$/, broken: () => ({ outputs: [{ command: 'loop-note', output: JSON.stringify({ ok: false, reason: 'no log' }) }] }), wiring: true },
   { step: 'loop-note', label: /^1:note-1$/, broken: () => ({ outputs: [] }), wiring: true },
-  { step: 'git', label: /^1:commit$/, broken: () => ({ outputs: [{ command: 'card-commit', output: 'fatal: not a git repository' }] }) },
+  // A close line that is lost is read from the file card-close saved; run-fewer-runners.test.js covers it and the case of no file.
 ];
 
 for (const row of BREAKS) {
@@ -365,7 +366,7 @@ for (const row of BREAKS) {
     assert.ok(at !== -1);
     // No agent that works on the card runs after the failed step. The park and the journal are the end of the card, not later work.
     assert.ok(!agents.labels().slice(at + 1).some((l) => /^1:(write-tests|attempt|diagnose|correct-tests)/.test(l)), `no later work: ${agents.labels().slice(at + 1)}`);
-    assert.ok(!read(w.dir, 'src/add.js').includes('// ok') || row.step === 'git', 'no later round wrote code');
+    assert.ok(!read(w.dir, 'src/add.js').includes('// ok'), 'no later round wrote code');
   });
 }
 

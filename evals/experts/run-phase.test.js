@@ -24,6 +24,16 @@ const card = (name, extra = {}) => ({ name, title: `card ${name}`, paths: [`src/
 const AVAILABLE = [{ name: 'quality', agent: 'uw-expert-quality', description: 'tests', stages: ['plan', 'tests', 'review'] }];
 const baseArgs = (cards, extra = {}) => ({ plan: 'PLAN-f.md', feature: 'f', cli: 'node "/p/experts/experts.js"', base: 'abc1234', verify: 'node "/p/hooks/verify.js" --plan "PLAN-f.md"', command: 'npm test', available: AVAILABLE, expertsDir: '/p/experts', protocol: 'rules', cards, ...extra });
 
+// The commands a step carries in front of its own (the queued notes, then the status of a card that has no tests-before step) answer first.
+const withNotes = (call, r) => {
+  if (!r || !Array.isArray(r.outputs)) return r;
+  const lines = String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)/.test(l));
+  const lead = [];
+  if (lines[0] && /loop-note [^\n]*--notes-file/.test(lines[0])) lead.push({ command: '', output: '{"ok":true}' }) && lines.shift();
+  if (lines[0] && /card-status /.test(lines[0]) && !/:(tests-before|status)$/.test(call.label)) lead.push({ command: '', output: '{"ok":true}' });
+  return lead.length ? { outputs: [...lead, ...r.outputs] } : r;
+};
+
 const steps = (...lines) => ({ outputs: lines.map((l) => ({ command: '', output: typeof l === 'string' ? l : JSON.stringify(l) })) });
 
 /**
@@ -36,19 +46,28 @@ const steps = (...lines) => ({ outputs: lines.map((l) => ({ command: '', output:
 function responder(o = {}) {
   const seen = [];
   let lastFix = [];
-  const fn = async (call) => {
+  const answer = async (call) => {
     seen.push(call.label);
     const [who, role] = String(call.label).includes(':') ? call.label.split(':') : [call.label, ''];
     // A failing run is made one more time (`<tag>-again`) before anything is changed: it answers as the run before it.
     const base = who.replace(/-again$/, '');
-    if (role === 'run' && /^full-suite/.test(who)) return (o.fullRun && o.fullRun(base)) || { passed: true, failures: [], summary: 'full run passed' };
-    if (role === 'proof' && /^full-suite/.test(who)) return steps({ ok: true, current: true, passed: !(o.fullRun && o.fullRun(base).passed === false) });
+    if (role === 'run' && /^full-suite/.test(who)) {
+      // One step: the full run, its record, and once the record of the whole branch.
+      const fr = (o.fullRun && o.fullRun(base)) || { passed: true, failures: [], summary: 'full run passed' };
+      return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => {
+        if (/verify\.js/.test(l)) return { ok: fr.passed };
+        if (/full-record/.test(l)) return { ok: true, current: true, passed: fr.passed !== false, ...(fr.passed === false ? { failures: fr.failures || [], output: fr.output || '' } : {}) };
+        if (/ record --stage/.test(l)) return { stage: 'review', recorded: ['quality'], findings: 0, open: [] };
+        return { ok: true };
+      }));
+    }
     if (role === 'diagnose' && /^full-suite/.test(who)) return { cause: 'the code of this branch', signature: 'full', suggestedFix: 'fix it', confidence: 'medium', kind: 'fix' };
     // PLAN-run-faults.md, card 4: the steps around a fix. These fake runs have no tree, so what changed is what the fake fix says it edited.
     if (role === 'tree-before') return steps({ ...realTreeAnswers().before, runFiles: [], held: [] });
     if (role === 'tree-after') return steps({ ...realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
     if (role === 'tree-hold') return steps({ ...realTreeAnswers().hold, held: [] });
-    if (role === 'tests-before') return steps({ ok: true, files: 1 }, { ok: true });
+    // One answer for each command of the step: the guard's count, then ok for the rest (card-status, test-snapshot, a targeted run).
+    if (role === 'tests-before') return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => (/test-guard/.test(l) ? { ok: true, files: 1 } : { ok: true })));
     if (role === 'repair-input') return { repaired: false, summary: 'nothing to write it from' };
     if (role === 'attempt-3' && (o.red || []).includes(who)) return null;
     if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: [], before: {} });
@@ -70,24 +89,23 @@ function responder(o = {}) {
       const lane = JSON.parse(/<<<CONTENT\n([\s\S]*?)\nCONTENT>>>/.exec(call.prompt)[1]).expertLane;
       return steps({ stage: 'review', recorded: lane.ran, findings: lane.findings.length, open: [] });
     }
-    if (role === 'park') return steps({ ok: true, card: who, branch: `uw/parked/f/${who}` }, { ok: true, desktop: 'sent' });
+    if (role === 'park') return steps({ ok: true, card: who, branch: `uw/parked/f/${who}` }, { ok: true, desktop: 'sent' }, { ok: true });
     if (role === 'notify') return steps({ ok: true, desktop: 'sent' });
     if (role === 'decisions') return steps((o.decisions && o.decisions[who]) || { ok: true, card: who, major: [], minor: [] });
     if (role === 'journal') return steps({ ok: true });
     if (role === 'carry') return steps({ ok: true });
-    if (role === 'start' || (who === 'blocked' && role === 'status')) return steps(...String(call.prompt).split('\n').filter((l) => /card-status/.test(l)).map(() => ({ ok: true })));
+    if (who === 'blocked' && role === 'status') return steps(...String(call.prompt).split('\n').filter((l) => /card-status/.test(l)).map(() => ({ ok: true })));
     if (role === 'setup') return steps({ ok: true }, { ok: true, contextFile: `.ultimate-workflow/run/f/cards/${who}/context.md` });
     if (role === 'pack') return steps({ ok: true, contextFile: `.ultimate-workflow/run/f/cards/${who}/context.md` });
-    if (who === 'settle' && role === 'state') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '', ...(o.state || {}) });
+    // The state, and with one repository the prepare of the review in the same step.
+    if (who === 'settle' && role === 'state') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '', ...(o.state || {}) }, ...(/ prepare --range /.test(call.prompt) ? [{ ok: true }] : []));
     if (who === 'settle' && role === 'head') return steps({ ok: true, head: 'head1', ...(o.head || {}) });
-    if (who === 'settle' && role === 'record') return steps({ ok: true, head: 'head2', reviewed: { head: 'head2', at: 'now', open: 0 } });
-    if (who === 'settle' && role === 'hold-review') return steps({ ok: true, head: 'head2' });
     if (/^review/.test(who) && role === 'refute') return { verdicts: (o.reviewFindings || []).map((_, index) => ({ index, verdict: 'confirmed', reason: 'yes' })) };
     if (/^review/.test(who)) return { lensVerdict: 'ok', findings: role === 'correctness' ? o.reviewFindings || [] : role === 'quality' ? (o.expertFindings || []) : [] };
     if (call.label === 'harvest') return { proposals: [{ destination: 'gotcha', path: 'AGENTS.md', text: '- Beware x.', source: 'card 1', rationale: 'r' }], discarded: [] };
-    if (role === 'branch') return steps({ ok: true, branch: 'uw/harvest/f', commits: ['h1'] });
     throw new Error(`unexpected agent ${call.label}`);
   };
+  const fn = async (call) => withNotes(call, await answer(call));
   fn.seen = seen;
   fn.fixed = (answer) => {
     lastFix = (answer && answer.filesChanged) || [];
@@ -101,7 +119,8 @@ const run = (args, respond) => loadWorkflow(RUN)(args, respond);
 test('a card that stays red is parked, an independent card after it is committed, and a card that depends on it is blocked', async () => {
   const cards = [card('1'), card('2'), card('3'), card('4', { depends: ['2'] })];
   const r = responder({ red: ['2'] });
-  const { result } = await run(baseArgs(cards), r);
+  const calls = [];
+  const { result } = await run(baseArgs(cards), async (c) => { calls.push(c); return r(c); });
   assert.equal(result.ok, true, JSON.stringify(result));
   const by = Object.fromEntries(result.cards.map((c) => [c.card, c]));
   assert.equal(by['1'].status, 'committed');
@@ -114,7 +133,9 @@ test('a card that stays red is parked, an independent card after it is committed
   assert.deepStrictEqual(result.counts, { committed: 2, parked: 1, blocked: 1 });
   assert.ok(!r.seen.some((l) => l.startsWith('4:')), 'no agent ran for the blocked card');
   assert.ok(r.seen.indexOf('2:park') < r.seen.indexOf('3:write-tests'), 'card 3 started after card 2 was parked');
-  assert.ok(r.seen.includes('2:journal'), 'a parked card writes its journal lines too');
+  assert.ok(!r.seen.some((l) => /:journal$/.test(l)), 'no agent writes the journal');
+  assert.match(calls.find((c) => c.label === '2:park').prompt, /journal add --feature f --card 2 --status parked --from "\.ultimate-workflow\/run\/f\/cards\/2\/journal\.txt" --lessons-file "\.ultimate-workflow\/run\/f\/cards\/2\/lessons\.txt" --compact/);
+  assert.match(written(calls.find((c) => c.label === '2:park').prompt, 'cards/2/journal.txt'), /^parked: not green: Verification failed 3 times/);
 });
 
 test('a card waits for its dependency even when the plan lists it first', async () => {
@@ -157,30 +178,31 @@ const statusOf = (calls, label) => {
   return c ? (/card-status [^\n]*--status "([^"]+)"/.exec(c.prompt) || [])[1] : undefined;
 };
 
-test('the plan shows each card running before any work, then committed, parked or blocked', async () => {
+test('the plan shows each card running before any code, then committed, parked or blocked', async () => {
   const calls = [];
   const base = responder({ red: ['2'] });
   const r = async (c) => { calls.push(c); return base(c); };
   const { result } = await run(baseArgs([card('1'), card('2'), card('3', { depends: ['2'] })]), r);
-  assert.equal(statusOf(calls, '1:start'), 'running');
-  assert.ok(base.seen.indexOf('1:start') < base.seen.indexOf('1:write-tests'), 'running is written before the tests');
+  assert.equal(statusOf(calls, '1:tests-before'), 'running');
+  assert.ok(base.seen.indexOf('1:write-tests') < base.seen.indexOf('1:tests-before') && base.seen.indexOf('1:tests-before') < base.seen.indexOf('1:attempt-1'), 'running is written with the tests-before step, before the code');
+  assert.ok(!base.seen.includes('1:start'), 'no step of its own');
   assert.doesNotMatch(calls.find((c) => c.label === '1:commit').prompt, /--fixed-round/, 'there is no fix round any more');
   assert.equal(result.cards.find((c) => c.card === '2').status, 'parked');
   assert.match(calls.find((c) => c.label === '2:park').prompt, /experts\.js" park /, 'parked is written by the park command');
   assert.equal(statusOf(calls, 'blocked:status'), 'blocked by 2');
 });
 
-test('a run that dies inside a card leaves it at running: nothing after the start step', async () => {
+test('a run that dies inside a card leaves it at running: nothing after the tests-before step', async () => {
   const calls = [];
   const base = responder();
   const r = async (c) => {
     calls.push(c);
-    if (c.label === '1:write-tests') throw new Error('the session ended');
+    if (c.label === '1:attempt-1') throw new Error('the session ended');
     return base(c);
   };
   await assert.rejects(run(baseArgs([card('1')]), r));
-  assert.equal(statusOf(calls, '1:start'), 'running');
-  assert.ok(!calls.some((c) => /card-status|card-commit|park /.test(c.prompt) && c.label !== '1:start'), 'no later status overwrote running');
+  assert.equal(statusOf(calls, '1:tests-before'), 'running');
+  assert.ok(!calls.some((c) => /card-status|card-commit|park /.test(c.prompt) && c.label !== '1:tests-before'), 'no later status overwrote running');
 });
 
 test('a resumed card shows running (resumed)', async () => {
@@ -188,7 +210,7 @@ test('a resumed card shows running (resumed)', async () => {
   const base = responder();
   const r = async (c) => { calls.push(c); return base(c); };
   await run(baseArgs([card('1')], { resume: { card: '1', reason: 'try again', testFiles: ['test/1.test.js'] } }), r);
-  assert.equal(statusOf(calls, '1:start'), 'running (resumed)');
+  assert.equal(statusOf(calls, '1:tests-before'), 'running (resumed)');
 });
 
 // Major decisions the plan does not state, and the notices (2026-11-09).
@@ -208,7 +230,8 @@ test('an unplanned dependency holds the card as needs-decision, tells the user, 
   assert.equal(result.cards.find((c) => c.card === '2').status, 'committed', 'an independent card goes on');
   assert.equal(result.cards.find((c) => c.card === '3').status, 'blocked');
   assert.match(calls.find((c) => c.label === 'blocked:status').prompt, /notify [^\n]*--kind blocked --reason "1 card is blocked: 3 behind 1" --action "settle 1 first: [^\n]*--resume 1 --accept/);
-  assert.match(calls.find((c) => c.label === 'finished:notify').prompt, /--kind finished/);
+  assert.ok(!calls.some((c) => c.label === 'finished:notify'), 'run-finish sends the finished notice');
+  assert.match(result.finish.notice.reason, /1 needs-decision, 1 committed, 1 blocked.*needs a decision: 1; blocked: 3/);
 });
 
 test('a planned dependency (or a minor choice) is committed, the minor choice on record', async () => {
@@ -328,7 +351,7 @@ test('every command a run agent is given carries the user\'s authority and the o
   for (const c of calls.filter((x) => /:(scope|commit|park|journal)$/.test(x.label))) {
     assert.match(c.prompt, /the user started \/ultimate-workflow:feature for PLAN-f\.md/, c.label);
   }
-  assert.match(calls.find((c) => c.label === '1:commit').prompt, /card-commit --plan "PLAN-f\.md" --card 1 --feature f/);
+  assert.match(calls.find((c) => c.label === '1:commit').prompt, /card-close --plan "PLAN-f\.md" --card 1 --feature f/);
   assert.match(calls.find((c) => c.label === 'review:quality').prompt, /SKILLS for this change \(test-craft\)[\s\S]*TEST CRAFT BODY/);
   assert.match(calls.find((c) => c.label === '1:attempt-1').prompt, /STANDING BRIEF[\s\S]*TEST CRAFT BODY/);
   assert.match(calls.find((c) => c.label === '1:attempt-1').prompt, /context pack \.ultimate-workflow\/run\/f\/cards\/1\/context\.md/);
@@ -336,7 +359,9 @@ test('every command a run agent is given carries the user\'s authority and the o
 
 test('the result names the harvest branch and the counts, and missing inputs stop before any agent', async () => {
   const { result } = await run(baseArgs([card('1')]), responder());
-  assert.equal(result.harvest.branch, 'uw/harvest/f');
+  // The harvest branch is made by run-finish from these proposals.
+  assert.equal(result.harvest.ran, true);
+  assert.equal(result.finish.proposals.length, 1);
   assert.equal(result.branch, 'uw/run/f');
   assert.match(result.summary, /^1 committed, 0 parked, 0 blocked/);
   const none = responder();
@@ -499,11 +524,16 @@ experts: [quality, security]
 // --- settle-first (PLAN-run-fixes.md, card settle-first, tests 46 to 50) -----------------------------
 // The review, the fix-up cards, the findings card and the harvest wait until no card is parked,
 // needs-decision, blocked or not started. The recorded state of the run (the HEAD the review covered
-// and the harvest branch) is read by the step settle:state and written by settle:record.
+// and the harvest branch) is read by the step settle:state and written by run-finish, from the result's `finish`.
 
 const WAITING = /waiting for [^;]*; they run once, on the resume that settles them/;
 const waitingLabels = (labels) => labels.filter((l) => /^(review:|harvest|fixup|findings)/.test(l));
-const recordCalls = (calls) => calls.filter((c) => c.label === 'settle:record');
+/** What run-finish records in run.json for a result: the review, and the harvest (its proposals go to a branch, then it is recorded). */
+const recordsOf = (result) => {
+  const review = result.finish.record.review === true;
+  const harvest = Array.isArray(result.finish.proposals);
+  return review || harvest ? [{ review, harvest }] : [];
+};
 const LENS_LABEL = /^review:(correctness|simplicity|surgical-scope|test-coverage)$/;
 
 test('46: with one card parked there is no review, no fix-up card and no harvest', async () => {
@@ -523,7 +553,7 @@ test('46: with one card parked there is no review, no fix-up card and no harvest
   assert.match(result.harvest.reason, /waiting for 1(?![\w-])/);
   const text = JSON.stringify(result);
   assert.ok(text.includes('/ultimate-workflow:review') && text.includes('/ultimate-workflow:harvest'), 'the commands to run them by hand');
-  assert.equal(recordCalls(calls).length, 0, 'nothing ran, so run.json records no review and no harvest branch');
+  assert.equal(recordsOf(result).length, 0, 'nothing ran, so run.json records no review and no harvest branch');
   assert.equal(result.reviewed, null, 'a parked card means the branch was not reviewed');
   assert.match(result.reviewedText, /^NOT REVIEWED: waiting for 1(?![\w-])/);
   assert.match(result.summary, /NOT REVIEWED/);
@@ -544,7 +574,7 @@ test('47: a card that is blocked, needs a decision, was not started, holds the r
     assert.ok(!labels.some((l) => /^harvest/.test(l)), `${t.name}: no harvest: ${labels.join(' ')}`);
     assert.equal(result.harvest.ran, false, t.name);
     for (const w of t.waits) assert.match(result.harvest.reason, new RegExp(`waiting for [^;]*(?<![\\w-])${w}(?![\\w-])`), `${t.name}: ${result.harvest.reason}`);
-    assert.ok(recordCalls(calls).every((c) => !/--harvest-branch/.test(c.prompt)), `${t.name}: run.json records no harvest branch`);
+    assert.strictEqual(result.finish.proposals, null, `${t.name}: no harvest branch is made`);
     assert.deepStrictEqual(waitingLabels(labels), [], t.name);
   }
 });
@@ -557,11 +587,9 @@ test('48: with every card committed each review lens and the harvest run exactly
   for (const lens of ['correctness', 'simplicity', 'surgical-scope', 'test-coverage']) assert.equal(labels.filter((l) => l === `review:${lens}`).length, 1, lens);
   assert.equal(labels.filter((l) => l === 'harvest').length, 1);
   assert.equal(labels.filter((l) => l === 'settle:state').length, 1);
-  const rec = recordCalls(calls);
-  assert.equal(rec.length, 1, 'one record step');
-  assert.match(rec[0].prompt, /run-state [^\n]*--record/);
-  assert.match(rec[0].prompt, /--harvest-branch uw\/harvest\/f/);
-  assert.ok(labels.indexOf('harvest:branch') < labels.indexOf('settle:record'), 'recorded after the harvest branch was made');
+  assert.ok(!labels.some((l) => /^(harvest:branch|settle:record)$/.test(l)), 'run-finish makes the branch and the record');
+  assert.deepStrictEqual(recordsOf(result), [{ review: true, harvest: true }], 'one record of both');
+  assert.equal(result.finish.proposals.length, 1);
   assert.equal(result.harvest.ran, true);
 });
 
@@ -582,7 +610,7 @@ test('50: a later settling resume reviews the whole branch again only when a car
   const callsA = [];
   const outA = await run(baseArgs([card('1', { committed: true })]), async (c) => { callsA.push(c); return a(c); });
   assert.deepStrictEqual(waitingLabels(labelsOf(callsA)), [], 'no review, no harvest: ' + labelsOf(callsA).join(' '));
-  assert.equal(recordCalls(callsA).length, 0);
+  assert.equal(recordsOf(outA.result).length, 0);
   assert.equal(outA.result.review.ran, false);
   assert.equal(outA.result.harvest.ran, false);
   // (b) a card was committed on this resume
@@ -596,9 +624,7 @@ test('50: a later settling resume reviews the whole branch again only when a car
     assert.ok(!c.prompt.includes('r1..HEAD'), `${c.label} does not start at the earlier review`);
   }
   assert.equal(labelsOf(callsB).filter((l) => l === 'harvest').length, 1);
-  const rec = recordCalls(callsB);
-  assert.equal(rec.length, 1);
-  assert.match(rec[0].prompt, /run-state [^\n]*--record/);
+  assert.deepStrictEqual(recordsOf(outB.result), [{ review: true, harvest: true }]);
   assert.equal(outB.result.review.range, 'abc1234..HEAD');
 });
 
@@ -610,9 +636,7 @@ test('55: a review that ran is recorded even when a fix of it needs a decision',
   const { result } = await run(baseArgs([card('a')]), r);
   assert.equal(result.review.ran, true);
   assert.equal(result.review.fixed.length, 0, 'a fix that needs a decision is not counted as fixed');
-  const rec = recordCalls(r.calls);
-  assert.equal(rec.length, 1, 'the review is on record');
-  assert.match(rec[0].prompt, /run-state [^\n]*--record/);
+  assert.equal(recordsOf(result).length, 1, 'what ran is on record');
 });
 
 test('57: the review and the harvest are recorded apart, so the half that failed is run again and the other is not', async () => {
@@ -622,10 +646,7 @@ test('57: the review and the harvest are recorded apart, so the half that failed
   const outA = await run(baseArgs([card('1')]), async (c) => { callsA.push(c); return c.label === 'harvest' ? null : a(c); });
   assert.equal(outA.result.review.ran, true);
   assert.equal(outA.result.harvest.ran, false);
-  const recA = recordCalls(callsA);
-  assert.equal(recA.length, 1);
-  assert.match(recA[0].prompt, /run-state [^\n]*--record[^\n]*--review/);
-  assert.ok(!/--harvest(?!-branch)/.test(recA[0].prompt), 'a harvest that did not run is not recorded: ' + recA[0].prompt);
+  assert.deepStrictEqual(recordsOf(outA.result), [{ review: true, harvest: false }], 'a harvest that did not run is not recorded');
   // (b) the resume after it: the review covered this HEAD, the harvest did not
   const b = responder({ state: { head: 'h2', reviewedHead: 'h2', harvestedHead: '' } });
   const callsB = [];
@@ -634,10 +655,7 @@ test('57: the review and the harvest are recorded apart, so the half that failed
   assert.equal(labelsOf(callsB).filter((l) => l === 'harvest').length, 1, 'the harvest is run again');
   assert.equal(outB.result.review.ran, false);
   assert.equal(outB.result.harvest.ran, true);
-  const recB = recordCalls(callsB);
-  assert.equal(recB.length, 1);
-  assert.match(recB[0].prompt, /run-state [^\n]*--record[^\n]*--harvest(?!-branch)/);
-  assert.ok(!/--review/.test(recB[0].prompt), 'the review did not run, so its head is not moved: ' + recB[0].prompt);
+  assert.deepStrictEqual(recordsOf(outB.result), [{ review: false, harvest: true }], 'the review did not run, so its head is not moved');
   // (c) the other way round: the harvest covered this HEAD, the review did not
   const c3 = responder({ state: { head: 'h2', reviewedHead: 'r1', harvestedHead: 'h2' } });
   const callsC = [];
@@ -645,21 +663,7 @@ test('57: the review and the harvest are recorded apart, so the half that failed
   assert.equal(callsC.filter((c) => LENS_LABEL.test(c.label)).length, 4, 'the review is run again');
   assert.equal(labelsOf(callsC).filter((l) => l === 'harvest').length, 0, 'no second harvest');
   assert.equal(outC.result.review.range, 'abc1234..HEAD');
-  const recC = recordCalls(callsC);
-  assert.equal(recC.length, 1);
-  assert.match(recC[0].prompt, /--review/);
-  assert.ok(!/--harvest(?!-branch)/.test(recC[0].prompt), recC[0].prompt);
-});
-
-test('57b: a harvest whose branch step failed is not recorded as done', async () => {
-  const base = responder();
-  const calls = [];
-  const { result } = await run(baseArgs([card('1')]), async (c) => { calls.push(c); return c.label === 'harvest:branch' ? steps({ ok: false, reason: 'boom' }) : base(c); });
-  assert.equal(result.harvest.error, 'boom');
-  const rec = recordCalls(calls);
-  assert.equal(rec.length, 1, 'the review is still recorded');
-  assert.match(rec[0].prompt, /--review/);
-  assert.ok(!/--harvest(?!-branch)/.test(rec[0].prompt), rec[0].prompt);
+  assert.deepStrictEqual(recordsOf(outC.result), [{ review: true, harvest: false }]);
 });
 
 test('harvest-name 53: a second harvest is told the open uw/harvest/<f>* branches and to drop what they hold', async () => {
@@ -686,10 +690,7 @@ test('58: a fix of this run\'s review is harvested, though the harvest covered t
   assert.ok(!result.cards.some((c) => /^fixup/.test(c.card)), 'no fix-up card');
   assert.equal(labelsOf(r.calls).filter((l) => l === 'harvest').length, 1, 'the fix commit is harvested');
   assert.equal(result.harvest.ran, true);
-  const rec = recordCalls(r.calls);
-  assert.equal(rec.length, 1);
-  assert.match(rec[0].prompt, /--review/);
-  assert.match(rec[0].prompt, /--harvest(?!-branch)/);
+  assert.deepStrictEqual(recordsOf(result), [{ review: true, harvest: true }]);
 });
 
 test('59: a review with a lens that returned nothing is not recorded as covering the head, so the next resume reviews the range again', async () => {
@@ -701,10 +702,7 @@ test('59: a review with a lens that returned nothing is not recorded as covering
   assert.equal(result.reviewed, null);
   assert.match(result.reviewedText, /^NOT REVIEWED: simplicity returned nothing, also on the retry/);
   assert.equal(result.harvest.ran, true);
-  const rec = recordCalls(calls);
-  assert.equal(rec.length, 1, 'the harvest is still recorded');
-  assert.match(rec[0].prompt, /--harvest(?!-branch)/);
-  assert.ok(!/--review/.test(rec[0].prompt), 'an incomplete review does not move the reviewed head: ' + rec[0].prompt);
+  assert.deepStrictEqual(recordsOf(result), [{ review: false, harvest: true }], 'the harvest is still recorded; an incomplete review does not move the reviewed head');
 });
 
 // --- reasons (PLAN-run-fixes.md, card reasons, test 58 and the expert case) -------------------------
@@ -762,12 +760,8 @@ test('one-notice 63: a run with two parked cards, blocked cards and a stop sends
   const cards = [card('p1'), card('p2'), card('b1', { depends: ['p1'] }), card('b2', { depends: ['p2'] }), card('later')];
   const { result } = await run(baseArgs(cards), async (c) => { calls.push(c); return base(c); });
   assert.ok(result.stopped, 'the run stopped');
-  const finished = calls.filter((c) => /notify [^\n]*--kind finished/.test(c.prompt));
-  assert.equal(finished.length, 1, 'exactly one step sends the finished notice');
-  assert.equal(commandLinesOf(calls).filter((l) => /--kind finished/.test(l)).length, 1, 'exactly one command line');
-  const line = commandLinesOf(finished).find((l) => /--kind finished/.test(l));
-  assert.match(line, /--reason-file/);
-  const text = /<<<CONTENT\n([\s\S]*?)\nCONTENT>>>/.exec(finished[0].prompt)[1];
+  assert.ok(!calls.some((c) => /--kind finished/.test(c.prompt)), 'no step sends the finished notice: run-finish does, once');
+  const text = result.finish.notice.reason;
   for (const name of ['p1', 'p2']) assert.match(text, new RegExp(`parked: [^;]*\\b${name}\\b`), `${name} is named as parked: ${text}`);
   for (const name of ['b1', 'b2']) assert.match(text, new RegExp(`blocked: [^;]*\\b${name}\\b`), `${name} is named as blocked: ${text}`);
   assert.match(text, /stopped/);
@@ -777,7 +771,7 @@ test('one-notice 63: a run with two parked cards, blocked cards and a stop sends
 
 test('a run-state read that fails stops the settle step: no findings card, review or harvest, nothing written, and the result says why', async () => {
   const stuck = { file: 'docs/x.md', line: 2, what: 'stale doc', howItFails: 'misleads', confidence: 'low' };
-  for (const [name, answer] of [['ok: false', steps({ ok: false, reason: 'run.json is not JSON' })], ['nothing', null]]) {
+  for (const [name, answer] of [['ok: false', steps({ ok: false, reason: 'run.json is not JSON' }, { ok: true })], ['nothing', null]]) {
     const calls = [];
     const base = responder({ findings: { 1: [stuck] } });
     const { result } = await run(baseArgs([card('1')]), async (c) => { calls.push(c); return /^settle:state(:again)?$/.test(c.label) ? answer : base(c); });
@@ -786,7 +780,7 @@ test('a run-state read that fails stops the settle step: no findings card, revie
     assert.equal(labels.includes('settle:state:again'), name === 'nothing', name);
     assert.deepStrictEqual(waitingLabels(labels), [], `${name}: ${labels.join(' ')}`);
     assert.ok(!labels.includes('settle:findings'), `${name}: the saved findings are not overwritten`);
-    assert.equal(recordCalls(calls).length, 0, `${name}: nothing is recorded`);
+    assert.equal(recordsOf(result).length, 0, `${name}: nothing is recorded`);
     assert.equal(result.review.ran, false);
     assert.match(result.review.reason, /the run state could not be read/, name);
     assert.match(result.harvest.reason, /the run state could not be read/, name);
@@ -837,7 +831,7 @@ test('one review: a card makes no recheck, expert, refute or record call; its st
   const { result } = await run(baseArgs([card('1'), card('2')], { planExperts: ['quality'] }), r);
   const perCard = r.seen.filter((l) => /^[12]:/.test(l));
   for (const l of perCard) assert.ok(!/:(recheck|quality|refute|record|prepare|fix-round|carry)/.test(l), `no per-card experts step: ${l}`);
-  assert.deepStrictEqual(perCard.filter((l) => /^1:/.test(l)), ['1:start', '1:write-tests', '1:tests-before', '1:attempt-1', '1:loop-1', '1:decisions', '1:commit', '1:journal']);
+  assert.deepStrictEqual(perCard.filter((l) => /^1:/.test(l)), ['1:write-tests', '1:tests-before', '1:attempt-1', '1:loop-1', '1:decisions', '1:commit']);
   assert.equal(result.counts.committed, 2);
 });
 
@@ -847,7 +841,7 @@ test('one review: after the last card the whole branch is reviewed once, experts
   const seen = r.seen;
   const lenses = ['review:correctness', 'review:simplicity', 'review:surgical-scope', 'review:test-coverage'];
   for (const l of [...lenses, 'review:recheck', 'review:quality']) assert.equal(seen.filter((x) => x === l).length, 1, l);
-  assert.ok(seen.indexOf('2:commit') < seen.indexOf('review:prepare') && seen.indexOf('review:prepare') < seen.indexOf('review:recheck'));
+  assert.ok(seen.indexOf('2:commit') < seen.indexOf('settle:state') && seen.indexOf('settle:state') < seen.indexOf('review:recheck'));
   assert.ok(seen.indexOf('review:quality') < seen.indexOf('review:record') && seen.indexOf('review:record') < seen.indexOf('harvest'));
   assert.equal(result.review.range, 'abc1234..HEAD');
   assert.equal(result.expertLanes.length, 1, "one lane, the review's, for the ledger");
@@ -858,14 +852,14 @@ test('one review: the review is recorded with run.json, and the result, the noti
   const calls = [];
   const base = responder({ reviewFindings: [{ file: 'src/1/y.js', line: 1, what: 'style', howItFails: 'n/a', confidence: 'low' }] });
   const { result } = await run(baseArgs([card('1')]), async (c) => { calls.push(c); return base(c); });
-  assert.match(calls.find((c) => c.label === 'settle:record').prompt, /run-state [^\n]*--record --review --open 1/, 'one low finding is open');
-  assert.deepStrictEqual(result.reviewed, { head: 'head2', open: 1, ranges: ['abc1234..head1'] });
-  assert.equal(result.reviewedText, 'Reviewed by the experts at head2: 1 finding open');
-  assert.match(result.summary, /Reviewed by the experts at head2: 1 finding open/);
-  const finished = calls.find((c) => c.label === 'finished:notify');
-  assert.match(finished.prompt, /Reviewed by the experts at head2: 1 finding open/);
-  assert.match(finished.prompt, /--action-file "\.ultimate-workflow\/run\/f\/finished-action\.txt"/);
-  assert.equal(written(finished.prompt, 'finished-action.txt'), 'read the report (1 finding open), then merge uw/run/f; before merging: node "/p/experts/experts.js" check --range abc1234..head1');
+  // The head of the record is the one run-finish writes: the result holds a mark for it.
+  assert.deepStrictEqual(result.finish.record, { review: true, open: 1 }, 'one low finding is open');
+  assert.deepStrictEqual(result.reviewed, { head: '@@HEAD@@', open: 1, ranges: ['abc1234..head1'] });
+  assert.equal(result.reviewedText, 'Reviewed by the experts at @@HEAD@@: 1 finding open');
+  assert.match(result.summary, /Reviewed by the experts at @@HEAD@@: 1 finding open/);
+  assert.ok(!calls.some((c) => c.label === 'finished:notify'));
+  assert.match(result.finish.notice.reason, /Reviewed by the experts at @@HEAD@@: 1 finding open/);
+  assert.equal(result.finish.notice.action, 'read the report (1 finding open), then merge uw/run/f; before merging: node "/p/experts/experts.js" check --range abc1234..head1');
 });
 
 test('one review: a confirmed finding is fixed in the loop, then ONE experts-only check covers the fix, with no second fix round', async () => {
@@ -879,8 +873,11 @@ test('one review: a confirmed finding is fixed in the loop, then ONE experts-onl
   assert.ok(!seen.some((l) => /^review-fixups:(correctness|simplicity|surgical-scope|test-coverage)$/.test(l)), 'only the experts');
   assert.equal(result.fixupReview.ran, true);
   assert.equal(result.fixupReview.range, 'head1..HEAD');
-  assert.deepStrictEqual(result.reviewed, { head: 'head2', open: 0, ranges: ['abc1234..head2'] }, 'the one finding was fixed in the loop; one range covers the whole branch');
-  assert.ok(seen.indexOf('review-fixups:record') < seen.indexOf('review-final:prepare') && seen.indexOf('review-final:prepare') < seen.indexOf('review-final:record'), 'then one record of the whole branch');
+  assert.deepStrictEqual(result.reviewed, { head: '@@HEAD@@', open: 0, ranges: ['abc1234..@@HEAD@@'] }, 'the one finding was fixed in the loop; one range covers the whole branch');
+  // The full run is made after the check of the fix, and its step also prepares and records the whole branch.
+  assert.ok(seen.indexOf('review-fixups:record') < seen.indexOf('full-suite:run'), 'then one record of the whole branch');
+  assert.ok(!seen.some((l) => /^review-final:/.test(l)), 'in the step of the full run, not a step of its own');
+  assert.match(r.calls.find((c) => c.label === 'full-suite:run').prompt, / prepare --range "abc1234\.\.HEAD" [^\n]* && node "\/p\/experts\/experts\.js" record --stage review --result "[^"]*review-final-lane\.json"/);
   assert.deepStrictEqual(result.expertLanes.map((l) => l.card), ['review', 'review-fixups']);
 });
 
@@ -890,16 +887,15 @@ test('one review: an expert that returns nothing is asked once more; after two n
   const calls1 = [];
   const a = await run(baseArgs([card('1')], { planExperts: ['quality'] }), async (c) => { calls1.push(c); return c.label === 'review:quality' && n++ === 0 ? null : once(c); });
   assert.ok(labelsOf(calls1).includes('review:quality:retry'));
-  assert.equal(a.result.reviewedText, 'Reviewed by the experts at head2: 0 findings open');
+  assert.equal(a.result.reviewedText, 'Reviewed by the experts at @@HEAD@@: 0 findings open');
   const twice = responder();
   const calls2 = [];
   const b = await run(baseArgs([card('1')], { planExperts: ['quality'] }), async (c) => { calls2.push(c); return c.label.startsWith('review:quality') ? null : twice(c); });
   assert.equal(b.result.reviewed, null);
   assert.match(b.result.reviewedText, /^NOT REVIEWED: quality returned nothing, also on the retry/);
-  assert.equal(recordCalls(calls2).filter((c) => /--review/.test(c.prompt)).length, 0, 'an incomplete review does not move the reviewed head');
-  const finished = calls2.find((c) => c.label === 'finished:notify');
-  assert.match(written(finished.prompt, 'finished-action.txt'), /^do not merge yet: NOT REVIEWED/);
-  assert.doesNotMatch(finished.prompt, /then merge uw\/run/);
+  assert.equal(b.result.finish.record.review, false, 'an incomplete review does not move the reviewed head');
+  assert.match(b.result.finish.notice.action, /^do not merge yet: NOT REVIEWED/);
+  assert.doesNotMatch(JSON.stringify(b.result.finish.notice), /then merge uw\/run/);
 });
 
 test('one review: a parked card means NOT REVIEWED with its reason and the card as the action; a settling resume runs the review then', async () => {
@@ -908,10 +904,10 @@ test('one review: a parked card means NOT REVIEWED with its reason and the card 
   const { result } = await run(baseArgs([card('1'), card('2')]), async (c) => { calls.push(c); return base(c); });
   assert.equal(result.review.ran, false);
   assert.match(result.reviewedText, /^NOT REVIEWED: waiting for 1/);
-  assert.equal(written(calls.find((c) => c.label === 'finished:notify').prompt, 'finished-action.txt'), 'settle 1: the report lists the command for each', 'a held card is the action; no merge advice');
+  assert.equal(result.finish.notice.action, 'settle 1: the report lists the command for each', 'a held card is the action; no merge advice');
   const b2 = responder();
   const out = await run(baseArgs([card('1', { committed: true }), card('2', { committed: true })]), b2);
-  assert.equal(out.result.reviewed.head, 'head2');
+  assert.equal(out.result.reviewed.head, '@@HEAD@@');
   assert.ok(b2.seen.includes('review:correctness'), 'the review runs on the resume that settles the cards');
 });
 

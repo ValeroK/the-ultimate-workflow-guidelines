@@ -332,9 +332,10 @@ function agent(calls) {
   return async (call) => {
     calls.push(call);
     const [who, role] = String(call.label).includes(':') ? call.label.split(':') : [call.label, ''];
-    if (role === 'run' && /^full-suite/.test(who)) return { passed: true, failures: [], summary: 'full run passed' };
-    if (role === 'proof' && /^full-suite/.test(who)) return steps({ ok: true, current: true, passed: true });
-    if (role === 'tests-before') return steps({ ok: true, files: 1 }, { ok: true });
+    // The full run and its records in one step: a passing run.
+    if (role === 'run' && /^full-suite/.test(who)) return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. /.test(l)).map((l) => (/full-record/.test(l) ? { ok: true, current: true, passed: true } : { ok: true })));
+    // One answer for each command of the step: the guard's count, then ok for the rest (card-status, test-snapshot, a targeted run).
+    if (role === 'tests-before') return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => (/test-guard/.test(l) ? { ok: true, files: 1 } : { ok: true })));
     if (role === 'tests-kept') return steps({ ok: true, kept: true, problems: [], changed: [], before: {} });
     if (role === 'write-tests') return { filesWritten: [`test/${who}.test.js`], testsFailAsExpected: true, summary: 'red' };
     if (/^attempt-/.test(role)) return { green: true, fullSuiteGreen: true, filesChanged: [`src/${who}/x.js`], summary: 'done' };
@@ -346,7 +347,6 @@ function agent(calls) {
     if (role === 'recheck') return { experts: [] };
     if (role === 'commit') return steps({ ok: true, card: who, commit: `c-${who}`, files: 1, handoff: 'h', missingClaims: [] });
     if (role === 'decisions') return steps({ ok: true, card: who, major: [], minor: [] });
-    if (role === 'start') return steps(...String(call.prompt).split('\n').filter((l) => /card-status/.test(l)).map(() => ({ ok: true })));
     if (role === 'journal' || role === 'carry') return steps({ ok: true });
     if (who === 'settle') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '' });
     if (who === 'review') return { lensVerdict: 'ok', findings: [] };
@@ -359,17 +359,15 @@ function agent(calls) {
 const run = (a, respond) => loadWorkflow(RUN)(a, respond);
 const budgetNotices = (calls) => calls.filter((c) => /--kind over-budget/.test(c.prompt));
 
-test('a card whose required entries alone are over budget sends one notice naming the card and the size, and goes on', async () => {
+test('a card whose required entries alone are over budget is no step of the run: run-start sent the notice, and the card goes on', async () => {
   const calls = [];
   const over = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 16000, budget: 15000, overBudget: true };
   const { result } = await run(args([card('1', { preflight: over }), card('2')]), agent(calls));
-  const notices = budgetNotices(calls);
-  assert.equal(notices.length, 1, notices.map((c) => c.label).join(','));
-  assert.match(notices[0].prompt, /--card 1\b/);
-  assert.match(notices[0].prompt, /16000/);
+  assert.deepStrictEqual(budgetNotices(calls).map((c) => c.label), []);
   const by = Object.fromEntries(result.cards.map((c) => [c.card, c]));
   assert.equal(by['1'].status, 'committed', 'no park for the size');
   assert.equal(by['2'].status, 'committed');
+  assert.deepStrictEqual(by['1'].pack, { tokens: 16000, budget: 15000 });
 });
 
 test('a card within budget sends no notice, and each card entry carries its pack size', async () => {

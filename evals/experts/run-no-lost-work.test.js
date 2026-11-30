@@ -612,7 +612,6 @@ test('the build prompts do not call a needed deletion or a file outside the card
       return agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
     },
     override: (agent) => {
-      if (agent.label === 'full-suite:run') agent.world.main.write('.ultimate-workflow/full-red', '');
       if (agent.role === 'diagnose' || /:diagnose/.test(agent.label)) return { cause: 'the value', signature: agent.label, suggestedFix: 'set the value', confidence: 'high', kind: 'fix' };
       // The review fix leaves the whole-project test red; the full-suite fix makes it green.
       if (agent.label.startsWith('review-fix:') && /^review-fix:\d+$/.test(agent.label)) {
@@ -621,7 +620,7 @@ test('the build prompts do not call a needed deletion or a file outside the card
       }
       return undefined;
     },
-  }));
+  }), { before: (step) => (step.label === 'full-suite:run' ? world.main.write('.ultimate-workflow/full-red', '') : undefined) });
   const builders = done.calls.filter((c) => /^a:attempt-\d+$|^review-fix:\d+$|^full-suite:fix-\d+$/.test(c.label));
   const labels = builders.map((c) => c.label);
   for (const want of [/^a:attempt-1$/, /^a:attempt-2$/, /^review-fix:1$/, /^full-suite:fix-\d+$/]) assert.ok(labels.some((l) => want.test(l)), `no ${want} in ${done.labels().join(' ')}`);

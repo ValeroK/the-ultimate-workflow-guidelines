@@ -97,7 +97,7 @@ Until 4.1.1, every check asked for the whole suite, so a one-line change waited 
 | A manifest or lockfile, compiler or test-runner config, test setup, CI file, a path in `full_suite_paths`, or more than 20 files changed | The full suite |
 | The end of a build | The full suite, once (`verify.js --full`); the build's round is green only if it passed |
 | A card of the unattended run | The related tests only; the card is committed on a passing related run of exactly its changes |
-| The unattended run, after its review and the review fixes | The full suite, once. A failing run is made one more time, then fixed in the loop with no file limit; each extra file is listed with its reason and a review checks the fix. A run with red tests or uncommitted repairs is never shown as ready |
+| The unattended run, after its review and the review fixes | The full suite, once, in one step with the read of its record (the verdict). A failing run is made one more time, then fixed in the loop with no file limit; each extra file is listed with its reason and a review checks the fix. A run with red tests or uncommitted repairs is never shown as ready |
 | Before a commit by hand | A warning when no passing full run exists at the current fingerprint of the changes |
 | Only documentation changed | Nothing |
 

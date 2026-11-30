@@ -95,6 +95,9 @@ for (const [key, value] of [['implementerModel', IMPLEMENTER_MODEL], ['diagnoser
 // code. A build gives `flags` (a test that is not proven, a dispute about a test) and `testReasons`.
 const ROUND_CAP = 3
 
+// What the cards after this one must know: the implementer writes it to a file of the card, and the run puts it in the journal.
+const LESSONS_TEXT = 'At most 10 short lines for the cards after this one, from what you saw and not from what you meant to do: what tripped you up, conventions found in the code, decisions later cards must respect, and, when you could not finish, why. Nothing generic, and nothing about the tools of this machine (a linter that is not installed, a program that is not on the PATH) unless a later card must work differently because of it. The run wrote the tests of the card in a step before your round, so tests that were in the tree before your code are correct and are no fault to report; a card runs its related tests, and the full suite runs one time after all the cards. Write no file when there is nothing worth passing on'
+
 const WROTE = {
   type: 'object',
   required: ['filesWritten', 'testsFailAsExpected', 'summary'],
@@ -317,6 +320,11 @@ async function loopStepOf(lp, label, { card, round, kind, status, failure = '', 
   const command = `${lp.cli} loop-step --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --status ${status}${lp.plan ? ` --plan ${shellArg(lp.plan)}` : ''}${status === 'red' ? ` --failure-file "${failureFile}"` : ''}${noted ? ' --noted' : ''}`
   const written = status === 'red' ? [{ path: failureFile, text: String(failure).trim() || '(the round reported no failure output)' }] : []
   const [got] = await lp.steps(label, [command], written)
+  return loopAnswerOf(got)
+}
+
+/** The line of a loop-step command as the loop reads it: an answer that cannot be used is a decision, never `continue` or `resolved`. */
+function loopAnswerOf(got) {
   if (!got || got.ok !== true || !LOOP_OUTCOMES.includes(got.outcome)) return { outcome: 'decision', failedStep: 'loop-step', reason: `loop-step gave no usable answer${got && got.reason ? `: ${got.reason}` : ''}` }
   return got
 }
@@ -331,12 +339,25 @@ async function loopNoteOf(lp, label, { card, round, kind, text, textFile = '' })
   return got && got.ok === true ? { ok: true } : { ok: false, reason: (got && got.reason) || 'loop-note gave no usable answer' }
 }
 
+/** A flag of the agent that nothing waits for: queued when the script has a queue (`lp.queue`), written with its next step; else written at once. */
+async function flagNoteOf(lp, label, note) {
+  if (!lp.queue) return loopNoteOf(lp, label, note)
+  // With a `fallback` the agent wrote the text to `textFile` itself, and the queue holds the path, not the text.
+  lp.queue({ card: note.card, round: note.round, kind: note.kind, text: note.fallback || note.text, ...(note.fallback ? { textFile: note.textFile } : {}) })
+  return { ok: true }
+}
+
 async function buildLoop(o) {
   const ask = o.ask || agent
   const label = o.label || ((s) => s)
   const ph = o.phases || { tests: 'Tests', implement: 'Implement', verify: 'Verify' }
   const resumed = o.resume ? { resumedAt: 'implement', resumeReason: o.resume.reason } : {}
   const testsWhere = o.testsWhere || 'its confirmed Tests section'
+  // In the unattended run the agents that can write save what the run keeps (lessons, the reason of a note) to files of the
+  // card themselves: agent text never goes into the prompt of a command step.
+  const agentFiles = Boolean(o.loop && o.loop.queue)
+  const cardFile = (name) => `.ultimate-workflow/run/${o.loop.feature}/cards/${o.loop.card}/${name}`
+  const lessonsRule = (replace) => (agentFiles ? `\n\nLessons. With the Write tool write the file ${cardFile('lessons.txt')}, one lesson a line${replace ? ' (replace the file; your lessons are the ones the next cards read)' : ''}. ${LESSONS_TEXT}.` : '')
   const envRule = (round) => (o.loop ? runEnvironmentRule(o.loop.cli, o.loop.feature, o.loop.card, round) : ENVIRONMENT_RULE)
   const tests = o.resume ? { filesWritten: o.resume.testFiles, testsFailAsExpected: true, testCommand: o.command } : await ask(
     `${o.locate} ${EXPERT_NOTE}${o.brief}
@@ -351,7 +372,7 @@ A new test that passes before the implementation exists is testing nothing, and 
 
 If the section names a test you cannot write as it is (it contradicts the plan, or another test of the section), do not write it and do not write a changed form of it: list it in notWritten with the reason. The user confirmed that section, so a test left out without a word is a fault.
 
-Report the project's real verification command as testCommand, and as targetedCommand one command line that runs only the tests you wrote.${o.targetedOnly ? ' Run only those: do not run the whole suite.' : ''}`,
+Report the project's real verification command as testCommand, and as targetedCommand one command line that runs only the tests you wrote.${o.targetedOnly ? ' Run only those: do not run the whole suite.' : ''}${lessonsRule(false)}`,
     { agentType: agentName('uw-implementer'), label: label('write-tests'), phase: ph.tests, schema: WROTE, ...modelOpt(o.implementerModel) }
   )
 
@@ -374,16 +395,18 @@ Report the project's real verification command as testCommand, and as targetedCo
 
   // What the report and the final review get beside the result: tests that are not proven, and disputes about a test.
   const flags = []
-  const flag = async (kind, step, text, round = 1) => {
+  // `fallback`: the entry that code makes when the agent's file `<step>.txt` is not there; the log then holds no agent text from code.
+  const flag = async (kind, step, text, round = 1, fallback = '') => {
     if (flags.some((f) => f.kind === kind && f.text === text)) return
     flags.push({ kind, text })
-    const noted = await loopNoteOf(o.loop, label(step), { card: o.loop.card, round, kind, text, textFile: `.ultimate-workflow/run/${o.loop.feature}/cards/${o.loop.card}/${step}.txt` })
+    const noted = await flagNoteOf(o.loop, label(step), { card: o.loop.card, round, kind, text, fallback: agentFiles ? fallback : '', textFile: `.ultimate-workflow/run/${o.loop.feature}/cards/${o.loop.card}/${step}.txt` })
     if (!noted.ok) log(`The ${kind} flag was not written to the log of the run (${noted.reason}); it stays in the result: ${text}`)
   }
   const testReasons = []
   const reasonsOf = (list) => {
     for (const x of list) if (x && (x.file || x.test) && x.why) testReasons.push({ file: String(x.file || x.test).split('::')[0], why: String(x.why) })
   }
+  let last = null
   const extras = () => ({ ...(flags.length ? { flags } : {}), ...(testReasons.length ? { testReasons } : {}) })
 
   // Rule 10: a new test that passes before the code proves nothing, and the tester gets one pass to repair it. Then the
@@ -396,7 +419,7 @@ Report the project's real verification command as testCommand, and as targetedCo
 You are the tester of this change. These new tests passed before any code was written, so nothing shows that they can fail:
 ${JSON.stringify(toRepair)}
 
-${HOLD_WORDS[10]} This is that pass. Repair each of them: make it check the behaviour that ${testsWhere} names and that is still missing, so that it fails now. Change only tests: do not write the implementation. Never make a test fail by an assertion that is wrong. When a test cannot fail before the implementation (the behaviour is there already), leave it. Then run the tests again. Report in unexpectedlyPassing every test that still passes, and for each one in passingReasons why. ${o.testsCommitRule || TESTS_COMMIT_RULE}
+${HOLD_WORDS[10]} This is that pass. Repair each of them: make it check the behaviour that ${testsWhere} names and that is still missing, so that it fails now. Change only tests: do not write the implementation. Never make a test fail by an assertion that is wrong. When a test cannot fail before the implementation (the behaviour is there already), leave it. Then run the tests again. Report in unexpectedlyPassing every test that still passes, and for each one in passingReasons why.${agentFiles ? ` With the Write tool write the reason of the n-th test of unexpectedlyPassing (n counts from 1) to the file ${cardFile('unproven-<n>.txt')}: one line, the test name, a colon, the reason.` : ''} ${o.testsCommitRule || TESTS_COMMIT_RULE}
 
 ${envRule(1)}`,
       { agentType: agentName('uw-implementer'), label: label('repair-tests'), phase: ph.tests, schema: WROTE, ...modelOpt(o.implementerModel) }
@@ -404,9 +427,10 @@ ${envRule(1)}`,
     // A pass that ran no test says nothing: each test it was sent is still not proven.
     const ran = Boolean(repair) && (repair.testsFailAsExpected === true || (repair.unexpectedlyPassing || []).length > 0)
     const reasons = (repair && repair.passingReasons) || []
-    for (const [i, t] of (ran ? unpinned(repair.unexpectedlyPassing) : toRepair).entries()) {
+    for (const [i, t] of (ran ? repair.unexpectedlyPassing : toRepair).entries()) {
+      if (ran && !unpinned([t]).length) continue
       const own = reasons.find((r) => r && r.test === t)
-      await flag('unproven', `unproven-${i + 1}`, `${t}: ${own ? own.why : repair ? `the tester gave no reason: ${repair.summary}` : 'the tester returned nothing'}`)
+      await flag('unproven', `unproven-${i + 1}`, `${t}: ${own ? own.why : repair ? `the tester gave no reason: ${repair.summary}` : 'the tester returned nothing'}`, 1, `a new test passed before any code and the tester wrote no file for its reason (test ${i + 1} of its list)`)
     }
     if (repair) {
       tests.filesWritten = [...new Set([...tests.filesWritten, ...(repair.filesWritten || [])])]
@@ -414,15 +438,18 @@ ${envRule(1)}`,
     }
   }
   const testFiles = tests.filesWritten || []
-  // The test files as they are before the first code round: what the tester's pass changes is counted against them. When
-  // the tests were written in this build, code also records them (`asWritten`), so that every later change is found.
-  const snapshotTests = async (asWritten) => Boolean(o.correctTests && testFiles.length > 0 && (await o.correctTests.snapshot(testFiles, asWritten)))
-  let guarded = await snapshotTests(!o.resume)
-
   // The tests of a verify card that passed before its code, pinned ones apart: all of them, or some beside tests that failed.
   // Also when the card wrote no test file. A verify card may only run tests that exist, and it is not parked for that.
   // It is not proven either: the report names each of its tests.
   const passedNow = isVerify ? unpinned(passing) : []
+  // When every test of the card passed before any code, the run confirms it with one command (below). The snapshot step
+  // carries that command, so the same tests do not run twice.
+  const confirmFirst = !o.resume && passedNow.length > 0 && !tests.testsFailAsExpected && o.confirmPassed && tests.targetedCommand ? tests.targetedCommand : ''
+  // The test files as they are before the first code round: what the tester's pass changes is counted against them. When
+  // the tests were written in this build, code also records them (`asWritten`), so that every later change is found.
+  const snapshotTests = async (asWritten, confirm = '') => Boolean(o.correctTests && testFiles.length > 0 && (await o.correctTests.snapshot(testFiles, asWritten, confirm)))
+  let guarded = await snapshotTests(!o.resume, confirmFirst)
+
   // A resumed card does not write its tests again: what the first build saw comes back with the resume.
   const unproven = o.resume ? o.resume.verifyPassedFirst || [] : passedNow
   const verifyPassedFirst = unproven.length > 0
@@ -453,6 +480,7 @@ ${envRule(1)}`,
       green: true,
       rounds: 0,
       ...(o.loop ? { loop: { outcome: 'resolved', rounds: 0 } } : {}),
+      ...(o.loop && o.loop.deferGreen ? { close: { round: 0 } } : {}),
       testFiles: tests.filesWritten,
       verifyPassedFirst: unproven,
       briefsLoaded: o.briefsLoaded || [],
@@ -471,7 +499,6 @@ ${envRule(1)}`,
   if (o.setPhase !== false) phase(ph.implement)
 
   let round = 0
-  let last = null
   let diagnosis = null
   // The failure of the last red round, as loop-step hashes it.
   let redHash = ''
@@ -561,11 +588,11 @@ Smallest change that works. Nothing beyond the plan. Do not improve adjacent cod
 
 List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.
 
-${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}
+${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}${agentFiles ? ` With the Write tool write the account of the n-th test of testDisputes (n counts from 1) to the file ${cardFile(`dispute-${round}-<n>.txt`)}: one line, the test, a colon, why.` : ''}
 
 Some tests may have been failing before this change and be recorded as old (the plan lists them under "Known failures"). They are not yours: do not edit, skip or work around them. The full run already allows exactly those, and it says "N known failures ... and 0 new" when only they fail; any other failing test is yours.
 
-When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${RED_RUN_RULE}` : ''}`,
+When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${RED_RUN_RULE}` : ''}${lessonsRule(true)}`,
       { agentType: agentName('uw-implementer'), label: label(`attempt-${round}`), phase: round === 1 ? ph.implement : ph.verify, schema: BUILT, ...modelOpt(o.implementerModel) }
     )
 
@@ -588,7 +615,7 @@ When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${R
     reasonsOf(edits)
     if (o.loop) {
       for (const [i, d] of (Array.isArray(attempt.testDisputes) ? attempt.testDisputes : []).filter((x) => x && x.test).entries()) {
-        await flag('dispute', `dispute-${round}-${i + 1}`, `${d.test}: ${d.why}`, round)
+        await flag('dispute', `dispute-${round}-${i + 1}`, `${d.test}: ${d.why}`, round, `the code round disputed a test and wrote no file for its account (dispute ${i + 1} of round ${round})`)
       }
     }
     if (green && o.loop && edits.length > 0) {
@@ -599,7 +626,8 @@ When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${R
 
     if (green) {
       let step = null
-      if (o.loop) {
+      // The run asks for this answer in its one close step (`card-close`), after the decisions are known.
+      if (o.loop && !o.loop.deferGreen) {
         step = await loopStepOf(o.loop, label(`loop-${round}`), { card: o.loop.card, round, kind: o.loop.kind, status: 'green', noted: notedRound === round })
         if (step.outcome !== 'resolved' && step.outcome !== 'resolved-note') return loopStop(step)
       }
@@ -609,6 +637,7 @@ When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${R
         green: true,
         rounds: round,
         ...(step ? loopOf(step.outcome) : {}),
+        ...(o.loop && o.loop.deferGreen ? { close: { round, noted: notedRound === round, stop: loopStop } } : {}),
         testFiles: tests.filesWritten,
         ...(verifyPassedFirst ? { verifyPassedFirst: unproven } : {}),
         ...resumed,

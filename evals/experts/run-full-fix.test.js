@@ -59,7 +59,7 @@ function setup({ files = {}, front = {}, cards = [CARD], demo = null } = {}) {
 }
 
 /** The real run. A test that gives no diagnosis of its own gets one that asks for a fix. */
-const go = (s, { cards = { a: WORK }, findings = {}, override = null, start = null } = {}) => s.world.run(start || s.world.start(), h.standardModels({
+const go = (s, { cards = { a: WORK }, findings = {}, override = null, start = null, before } = {}) => s.world.run(start || s.world.start(), h.standardModels({
   cards,
   findings,
   override: async (agent) => {
@@ -67,7 +67,7 @@ const go = (s, { cards = { a: WORK }, findings = {}, override = null, start = nu
     if (own !== undefined) return own;
     return isDiagnose(agent) ? diagnosis({ kind: 'fix' }) : undefined;
   },
-}));
+}), { before });
 
 /** A fake fix that edits through `change` and then runs the real verify command. */
 const fixes = (agent, change, extra = {}) => {
@@ -259,7 +259,7 @@ test('a review fix that under-reports its changes still gets the experts check',
       }) : undefined),
     });
     assert.deepStrictEqual(done.result.review.fixed.map((f) => f.file), ['src/b.js'], done.result.summary);
-    assert.strictEqual(labelsLike(done, /^review-fixups:prepare$/).length, 1, done.labels().join(' '));
+    assert.strictEqual(labelsLike(done, /^review-fixups:record$/).length, 1, done.labels().join(" "));
   }
 });
 
@@ -336,29 +336,27 @@ const LOUD = [
 ].join('\n');
 
 test('the diagnosis gets the start and the end of a long output, states the cut and names the full log', async () => {
-  for (const size of [20000, 6000, 900]) {
+  for (const size of [20000, 3000, 900]) {
     const s = setup({ files: { 'loud.js': LOUD }, front: { test_command: 'node loud.js' } });
     let log = '';
     const done = await go(s, {
+      before: (step) => {
+        if (/^full-suite.*:run$/.test(step.label)) s.main.write('.ultimate-workflow/size', String(size));
+      },
       override: (agent) => {
-        if (/^full-suite.*:run$/.test(agent.label)) {
-          s.main.write('.ultimate-workflow/size', String(size));
-          const ran = agent.sh(/`([^`]*verify\.js[^`]* --full)`/.exec(agent.prompt)[1]);
-          log = s.main.read('.ultimate-workflow/verify.log');
-          return { passed: ran.status === 0, failures: ['the whole branch agrees'], output: log, summary: 'failed' };
-        }
         if (isFullFix(agent)) return { green: false, filesChanged: [], failureOutput: 'cannot repair', summary: 'cannot repair' };
         return isDiagnose(agent) ? diagnosis({ kind: 'env' }) : undefined;
       },
     });
+    log = s.main.read('.ultimate-workflow/verify.log');
     assert.strictEqual(log.length, size);
     for (const mark of ['MARK-START', 'MARK-MIDDLE', 'MARK-END']) includes(log, mark, '.ultimate-workflow/verify.log');
     const prompt = done.calls.find((c) => /:diagnose$/.test(c.label)).prompt;
     includes(prompt, 'MARK-START', `size ${size}`);
     includes(prompt, 'MARK-END', `size ${size}`);
-    if (size > 6000) {
+    if (size > 3000) {
       assert.ok(!prompt.includes('MARK-MIDDLE'), 'the middle is cut');
-      assert.match(prompt, new RegExp(`\\(cut: ${size - 6000} characters were dropped from the middle`));
+      assert.match(prompt, new RegExp(`\\(cut: ${size - 3000} characters were dropped from the middle`));
       includes(prompt, '.ultimate-workflow/verify.log', 'the prompt names the full log');
     } else {
       includes(prompt, log, `size ${size}: the output is whole`);
@@ -552,6 +550,7 @@ test('the run does not report the full suite as passed when it passes only with 
   assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: not proven for the branch/);
   includes(result.fullSuite.text, 'src/c.js', 'the full-suite text');
   assert.match(result.reviewedText, /NOT READY TO MERGE.*src\/c\.js/);
+  s.world.finish(result);
   const notice = s.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((n) => n.kind === 'finished');
   assert.match(notice.action, /do not merge yet/);
   assert.doesNotMatch(notice.action, /then merge/);

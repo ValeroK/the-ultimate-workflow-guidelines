@@ -194,6 +194,8 @@ function createWorld({ feature = 'f', files = {}, plan = '', env = {} } = {}) {
    * unless `refused: true` is passed, which returns the refusal for the test to read.
    */
   world.start = ({ resume = false, resumeCard = '', accept = false, flags = [], refused = false } = {}) => {
+    // The main session ran run-finish on the session before, as phases/run.md says.
+    if (world.last && world.last.result && world.last.result.ok === true && world.last.result.finish) world.finishLast();
     const args = ['run-start', '--plan', world.planFile, '--feature', feature, ...(resume ? ['--resume'] : []), ...(resumeCard ? ['--resume-card', resumeCard] : []), ...(accept ? ['--accept'] : []), ...flags];
     const r = world.cli(args);
     if (!refused) assert.ok(r.status === 0 && r.json && r.json.ok === true, `run-start did not succeed (exit ${r.status}):\n${r.stdout}${r.stderr}`);
@@ -201,10 +203,28 @@ function createWorld({ feature = 'f', files = {}, plan = '', env = {} } = {}) {
   };
 
   /** The script run-start staged, with the arguments it built in. */
-  world.run = (started, models, options = {}) => {
+  world.run = async (started, models, options = {}) => {
     assert.ok(started && started.scriptPath, 'run needs the answer of a run-start that staged a script');
-    return runSource(world, readScript(started.scriptPath), models, options);
+    world.last = await runSource(world, readScript(started.scriptPath), models, options);
+    return world.last;
   };
+
+  /**
+   * What the main session does right after the Workflow: run-finish on the result (the harvest branch, the record, the finished
+   * notice, the report). Once for each result, however often a test asks. Returns its answer.
+   */
+  const finished = new WeakMap();
+  world.finish = (result, extra = []) => {
+    if (!finished.has(result)) {
+      world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result }));
+      const r = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile, ...extra]);
+      assert.ok(r.json && r.json.ok === true, r.stdout + r.stderr);
+      finished.set(result, r.json);
+    }
+    return finished.get(result);
+  };
+  /** run-finish of the last run of this world. */
+  world.finishLast = () => world.finish(world.last.result);
 
   if (plan) {
     world.main.write(world.planFile, plan);
@@ -312,9 +332,7 @@ async function runSource(world, source, models, { args = {}, before, relay, maxC
     if (typeof opts.agentType === 'string' && !opts.agentType.startsWith(AGENT_NAMESPACE)) throw new Error(`the agent "${label}" has the type "${opts.agentType}" without the "${AGENT_NAMESPACE}" prefix`);
     const call = { prompt, ...opts };
     calls.push(call);
-    // The journal agent has the schema of a command step and is a model role: it writes the lesson itself.
-    const journal = /:journal$/.test(label);
-    if (isStepSchema(opts.schema) && !journal) return commandStep(label, prompt);
+    if (isStepSchema(opts.schema)) return commandStep(label, prompt);
     const said = models ? await models(modelAgent(world, call, commands)) : undefined;
     if (said === undefined) throw new Error(`the agent "${label}" is no known model role and no command step`);
     return said;
@@ -388,6 +406,22 @@ function modelAgent(world, call, commands) {
       commands.push({ label, ...r });
       return r;
     },
+    /** Write a file of this card's folder, as an agent does with its Write tool. */
+    saveCardFile(name, text) {
+      world.main.write(`.ultimate-workflow/run/${world.feature}/cards/${agent.who}/${name}`, text);
+    },
+    /** The tester is told to write the reason of the n-th test of unexpectedlyPassing to unproven-<n>.txt. Returns the answer. */
+    writesUnproven(answer) {
+      (answer.unexpectedlyPassing || []).forEach((t, i) => {
+        const own = (answer.passingReasons || []).find((r) => r && r.test === t);
+        if (own) agent.saveCardFile(`unproven-${i + 1}.txt`, `${t}: ${own.why}`);
+      });
+      return answer;
+    },
+    /** The code round is told to write the account of the n-th dispute of testDisputes to dispute-<round>-<n>.txt. */
+    writesDisputes(round, list) {
+      list.forEach((d, i) => agent.saveCardFile(`dispute-${round}-${i + 1}.txt`, `${d.test}: ${d.why}`));
+    },
     /** Where a file name of the plan is: `name:path` is in another repository, any other name in the main one. */
     place(name) {
       const at = /^([A-Za-z0-9][A-Za-z0-9._-]*):(.*)$/.exec(name);
@@ -442,7 +476,7 @@ const apply = (agent, change) => (typeof change === 'function' ? change(agent) :
  *   findings  { lens: [finding] } for the first review (labels `review:<lens>`); a later review finds nothing
  *   fix       fn(agent) that edits for `review-fix:<n>` and `full-suite:fix-<n>` and returns the names it changed
  *   override  fn(agent), asked first; undefined goes on to the parts above
- * The journal and the full run are always there: they run their real commands. The harvest proposes nothing.
+ * The full run is always there: it runs its real commands. The harvest proposes nothing.
  */
 function standardModels({ cards = {}, reviewers = true, findings = {}, fix = null, override = null } = {}) {
   return async (agent) => {
@@ -467,25 +501,10 @@ function standardModels({ cards = {}, reviewers = true, findings = {}, fix = nul
     if (card && attempt && card.code) {
       const changed = typeof card.code === 'function' ? card.code(agent, Number(attempt[1])) : agent.edit(card.code);
       const verified = agent.verify({ targeted: `node --test ${Object.keys(card.tests || {}).join(' ')}` });
-      return built(verified, changed, card.answer);
-    }
-    if (role === 'journal') {
-      const command = /then run `([^`]* journal add [^`]*)`/.exec(prompt);
-      const file = /Write them to (\S+) with the Write tool/.exec(prompt);
-      assert.ok(command && file, `the journal prompt of "${label}" cannot be read`);
-      agent.edit({ [file[1]]: `- card ${who}: nothing to pass on.\n` });
-      return { outputs: [{ command: command[1], output: agent.sh(command[1]).line }] };
-    }
-    if (/^full-suite(-\d+)?(-again)?$/.test(who) && role === 'run') {
-      const full = [...prompt.matchAll(/`([^`]*verify\.js[^`]* --full)`/g)].map((m) => m[1]);
-      assert.ok(full.length > 0, `the prompt of "${label}" names no full run`);
-      const runs = full.map((c) => agent.sh(c));
-      const passed = runs.every((r) => r.status === 0);
-      const failures = runs.flatMap((r) => {
-        const repo = / --repo (\S+) /.exec(r.command);
-        return r.status === 0 ? [] : extractFailures(r.stdout, r.status).names.map((n) => (repo ? `${repo[1]}: ${n}` : n));
-      });
-      return { passed, failures, summary: passed ? 'full run passed' : 'full run failed', ...(passed ? {} : { output: runs.map((r) => r.stdout).join('\n') }) };
+      // The lessons are a file that the agent writes itself (its prompt names it), not a field of its answer.
+      const { lessons, ...answer } = card.answer || {};
+      if (lessons) agent.world.main.write(`.ultimate-workflow/run/${agent.world.feature}/cards/${who}/lessons.txt`, lessons.join('\n'));
+      return built(verified, changed, answer);
     }
     if (fix && ((who === 'review-fix' && /^\d+$/.test(role)) || (/^full-suite/.test(who) && /^fix-\d+$/.test(role)))) {
       const changed = apply(agent, fix);

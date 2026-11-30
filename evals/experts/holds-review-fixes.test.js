@@ -404,6 +404,7 @@ test('rule 30: a new commit after a saved review makes the resume review again',
   const world = setup({ files: PLAIN });
   const first = await go(world, { findings: { correctness: [{ file: 'other/x.js', line: 1, what: 'MARK-FIRST', howItFails: 'wrong', confidence: 'high' }] } });
   assert.match(first.result.summary, /NOT READY TO MERGE/, first.result.summary);
+  world.finishLast();
   world.main.write('src/b.js', source(3));
   world.main.commit('a fix by hand');
   const again = await go(world, { start: world.start({ resume: true }), findings: {} });

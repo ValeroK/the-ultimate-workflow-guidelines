@@ -251,7 +251,7 @@ function namesHost(text, host) {
   return new RegExp(`(?<![\\p{L}\\p{N}_.-])${written}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}]|@|:[^\\s/"'\`]*@)`, 'iu').test(text);
 }
 
-// 5.2.0, from three runs: a URL that is a name and not a call held cards for the user.
+// A URL that is a name and not a call must not hold a card for the user.
 const IDENTIFIER_HOSTS = /^(json-schema\.org|(www\.)?w3\.org|schemas\.openxmlformats\.org|schemas\.microsoft\.com|schemas\.xmlsoap\.org|purl\.org|xmlns\.com|ns\.adobe\.com|docs\.oasis-open\.org|(www\.)?omg\.org|schema\.org|(www\.|maven\.)?apache\.org|(www\.)?gnu\.org|opensource\.org|creativecommons\.org|spdx\.org)$/;
 // What stands right before a URL that is a name. It releases that URL only, not the others of the line.
 const IDENTIFIER_BEFORE = /(["']\$(schema|id)["']\s*:\s*["']|\bxmlns(:[\w.-]+)?\s*=\s*["']|schemaLocation\s*=\s*["'][^"']*|SPDX-License-Identifier\b[^"'`]*)$/i;

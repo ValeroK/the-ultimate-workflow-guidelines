@@ -588,8 +588,8 @@ test('rule 12: the report and the final review get each test change with its rea
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
   assert.match(done.result.fullSuite.text, /^Full suite: passed/, done.result.summary);
   const report = finishedReport(world, done.result);
-  for (const [file, reason] of [['test/code.test.js', 'MARK-code-reason'], ['test/older.test.js', 'MARK-review-fix-reason'], ['test/full.test.js', 'missing']]) {
-    assert.match(report, new RegExp(`^- card a: ${rowOf(12).user}: ${file.replace(/\./g, '\\.')} \\(edited\\); reason: ${reason}$`, 'm'), report);
+  for (const [file, reason, who] of [['test/code.test.js', 'MARK-code-reason', 'card'], ['test/older.test.js', 'MARK-review-fix-reason', 'fix on card'], ['test/full.test.js', 'missing', 'fix on card']]) {
+    assert.match(report, new RegExp(`^- ${who} a: ${rowOf(12).user}: ${file.replace(/\./g, '\\.')} \\(edited\\); reason: ${reason}$`, 'm'), report);
   }
   const first = reviewPrompts(done, 'review');
   for (const prompt of first) assert.ok(prompt.includes('test/code.test.js') && prompt.includes('MARK-code-reason'), prompt);

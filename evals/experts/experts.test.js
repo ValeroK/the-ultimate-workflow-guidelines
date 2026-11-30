@@ -133,17 +133,6 @@ test('an unreadable plugin root is a problem, not a crash', () => {
   assert.strictEqual(r.problems.length, 1);
 });
 
-test('expertsFor keeps selection order and only the experts that take part at the stage', () => {
-  const a = [
-    { name: 'x', stages: ['plan', 'review'] },
-    { name: 'y', stages: ['review'] },
-    { name: 'z', stages: ['plan'] },
-  ];
-  assert.deepStrictEqual(ex.expertsFor(a, ['z', 'y', 'x'], 'plan').map((e) => e.name), ['z', 'x']);
-  assert.deepStrictEqual(ex.expertsFor(a, ['z', 'y', 'x'], 'review').map((e) => e.name), ['y', 'x']);
-  assert.deepStrictEqual(ex.expertsFor(a, ['ghost'], 'plan'), []);
-});
-
 // ---- add-only ------------------------------------------------------------
 
 test('mergeAdd adds, keeps everything that was there, and returns unknown names instead of applying them', () => {

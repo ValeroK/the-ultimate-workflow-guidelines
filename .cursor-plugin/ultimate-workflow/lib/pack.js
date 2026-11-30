@@ -1,6 +1,6 @@
 'use strict';
 
-// The size, budget and do-not-load logic of a card's context pack (PLAN-memory-index, card budget).
+// The size, budget and do-not-load logic of a card's context pack.
 // Pure: entries in, text and numbers out. `pack` in experts/autopilot.js collects the entries (it
 // reads the files) and calls assemble.
 //
@@ -83,4 +83,4 @@ function assemble({ title, intro, entries, mayChange, budget, warnings = [] }) {
   return { body, tokens, budget, dropped, overBudget: tokens > budget, warnings };
 }
 
-module.exports = { DEFAULT_BUDGET, budgetOf, citedRole, assemble };
+module.exports = { budgetOf, citedRole, assemble };

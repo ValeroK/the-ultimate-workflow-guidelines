@@ -83,7 +83,7 @@ test('verify --targeted-file runs the named tests alone and records a related ru
 
 test('tests-check accepts a citation of a numbered success criterion and refuses a number the goal section does not have', () => {
   const plan = (id) => `# P\n\n## Goal / success criteria\n\n1. one\n2. two\n\n## Cards\n\n- 1: a\n  paths: src/**\n\n## Tests\n\n### 1: a\n- a works\n  proves: ${id}\n`;
-  const check = (id) => needs.testsCheck(plan(id), { readFile: () => null, makeRegExp: (g) => new RegExp(g) });
+  const check = (id) => needs.testsCheck(plan(id), { readFile: () => null });
   assert.deepStrictEqual(check('G2').reasons, []);
   assert.match(check('G3').reasons.join(' '), /G3 is not a need, goal or line of the plan/);
 });

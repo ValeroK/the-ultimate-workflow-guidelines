@@ -66,7 +66,7 @@ The sign that the hook is really registered is `.ultimate-workflow/commit-check.
 - **The default volatile file.** `test_times.json` at the top of a repository is volatile with no entry (`!test_times.json` turns it off). It lives in `volatileEntries` of `experts.js`, so use `volatileMatcher` or `volatileExcludes` and never split the value yourself. The pathspec is `test_times.jso[n]`, because a plain name also excludes a folder of that name. The decisions check alone obeys a `volatile_paths` value only when `settingConfirmed` says the user confirmed it.
 - **`volatile_paths`, `phase: done` and the pointer.** `experts.workingChanges(cwd, planFile)` reads `volatile_paths` from the plan it is given (else from the chosen plan) and adds `:(exclude,glob)` pathspecs to every git call. `state.activePlanFiles` drops plans with `phase: done`; `state.chosenPlan` is the one rule for which plan is meant.
 - **Check the hook is live:** `node hooks/status.js`, as its own shell command, and read "Last commit check".
-- **Qualify a new host:** register `hooks/dev/record.js`, run a real session that reads, writes, and fails a command, then write the adapter against the captured fixtures. Use `hooks/dev/deny-probe.js` to check whether a pre-tool deny is honoured before claiming a preventive check.
+- **Qualify a new host:** register the development recorder (`record.js`, in internal/hook-dev of the source repository, not shipped), run a real session that reads, writes, and fails a command, then write the adapter against the captured fixtures. Use `deny-probe.js` from the same folder to check whether a pre-tool deny is honoured before claiming a preventive check.
 
 ## Gotchas (topic-specific)
 

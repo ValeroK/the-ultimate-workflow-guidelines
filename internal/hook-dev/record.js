@@ -42,7 +42,7 @@ process.stdin.on('end', () => {
     const dir =
       flag('out') ||
       process.env.ULTIMATE_WORKFLOW_RECORD_DIR ||
-      path.join(__dirname, '..', '..', 'fixtures');
+      path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'fixtures');
     const vendor = flag('vendor') || process.env.ULTIMATE_WORKFLOW_RECORD_VENDOR || 'unknown';
 
     // Event name comes from the payload itself; vendors spell the key differently.

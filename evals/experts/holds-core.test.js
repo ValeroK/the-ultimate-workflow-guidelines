@@ -235,13 +235,13 @@ const LEVELS = [
   [10, 'repair', null], [11, 'stop', null], [12, 'note', null], [13, 'repair', null], [14, 'repair', null], [15, 'stop', null], [16, 'stop', null], [17, 'stop', null],
   [18, 'note', null], [19, 'stop', null], [20, 'stop', null], [21, 'stop', null], ['function', 'note', null], [22, 'stop', null], [23, 'stop', null], [24, 'stop', null],
   [25, 'note', null], [26, 'stop', null], [27, 'stop', null],
-  [28, 'stop', 'warning'], [29, null, 'stop'], [30, 'stop', 'stop'], [31, 'repair', 'warning'], [32, null, 'stop'],
+  [28, 'stop', 'warning'], [29, null, 'stop'], [30, 'stop', 'stop'], [31, 'repair', 'warning'], [32, null, 'stop'], [33, 'stop', 'warning'],
 ];
 
 test('G1: the rows of lib/holds.js are exactly the rules of memory/holds.md, with the expected levels', () => {
   const text = fs.readFileSync(path.join(h.PLUGIN, 'memory', 'holds.md'), 'utf8');
   const inDocument = [...text.matchAll(/^\| (\d+|--) \| (.+) \|$/gm)].map((m) => (m[1] === '--' ? 'function' : Number(m[1])));
-  const wanted = [...Array.from({ length: 32 }, (_, i) => String(i + 1)), 'function'].sort();
+  const wanted = [...Array.from({ length: 33 }, (_, i) => String(i + 1)), 'function'].sort();
   assert.deepStrictEqual(inDocument.map(String).sort(), wanted, 'the table of memory/holds.md');
   const { ROWS } = holds();
   assert.deepStrictEqual(ROWS.map((r) => String(r.rule)).sort(), wanted, 'no missing, extra or duplicate row');
@@ -282,6 +282,8 @@ function reportOfEverything(plugin = h.PLUGIN, text = (marker) => marker) {
   // The start of the run: the work a restart saved, and the record of the tests that failed before the work.
   world.main.write('.ultimate-workflow/run/f/saved.json', JSON.stringify([{ branch: 'uw/saved/f-1', repo: '', files: [text('MARK-saved-work')] }]));
   world.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ accepted: true, failures: [text('MARK-old-failure')], plan: world.planFile }));
+  // The check command of rule 33 that failed before the work, as verify.js records it.
+  world.main.write('.ultimate-workflow/check-baseline.json', JSON.stringify({ accepted: true, command: text('MARK-old-check'), plan: world.planFile }));
   // The end of the run: the one retry of a commit (the command records it before it asks anything else), and an extra
   // file of the fix of the full run, as card-commit records it.
   spawnSync(process.execPath, [path.join(plugin, 'experts', 'experts.js'), 'card-commit', '--plan', world.planFile, '--card', 'c', '--feature', 'f', '--retried'], { cwd: world.main.dir, env: world.env, encoding: 'utf8' });
@@ -318,7 +320,7 @@ function reportOfEverything(plugin = h.PLUGIN, text = (marker) => marker) {
     ...[...entries('a', 'minor'), ...entries('b', 'major'), ...entries('b', 'minor')].map((d) => d.what),
     'MARK-ignored', 'MARK-agent-fix', 'MARK-agent-test-correction', 'MARK-agent-wiring', 'MARK-agent-env', 'MARK-memory-warning', 'MARK-pack-warning', 'MARK-over-budget',
     'MARK-uncommitted', 'MARK-unproven-test', 'MARK-corrected-test', 'MARK-correction-reason', 'MARK-left-out', 'MARK-finding', 'MARK-unverified', 'MARK-review-fix-open', 'MARK-review-fix-major',
-    'MARK-fixup-finding', 'MARK-fixup-unverified', 'MARK-unstable', 'MARK-full-note', 'tier: light', 'MARK-plan-change', 'MARK-saved-work', 'MARK-old-failure', 'MARK-extra-file', 'tried one more time', 'counted before and after the test change: MARK-counted',
+    'MARK-fixup-finding', 'MARK-fixup-unverified', 'MARK-unstable', 'MARK-full-note', 'tier: light', 'MARK-plan-change', 'MARK-saved-work', 'MARK-old-failure', 'MARK-old-check', 'MARK-extra-file', 'tried one more time', 'counted before and after the test change: MARK-counted',
   ];
   return { world, report, result, markers };
 }
@@ -369,8 +371,8 @@ const sentinels = (text, who) => [...new Set([...text.matchAll(new RegExp(`${who
 // The rows that no report entry and no agent prompt uses yet. A later card that adds a use takes its row off the list
 // and asserts its sentinel.
 const NO_REPORT_USE = ['2', '3', '4', '5', '6', '11', '13', '20', '22', '23', '26', '28', '29', '30', '32'];
-const NO_PROMPT_USE = ['1', '6', '7', '8', '9', '15','16', '17', '18', '19', '20', '22','23', '24', '26', '27', '28', '29', '30', '31', '32'];
-const ALL_ROWS = [...Array.from({ length: 32 }, (_, i) => String(i + 1)), 'function'];
+const NO_PROMPT_USE = ['1', '6', '7', '8', '9', '15','16', '17', '18', '19', '20', '22','23', '24', '26', '27', '28', '29', '30', '31', '32', '33'];
+const ALL_ROWS = [...Array.from({ length: 33 }, (_, i) => String(i + 1)), 'function'];
 
 test('G1: the user words and the agent words come from the row', async () => {
   const plugin = sentinelPlugin();
@@ -384,10 +386,10 @@ test('G1: the user words and the agent words come from the row', async () => {
     ...Object.entries(rowOf).flatMap(([kind, row]) => [[`MARK-a-minor-${kind}-1`, row], [`MARK-b-major-${kind}-2`, row]]),
     ['MARK-agent-test-correction', '12'], ['MARK-agent-env', '14'], ['MARK-memory-warning', '31'], ['MARK-uncommitted', '27'], ['MARK-unproven-test', '10'],
     ['MARK-corrected-test', '12'], ['MARK-review-fix-major', '21'], ['tier: light', '1'], ['MARK-plan-change', '8'],
-    ['MARK-saved-work', '7'], ['MARK-old-failure', '9'], ['MARK-extra-file', '25'], ['tried one more time', '24'],
+    ['MARK-saved-work', '7'], ['MARK-old-failure', '9'], ['MARK-old-check', '33'], ['MARK-extra-file', '25'], ['tried one more time', '24'],
   ];
-  // The old failures are at the top of the report, before the card table; each other entry is in its section.
-  const placeOf = (marker) => (marker === 'MARK-old-failure' ? report.slice(0, report.indexOf('| Card |')) : section(report, marker.startsWith('MARK-agent') ? 'Decisions made by the agent' : marker === 'MARK-memory-warning' ? 'Memory' : /-minor-env-/.test(marker) ? RELEASE : NOTES));
+  // The old failures (tests and the check command) are at the top of the report, before the card table; each other entry is in its section.
+  const placeOf = (marker) => (marker === 'MARK-old-failure' || marker === 'MARK-old-check' ? report.slice(0, report.indexOf('| Card |')) : section(report, marker.startsWith('MARK-agent') ? 'Decisions made by the agent' : marker === 'MARK-memory-warning' ? 'Memory' : /-minor-env-/.test(marker) ? RELEASE : NOTES));
   for (const [marker, row] of expected) {
     const lines = placeOf(marker).split('\n').filter((l) => l.includes(marker));
     assert.strictEqual(lines.length, 1, `${marker}: ${lines.join(' / ')}\n${report}`);

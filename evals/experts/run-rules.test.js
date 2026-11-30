@@ -132,36 +132,6 @@ test('19b: run-rules.js loaded first, then experts.js: commitEvidence --card sti
 
 // --- card-add (PLAN-run-fixes.md, card card-add, tests 27 and 28) --------------------------------
 
-// 27: the free-name helper stops. A loop that never ends would hang the child and fail on its timeout.
-test('27: freeName is bounded, counts a throwing taken() as taken, and gives names the confirmHash drop rule knows', () => {
-  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-rules-child-')));
-  made.push(outside);
-  write(outside, 'child.js', [
-    "'use strict';",
-    "const path = require('node:path');",
-    "const rules = require(path.join(process.argv[2], 'lib', 'run-rules.js'));",
-    'let thrown = 0;',
-    'const out = {',
-    '  all: rules.freeName("fixup", () => true),',
-    '  third: rules.freeName("fixup", (n) => n === "fixup" || n === "fixup-2"),',
-    '  thrown: rules.freeName("fixup", () => { thrown++; throw new Error("git failed"); }),',
-    '};',
-    'out.thrownCalls = thrown;',
-    'process.stdout.write(JSON.stringify(out));',
-    '',
-  ].join('\n'));
-  const r = spawnSync(process.execPath, [path.join(outside, 'child.js'), PLUGIN], { encoding: 'utf8', timeout: 5000 });
-  assert.equal(r.signal, null, 'the child was killed: freeName did not stop');
-  assert.equal(r.status, 0, r.stderr);
-  const out = JSON.parse(r.stdout);
-  assert.equal(out.all.ok, false);
-  assert.equal(typeof out.all.reason, 'string');
-  assert.equal(out.thrown.ok, false, 'a taken() that throws counts as taken');
-  assert.ok(out.thrownCalls >= 1 && out.thrownCalls <= 100, `taken() called ${out.thrownCalls} times`);
-  assert.deepStrictEqual(out.third, { ok: true, name: 'fixup-3' });
-  assert.match(out.third.name, require(path.join(PLUGIN, 'lib', 'run-rules.js')).RUN_ADDED);
-});
-
 // 28: inside ## Cards the hash drops fixup, fixup-2, findings-12 and nothing that merely looks like them.
 test('28: confirmHash drops the run-added names with a number, and only those, and only inside ## Cards', () => {
   const plan = ({ cards = '', notes = '' } = {}) => `---

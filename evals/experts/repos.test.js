@@ -163,13 +163,12 @@ test('repos-core 7: the repositories of a card are the main one for a path with 
 });
 
 test('repos-core 8: a file of another repository is covered only by a path with that prefix', () => {
-  const covers = (paths, file) => cards.covers(paths, file, experts.globToRegExp);
+  const covers = (paths, file) => cards.covers(paths, file);
   assert.equal(covers(['demo:src/lib/**'], 'demo:src/lib/a.js'), true);
   assert.equal(covers(['src/lib/**'], 'demo:src/lib/a.js'), false, 'a main path with the same text does not cover it');
   assert.equal(covers(['demo:src/lib/**'], 'src/lib/a.js'), false);
   assert.equal(covers(['demo:src/*.js'], 'demo:src/a.js'), true);
   assert.equal(covers(['demo:src/*.js'], 'demo:src/deep/a.js'), false);
-  assert.deepStrictEqual(cards.outOfScope(['demo:src/lib/a.js', 'demo:src/other.js', 'src/x.js'], ['demo:src/lib/**'], experts.globToRegExp), ['demo:src/other.js', 'src/x.js']);
 });
 
 test('repos-core 1: the places are checked: missing, not the top of a repository, the same folder or one inside another', () => {
@@ -898,7 +897,7 @@ test('the repositories run-start hands to the run script have the shape the scri
 });
 
 test('a path of the main repository never covers a file of another one, whatever its glob', () => {
-  const covers = (paths, file) => cards.covers(paths, file, experts.globToRegExp);
+  const covers = (paths, file) => cards.covers(paths, file);
   for (const glob of ['**/*.js', '*', '**', '*:src/a.js', '**/a.js']) assert.equal(covers([glob], 'demo:src/a.js'), false, glob);
   assert.equal(covers(['demo:**/*.js'], 'demo:src/a.js'), true);
   assert.equal(covers(['api:**/*.js'], 'demo:src/a.js'), false, 'a path of a third repository');

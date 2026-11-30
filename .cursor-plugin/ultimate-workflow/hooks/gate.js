@@ -26,7 +26,7 @@ const repos = require('../lib/repos.js');
 const os = require('node:os');
 
 /**
- * The reminder to start a new session when the conversation's context is large (4.2.0). Once per
+ * The reminder to start a new session when the conversation's context is large. Once per
  * 600k band per session (the default); the band reached is kept in the system temp folder, so a project that
  * does not use the workflow gets no files. Never blocks, never throws.
  */
@@ -184,7 +184,7 @@ function stamp({ root, state, result }) {
 }
 
 /**
- * A command that commits: each commit is judged by the folder it commits in (5.3.0), not by the folder the shell is
+ * A command that commits: each commit is judged by the folder it commits in, not by the folder the shell is
  * in. `session` is the shell's project; `from` the folder relative paths start at. One refusal refuses the command.
  */
 function judgeCommits(ev, session, from) {
@@ -244,6 +244,8 @@ function recordTypedRun(ev, from) {
     const { root, state, result } = judge(ev, target);
     if (!(result.verified && result.verified.kind === 'full' && state.data.test_command)) return;
     if (/hooks[\\/]verify\.js\b/.test(ev.command || '')) return;
+    // Rule 33: the typed command ran no check command, so its pass is not a full run. A failure still counts.
+    if (result.verified.passed && String(state.data.check_command || '').trim()) return;
     try {
       verify.recordFull(root, { passed: result.verified.passed, command: String(ev.command) });
     } catch {

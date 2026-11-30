@@ -473,26 +473,6 @@ const tmpPlan = (text) => {
   return dir;
 };
 
-test('50: card-add --carried-file takes the carried text from the file, as written', () => {
-  const dir = tmpPlan('---\nplan_confirmed: true\n---\n\n# PLAN: x\n\nBody.\n');
-  fs.writeFileSync(path.join(dir, 'carried.txt'), 'quality at a.js:1: $(touch PWNED); second item');
-  const r = spawnSync(process.execPath, [path.join(PLUGIN, 'experts', 'experts.js'), 'card-add', '--plan', 'PLAN-x.md', '--name', 'findings', '--title', 'x', '--paths', 'a.js', '--carried-file', 'carried.txt'], { cwd: dir, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  const added = JSON.parse(r.stdout.trim().split('\n').pop());
-  assert.deepStrictEqual(added.card.carried, ['quality at a.js:1: $(touch PWNED)', 'second item']);
-});
-
-test('50b: card-add --title-file and --paths-file take the title and the paths from the files', () => {
-  const dir = tmpPlan('---\nplan_confirmed: true\n---\n\n# PLAN: x\n\nBody.\n');
-  fs.writeFileSync(path.join(dir, 'title.txt'), 'confirmed review findings\n');
-  fs.writeFileSync(path.join(dir, 'paths.txt'), 'src/a/x.js,src/b/y.js\n');
-  const r = spawnSync(process.execPath, [path.join(PLUGIN, 'experts', 'experts.js'), 'card-add', '--plan', 'PLAN-x.md', '--name', 'fixup', '--title-file', 'title.txt', '--paths-file', 'paths.txt'], { cwd: dir, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  const added = JSON.parse(r.stdout.trim().split('\n').pop());
-  assert.equal(added.card.title, 'confirmed review findings');
-  assert.deepStrictEqual(added.card.paths, ['src/a/x.js', 'src/b/y.js']);
-});
-
 test('51: a card-commit whose diff holds only test files is still judged by the named card\'s experts', () => {
   const dir = tmpPlan(`---
 experts: [quality, security]

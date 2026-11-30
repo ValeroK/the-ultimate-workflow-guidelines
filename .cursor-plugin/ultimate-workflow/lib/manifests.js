@@ -350,7 +350,8 @@ function tableDep(name, value, at, { registry, elsewhere, python = false }) {
   }
   // `subdirectory` and `develop` say how a source is used, not where it is: they are what to state only when alone.
   const places = from.filter((k) => !/^(subdirectory|develop)$/.test(k));
-  const states = (places.length > 0 ? places : from).map((k) => String(value[k]));
+  // Alone, such a value can be `true`, which any plan can hold: the plan then states the key with its value.
+  const states = places.length > 0 ? places.map((k) => String(value[k])) : from.map((k) => `${k} = ${value[k]}`);
   return [dep(name, keys.sort().map((k) => `${k}=${value[k]}`).join(' '), from.map((k) => `${k}:${value[k]}`).join(' '), { ...more, states })];
 }
 const depTable = (options) => (v, at) => walkKeys(v, at, { '*': (value, where, name) => tableDep(name, value, where, options) });
@@ -1062,4 +1063,4 @@ function compare(file, name, before, after, { strict = true } = {}) {
   return { findings };
 }
 
-module.exports = { MANIFEST, brokenByChange, compare, redact, read };
+module.exports = { MANIFEST, brokenByChange, compare, read };

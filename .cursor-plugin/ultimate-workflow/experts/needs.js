@@ -1,7 +1,7 @@
 'use strict';
 
-// The checks of a plan's `## Tests` against its needs (PLAN-needs-driven-flow.md, goals G2 and G3). Pure: the caller
-// passes the plan text, a reader for test sources and the glob matcher in.
+// The checks of a plan's `## Tests` against its needs. Pure: the caller
+// passes the plan text and a reader for test sources in.
 //
 // In `## Tests` a card's section is a heading that starts with the card's name. Each test is a bullet with a `proves:`
 // line (a need id, a goal id `G<n>` or a plan line `L<n>`) and an optional `file:` line. Under a heading that names
@@ -111,7 +111,7 @@ function fakedModules(source, file) {
  * case cites and names a risk, no verify test fakes a module of its own need (unless a plan line waives that fake).
  * `counts` is the number of tests of each card. `readFile(rel)` returns a test source's text, or null when it is missing.
  */
-function testsCheck(planText, { readFile, makeRegExp }) {
+function testsCheck(planText, { readFile }) {
   const all = lines(planText);
   const cards = cardsLib.parseCards(planText);
   const { map } = cardsLib.parseNeeds(planText);
@@ -154,7 +154,7 @@ function testsCheck(planText, { readFile, makeRegExp }) {
           continue;
         }
         for (const mod of fakedModules(source, t.file)) {
-          const owned = EXTENSIONS.some((e) => cardsLib.covers(ownPaths, `${mod}${e}`, makeRegExp));
+          const owned = EXTENSIONS.some((e) => cardsLib.covers(ownPaths, `${mod}${e}`));
           if (owned && !waived.includes(noExt(mod))) reasons.push(`verify test "${t.title}" fakes the module ${mod} of its own need`);
         }
       }

@@ -1,6 +1,6 @@
 'use strict';
 
-// One plan for several repositories (5.2.0).
+// One plan for several repositories.
 //
 // The plan lives in the main repository. Its header names the others:
 //
@@ -12,12 +12,12 @@
 //
 // Each repository can have its own commands in the header: `test_command@demo`, `test_related_command@demo`.
 //
-// This file reads the header, checks the places, and runs one function for each repository. It requires no other file
-// of the plugin except experts/cards.js (the one reading of a path's prefix) and hooks/lib/state.js (the front matter).
+// This file reads the header and checks the places. It requires no other file of the plugin except experts/cards.js
+// (the one reading of a path's prefix), hooks/lib/state.js (the front matter) and lib/git-fs.js.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { git, real } = require('./git-fs.js');
 const { splitPath, NAME } = require('../experts/cards.js');
 
 const fwd = (p) => String(p).replace(/\\/g, '/');
@@ -41,13 +41,6 @@ function declared(planText) {
   return { list, problems };
 }
 
-const real = (p) => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-};
 const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 const inside = (child, parent) => {
   const r = path.relative(parent, child);
@@ -69,7 +62,7 @@ function resolve(cwd, planText) {
       problems.push(`repository ${r.name}: the folder ${fwd(r.place)} does not exist`);
       continue;
     }
-    const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' });
+    const top = git(dir, ['rev-parse', '--show-toplevel'], { allowFail: true });
     if (top.status !== 0 || !same(real(top.stdout.trim()), dir)) {
       problems.push(`repository ${r.name}: ${fwd(r.place)} is not the top folder of a git repository`);
       continue;

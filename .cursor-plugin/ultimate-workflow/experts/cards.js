@@ -1,6 +1,6 @@
 'use strict';
 
-// Cards in a plan (PLAN-run-records.md, W5).
+// Cards in a plan.
 //
 // A plan split into cards lists them in a `## Cards` section, one bullet per card:
 //
@@ -9,17 +9,16 @@
 //     carried: an item left over from the card before; another
 //     experts: [frontend, quality]
 //     depends: 8
-//     parked: uw/parked/re-wash/8a; verification failed 3 times
+//     parked: uw/parked/feature/8a; verification failed 3 times
 //     committed: 1a2b3c4
 //     status: committed 1a2b3c4
 //
 // The name is matched whole, so `8` is not `8a`. `paths` are globs relative to the project root and
 // bound what the card may change; `carried` lists work handed over from an earlier card; `depends`
-// names the cards that must be committed first (4.7.0, the autopilot run). `parked` and `committed`
+// names the cards that must be committed first. `parked` and `committed`
 // are the run's state, written by `experts.js park` and `experts.js card-commit`, never by hand; so is
 // `status`, every transition of the card (see STATUS below). A command
-// writes the entry (`experts.js card-add`), `brief --card` reads it, and `scope` compares the files
-// git says changed with `paths`. Nothing here reads a file or runs git: the caller passes text in.
+// writes the entry (`experts.js card-add`) and `brief --card` reads it. Nothing here reads a file or runs git: the caller passes text in.
 //
 // The part between the `plan-structure` marks is pasted into the plan phase script too, which cannot import this file,
 // so that the structure check runs before the user sees the plan (rule 3).
@@ -128,7 +127,7 @@ const NEED_FIELD = /^[ \t]+(tasks|verify):\s*(.*)$/i;
 const SITUATIONS = ['new', 'change', 'bugfix'];
 
 /**
- * The plan's `## Needs` and `## Situation` (PLAN-needs-driven-flow.md): each need is a bullet with a `tasks:` and a
+ * The plan's `## Needs` and `## Situation`: each need is a bullet with a `tasks:` and a
  * `verify:` line naming cards; the situation is the first line of its section, `word: reason`. No section gives no
  * needs and no situation, which is how a plan in the old Cards format reads.
  */
@@ -327,7 +326,7 @@ function headingCardText(planText, name) {
 const cleanPath = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '');
 
 /**
- * A path of a plan with several repositories (5.2.0, lib/repos.js): `demo:src/**` is `src/**` in the repository the
+ * A path of a plan with several repositories (lib/repos.js): `demo:src/**` is `src/**` in the repository the
  * plan's header names `demo`; a path with no prefix is in the main repository (`repo: ''`). A drive (`C:/x`) is not a
  * prefix.
  */
@@ -400,10 +399,10 @@ const SETTABLE = ['parked', 'committed', 'carried', 'depends', 'status', 'decisi
  * `needs-decision` is a card held for a major decision the plan does not state; its `decision:`
  * line says which, and its work is on the branch.
  */
-const STATUS = /^(pending|running(?: \(resumed\))?|resumed|committed(?: [0-9a-f]{7,40})?|fixed-in-round(?: [0-9a-f]{7,40})?|parked \S+(?:; .*)?|needs-decision \S+(?:; .*)?|blocked by [A-Za-z0-9][A-Za-z0-9._-]*|dropped(?:; .*)?)$/;
+const STATUS = /^(pending|running(?: \(resumed\))?|resumed|committed(?: [0-9a-f]{7,40})?|fixed-in-round(?: [0-9a-f]{7,40})?|parked \S+(?:; .*)?|needs-decision \S+(?:; .*)?|blocked by [A-Za-z0-9][A-Za-z0-9._-]*|dropped(?:; .*)?|verified)$/;
 function checkStatus(value) {
   const v = String(value || '').replace(/\s+/g, ' ').trim();
-  if (!STATUS.test(v)) throw new Error(`card status "${v}" is not one of: pending, running, running (resumed), resumed, committed <sha>, fixed-in-round <sha>, parked <branch>; <reason>, needs-decision <branch>; <decision>, blocked by <card>, dropped; <what was held>`);
+  if (!STATUS.test(v)) throw new Error(`card status "${v}" is not one of: pending, running, running (resumed), resumed, committed <sha>, fixed-in-round <sha>, parked <branch>; <reason>, needs-decision <branch>; <decision>, blocked by <card>, dropped; <what was held>, verified (a verify card that changed no file)`);
   return v;
 }
 /** The status's first word, for counting: `parked`, `committed`, `blocked`, ... */
@@ -468,36 +467,32 @@ function setField(planText, name, key, value) {
   return all.join(eolOf(planText));
 }
 
-/**
- * The changed files that no path of the card covers. `makeRegExp` is the project's glob matcher
- * (`*` within a segment, `**/` across folders); a path ending in `/**` or `/` covers everything
- * below it.
- */
-function covers(paths, file, makeRegExp) {
-  // 5.2.0: `demo:src/a.js` is a file of the repository `demo`. A path of another repository, or of the main one,
-  // never covers it, whatever its glob (`**/*.js` matched the text `demo:src/a.js`).
+// A glob as a regular expression: `*` stays inside one path segment; `**/` matches any number of directories, none included.
+function globToRegExp(glob) {
+  const segment = (g) => g.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*');
+  return new RegExp(`^${glob.split('**/').map(segment).join('(?:.*/)?')}$`);
+}
+
+// Whether one of the card's paths covers `file`. A path ending in `/**` or `/` covers everything below it.
+function covers(paths, file) {
+  // `demo:src/a.js` is a file of the repository `demo`: a path of another repository, or of the main one, never
+  // covers it, whatever its glob.
   const target = splitPath(file);
   return paths.map(cleanPath).some((whole) => {
     const own = splitPath(whole);
     if (own.repo !== target.repo) return false;
-    return coversIn(own.path, target.path, makeRegExp);
+    return coversIn(own.path, target.path);
   });
 }
 
 /** One glob against one file, both of one repository. */
-function coversIn(g, file, makeRegExp) {
-  {
-    if (g.endsWith('/**')) {
-      const dir = g.slice(0, -3);
-      return file === dir || file.startsWith(`${dir}/`);
-    }
-    if (g.endsWith('/')) return file.startsWith(g);
-    return makeRegExp(g).test(file);
+function coversIn(g, file) {
+  if (g.endsWith('/**')) {
+    const dir = g.slice(0, -3);
+    return file === dir || file.startsWith(`${dir}/`);
   }
+  if (g.endsWith('/')) return file.startsWith(g);
+  return globToRegExp(g).test(file);
 }
 
-function outOfScope(files, paths, makeRegExp) {
-  return files.map(cleanPath).filter((f) => !covers(paths, f, makeRegExp));
-}
-
-module.exports = { splitPath, cardsRange, sectionRange, fencedLines, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, outOfScope, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };
+module.exports = { splitPath, cardsRange, sectionRange, fencedLines, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, globToRegExp, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };

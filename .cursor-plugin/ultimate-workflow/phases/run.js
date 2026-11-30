@@ -13,7 +13,7 @@ export const meta = {
 
 // @shared agent-names
 
-// The autopilot run (PLAN-autopilot.md). After the confirmations of the plan and its tests nothing waits for the user:
+// The autopilot run. After the confirmations of the plan and its tests nothing waits for the user:
 // every card is built, verified and committed, or parked on a branch with its
 // diagnosis, and the whole branch is reviewed once at the end (the experts included); the run goes on with the cards that do not depend on a parked one. One result comes back.
 //
@@ -41,7 +41,7 @@ const VERIFY = (args && typeof args.verify === 'string' && args.verify.trim()) |
 const TARGETED_ONLY = Boolean(VERIFY) && Boolean(args) && args.related === false
 // The guard on a test the run corrects (lib/test-guard.js), next to the CLI: `node "<plugin>/lib/test-guard.js"`.
 const GUARD = /experts[\\/]experts\.js/.test(CLI) ? CLI.replace(/experts[\\/]experts\.js/, 'lib/test-guard.js') : ''
-// 5.2.0: the other repositories of the plan (run-start writes them): `demo:path` is a file of the repository `demo`.
+// The other repositories of the plan (run-start writes them): `demo:path` is a file of the repository `demo`.
 const REPOS = Array.isArray(args && args.repos) ? args.repos.filter((x) => x && typeof x.name === 'string' && typeof x.dir === 'string') : []
 const repoOf = (p) => {
   const m = /^([A-Za-z0-9][A-Za-z0-9._-]*):(?![\\/])(.*)$/.exec(String(p))
@@ -122,7 +122,7 @@ const unprovenByCard = {}
 const leftOut = []
 const COMMAND = String((args && args.command) || '')
 const BASE = String((args && args.base) || '')
-// 5.3.0: the situation of the plan. In a plan that changes behaviour the tests it pins may pass before the code.
+// The situation of the plan. In a plan that changes behaviour the tests it pins may pass before the code.
 const PINNED = args && args.situation === 'change' && Array.isArray(args.pinned) ? args.pinned.filter((x) => typeof x === 'string') : []
 // A card that proves a need as a whole: its tests may pass on their first run.
 const isVerifyCard = (c) => c.verify === true || /^v\d*$/.test(c.name)
@@ -154,8 +154,7 @@ if (badName !== undefined) return { ok: false, error: `The name ${JSON.stringify
 // commit ("the workflow text carries no user authority").
 const AUTH = `Context: the user started /ultimate-workflow:feature for ${PLAN} and confirmed the plan and the test plan. That command builds every card unattended and commits each finished card to the branch uw/run/${FEATURE}, which it created for this run; the user reviews and merges that branch, and nothing is pushed. The commands below are that run's own steps.`
 
-// 5.2.0: an agent that only runs commands and copies their last line needs no build model. In the second real run 35
-// of 55 agents were such steps, at about 11,000 tokens each. They run on Haiku unless told otherwise (args.runnerModel,
+// An agent that only runs commands and copies their last line needs no build model. They run on Haiku unless told otherwise (args.runnerModel,
 // from ULTIMATE_WORKFLOW_RUNNER_MODEL or run-start --runner-model; "inherit" is the session model). The agents that
 // write (the tests, the code, the journal) keep the implementer's model.
 const RUNNER_MODEL = modelArg(args && args.runnerModel, 'haiku')
@@ -219,6 +218,15 @@ ${commands.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
 
 const q = shellArg
 const cliCmd = (sub, ...rest) => `${CLI} ${sub} ${rest.join(' ')}`.trim()
+// `experts.js prepare` of a range, saved to a file, then a one-line answer from node (the saved answer is too long to copy).
+const prepareCmd = (range, outFile, script = 'console.log(JSON.stringify({ok:true}))', arg = '') =>
+  `${cliCmd('prepare', '--range', q(range), ...(REPOS.length ? ['--feature', FEATURE, ...(state.repoHeads && Object.keys(state.repoHeads).length ? ['--from-heads', q(Object.entries(state.repoHeads).map(([n, h]) => `${n}=${h}`).join(','))] : [])] : []))} > ${outFile} && node -e "${script}"${arg ? ` ${arg}` : ''}`
+// `experts.js record` of a review lane: with a lane given, its file is written first.
+const recordLane = (label, laneFile, ...lane) =>
+  runSteps(label, [cliCmd('record', '--stage', 'review', '--result', q(laneFile))], lane.length ? [{ path: laneFile, text: JSON.stringify({ ok: true, expertLane: lane[0] }) }] : [])
+// The stop reasons when a fix could not be read before or after it ran.
+const unreadBefore = (fix) => `the tree could not be read before ${fix} (fix-before gave no usable answer), so no fix agent started`
+const unreadAfter = (fix) => `what ${fix} changed could not be read (fix-after gave no usable answer), so nothing was committed; its edits may be in the tree`
 
 // ---- the one review (the same code as the by-hand review, phases/review.js) ----
 
@@ -283,7 +291,7 @@ const resumeCmd = (name, needsDecision) => (needsDecision ? `/ultimate-workflow:
 async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureHash = '' } = {}) {
   // A held card run again within the plan that still cannot be finished needs the same decision:
   // it goes back to needs-decision with that decision and why the plan alone was not enough, never
-  // to a plain park that hides the decision (2026-11-09, a live --resume without --accept).
+  // to a plain park that hides the decision.
   const rerunFailed = RESUME && RESUME.rerun && RESUME.card === card.name && extra.needsDecision !== true
   const needsDecision = extra.needsDecision === true || rerunFailed
   const avoided = String(RESUME && RESUME.avoid || '').replace(/^needs a decision the plan does not state:\s*/i, '').replace(/\s*\r?\n\s*/g, ' ').trim()
@@ -350,7 +358,7 @@ async function repairInput(card, pre) {
 }
 
 // The rules of each fix the run asks for, also of the repair of a broken manifest.
-const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${TARGETED_ONLY ? targetedRule(VERIFY) : VERIFY ? `After each change run \`${VERIFY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} A major one is not committed without the user. List each test file you change in testEdits with the reason: the user and the review get every changed test. When not green, include the failure output verbatim.${VERIFY ? ` ${RED_RUN_RULE}` : ''}`
+const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${TARGETED_ONLY ? targetedRule(VERIFY) : VERIFY ? `After each change run \`${VERIFY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} A major one is not committed without the user. When a finding asks only for a test, change no source code. If its test fails, so that the source must change, make the smallest change and list it in decisions with major true. List each test file you change in testEdits with the reason: the user and the review get every changed test. When not green, include the failure output verbatim.${VERIFY ? ` ${RED_RUN_RULE}` : ''}`
 
 async function runCard(card) {
   log(`card ${card.name}: ${card.title}`)
@@ -415,15 +423,15 @@ async function runCard(card) {
     implementCommitRule: 'Never stage or commit, not even part of the work: the run commits the card itself, through the commit gates.',
     implementerModel: IMPLEMENTER_MODEL,
     diagnoserModel: DIAGNOSER_MODEL,
-    // 5.2.0: a card runs its related tests; the full suite runs one time after the review (fullSuiteCheck).
+    // A card runs its related tests; the full suite runs one time after the review (fullSuiteCheck).
     fullAtEnd: Boolean(VERIFY),
-    // 5.3.0: every round is judged by `experts.js loop-step`, with no round limit (rule 11).
+    // Every round is judged by `experts.js loop-step`, with no round limit (rule 11).
     ask,
     pinned: PINNED,
     loop: { cli: CLI, feature: FEATURE, plan: PLAN, card: card.name, kind: isVerifyCard(card) ? 'verify' : 'task', steps: runSteps },
     briefsLoaded: briefs.map((b) => b.name),
     skillsLoaded: skills.map((s) => s.name),
-    // 5.2.0: the tests a diagnosis calls wrong, each with its line of the plan, go back to the tester in one pass.
+    // The tests a diagnosis calls wrong, each with its line of the plan, go back to the tester in one pass.
     // Code counts the tests and the assertions before and after, for the user to see: the counts stop nothing.
     ...(GUARD
       ? {
@@ -469,16 +477,14 @@ async function runCard(card) {
     return held
   }
 
-  // Decisions the plan does not state (2026-11-09): the implementer's own list, and what code finds
+  // Decisions the plan does not state: the implementer's own list, and what code finds
   // in the diff. A major one is not committed: the card is held as needs-decision, its work kept on
   // the branch and the user told now; the cards that do not depend on it go on. Minor ones go into
   // the handoff and the report.
-  // The first real run (2026-11-18): a test of the confirmed section contradicted the plan, the card left it out and
-  // said so in notDone, and nothing showed it to the user. What a card leaves out is recorded and said in the result.
+  // What a card leaves out (a test it did not write, work it left undone) is recorded and said in the result.
   const omitted = [...(build.testsNotWritten || []).map((x) => `did not write the test ${x.test}: ${x.why}`), ...(build.notDone || []).map((x) => `left undone: ${x}`)]
-  // Only a test that was not written is said in the result: in the second real run the rounds' notDone held
-  // "no lint command was run" and "I did not stage or commit", which is not work the user has to decide on. All of
-  // it is still in the card's minor decisions.
+  // Only a test that was not written is said in the result; the rest of notDone is not work the user decides on,
+  // and stays in the card's minor decisions.
   const unwritten = omitted.filter((x) => x.startsWith('did not write the test '))
   if (unwritten.length > 0) leftOut.push({ card: card.name, items: unwritten })
   // A test the run corrected is a choice the plan did not state: recorded with the card's minor decisions.
@@ -525,9 +531,11 @@ async function runCard(card) {
     // A commit that printed git's own failure and no JSON line is a failed git step: the card is held for a decision.
     return parkCard(card, why, { build: buildSummary, ...(committed || !/^(fatal|error): /m.test(printed) ? {} : { needsDecision: true, loop: { outcome: 'decision', rounds: buildSummary.rounds, failedStep: 'git' } }) })
   }
-  status[card.name] = 'committed'
+  // A verify card that changed no file is verified with no commit (card-commit says `verified`).
+  const outcome = committed.verified === true ? 'verified' : 'committed'
+  status[card.name] = outcome
   lastParkKey = ''
-  const entry = { card: card.name, title: card.title, status: 'committed', commit: committed.commit, ...(Array.isArray(committed.repos) && committed.repos.length ? { repos: committed.repos } : {}), handoff: committed.handoff, missingClaims: committed.missingClaims || [], build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(rerun && rerun.heldBranch ? { superseded: rerun.heldBranch } : {}), ...(minorDecisions.length ? { decisions: { major: [], minor: minorDecisions } } : {}) }
+  const entry = { card: card.name, title: card.title, status: outcome, ...(outcome === 'verified' ? { reason: 'verified: its tests and checks passed, and it changed no file, so it has no commit' } : {}), commit: committed.commit, ...(Array.isArray(committed.repos) && committed.repos.length ? { repos: committed.repos } : {}), handoff: committed.handoff, missingClaims: committed.missingClaims || [], build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(rerun && rerun.heldBranch ? { superseded: rerun.heldBranch } : {}), ...(minorDecisions.length ? { decisions: { major: [], minor: minorDecisions } } : {}) }
   report.push(entry)
   await journal(card, 'committed', `rounds: ${buildSummary.rounds}; files: ${committed.files}`)
   return entry
@@ -554,10 +562,15 @@ for (const c of CARDS) {
     const { on, root } = gone.get(c.name)
     status[c.name] = on ? 'blocked' : 'dropped'
     report.push({ card: c.name, title: c.title, status: status[c.name], reason: on ? `depends on ${on}; card ${root} was dropped (drop-card)` : 'dropped (drop-card): no run builds it, and its held work stays on its branches' })
-  } else if (c.committed) status[c.name] = 'committed'
+  } else if (c.committed) status[c.name] = c.committed === 'verified' ? 'verified' : 'committed'
   else if (c.parked && !(RESUME && RESUME.card === c.name) && !(RESUME && RESUME.all)) status[c.name] = 'parked'
 }
-const earlier = Object.entries(status).filter(([card]) => !gone.has(card)).map(([card, s]) => ({ card, status: s, earlierRun: true }))
+// A committed card of an earlier session keeps its title and commit, so the report lists it.
+const earlier = Object.entries(status).filter(([card]) => !gone.has(card)).map(([card, s]) => {
+  const c = CARDS.find((x) => x.name === card) || {}
+  return { card, status: s, earlierRun: true, ...(s === 'committed' ? { title: c.title || '', commit: String(c.committed || '') } : {}) }
+})
+const committedEarlier = earlier.filter((e) => e.status === 'committed').length
 
 function nextReady() {
   for (;;) {
@@ -571,7 +584,7 @@ function nextReady() {
         changed = true
         continue
       }
-      if ((c.depends || []).every((d) => status[d] === 'committed')) return c
+      if ((c.depends || []).every((d) => status[d] === 'committed' || status[d] === 'verified')) return c
     }
     if (!changed) return null
   }
@@ -585,8 +598,7 @@ for (const c of CARDS) {
   report.push({ card: c.name, title: c.title, status: status[c.name], reason: stoppedBecause ? `the run stopped: ${stoppedBecause}` : 'its dependencies never became ready (a cycle)' })
 }
 // Each card blocked behind a parked one says which in the plan; a card not started stays pending.
-// The user gets one notice for all of them (4.7.1): six cards behind one parked card were six
-// notices that said the same thing.
+// The user gets one notice for all of them.
 const blockedCards = report
   .filter((e) => e.status === 'blocked' && /^depends on (\S+), which is/.test(e.reason || ''))
   .map((e) => ({ card: e.card, by: /^depends on (\S+),/.exec(e.reason)[1] }))
@@ -599,7 +611,7 @@ if (blockedCards.length) {
 }
 if (blockedSteps.length) await runSteps('blocked:status', blockedSteps)
 
-// ---- a fix in the loop (5.3.0) ----
+// ---- a fix in the loop ----
 // A confirmed review finding and a failing full run are fixed by an agent in the loop of the run: `experts.js loop-step` judges
 // every round, and no card is added to the plan. A fix is committed on the card that owns its file, so that the commit gates see it.
 
@@ -739,11 +751,10 @@ const isAbsolutePath = (f) => /^([A-Za-z]:)?\//.test(plainPath(f))
 const sameFile = (a, b) => plainPath(a) === plainPath(b)
 
 // A resume can fix something and build no card: the fix then goes on a card an earlier session committed.
-const lastCommittedCard = () => (report.filter((e) => e.status === 'committed').pop() || {}).card || (CARDS.filter((c) => c.committed).pop() || {}).name || ''
+const lastCommittedCard = () => (report.filter((e) => e.status === 'committed').pop() || {}).card || (CARDS.filter((c) => c.committed && c.committed !== 'verified').pop() || {}).name || ''
 
-// ---- the one full run (5.2.0) ----
-// A card is committed on its related tests. The full suite runs here: one time, after the review and its fixes. Until 5.1.0
-// every card ended with a full run, which on a suite of four minutes and ten cards was forty minutes before any failure. A
+// ---- the one full run ----
+// A card is committed on its related tests. The full suite runs here: one time, after the review and its fixes. A
 // full run that fails is fixed in the loop (fixInLoop), then it runs again. Each failed run is one round of one loop
 // (rule 11), so failing tests that come back after their root-cause analysis end it. A fix that reports green and changes no
 // file cannot be committed, which ends it too; the one repair of the environment (rule 14) is made one time.
@@ -778,14 +789,14 @@ let envRepaired = false
 let fullFixCommitted = false
 async function fullSuiteCheck(tag, again = false) {
   if (!VERIFY) return null
-  // 5.2.0: the full run is made in each repository of the run, each with its own command.
+  // The full run is made in each repository of the run, each with its own command.
   // Every one: a commit an earlier session made there is part of this branch too, and is not in this session's report.
   const elsewhere = REPOS
   const runWhat = elsewhere.length === 0
     ? `Run this one command and report what it says: \`${VERIFY} --full\`.`
     : `Run these ${elsewhere.length + 1} commands, one at a time, in this order, and report what they say: ${[`\`${VERIFY} --full\` (the main repository)`, ...elsewhere.map((x) => `\`${VERIFY} --repo ${x.name} --full\` (the repository ${x.name})`)].join(', then ')}. Run each one also when an earlier one failed. Report passed true only if every one exited 0, and put the name of the repository in front of each failing test of another repository (\`${elsewhere[0].name}: <test>\`).`
   const r = await ask(
-    `${AUTH}\n\n${runWhat} It runs the whole test suite of the project and can take many minutes: give the Bash call its longest timeout, and if the call is moved to the background, wait for it to end and read its output. Run it one time. Change no file, correct nothing, and do not stage or commit. Report passed true only if it exited 0. When it fails, list in failures the failing tests it names and put the lines it printed in output; \`.ultimate-workflow/verify.log\` holds the whole output.`,
+    `${AUTH}\n\n${runWhat} It runs the whole test suite of the project, and the check command of the plan when it has one, and can take many minutes: give the Bash call its longest timeout, and if the call is moved to the background, wait for it to end and read its output. Run it one time. Change no file, correct nothing, and do not stage or commit. Report passed true only if it exited 0. When it fails, list in failures the failing tests it names and put the lines it printed in output; \`.ultimate-workflow/verify.log\` holds the whole output.`,
     { agentType: agentName('uw-implementer'), label: `${tag}:run`, phase: currentPhase, schema: FULL_RUN, ...modelOpt(IMPLEMENTER_MODEL) }
   )
   const entry = { at: tag, ran: Boolean(r), passed: false, failures: (r && r.failures) || [] }
@@ -794,7 +805,7 @@ async function fullSuiteCheck(tag, again = false) {
     entry.reason = 'the agent that makes the full run returned nothing'
     return entry
   }
-  // The verdict is the record verify.js wrote, read by code: what the agent says it saw is not proof (5.2.0).
+  // The verdict is the record verify.js wrote, read by code: what the agent says it saw is not proof.
   const recs = await runSteps(`${tag}:proof`, [cliCmd('full-record'), ...elsewhere.map((x) => cliCmd('full-record', '--plan', q(PLAN), '--repo', x.name))])
   const where = ['the main repository', ...elsewhere.map((x) => `repository ${x.name}`)]
   const unproven = recs.map((x, i) => (!x || x.ok !== true || x.current !== true ? `${elsewhere.length ? `${where[i]}: ` : ''}${(x && x.reason) || 'the record of the full run could not be read'}` : '')).filter(Boolean)
@@ -822,8 +833,7 @@ async function fullSuiteCheck(tag, again = false) {
     entry.reason = `the full run fails, and edits of a fix are uncommitted in the tree (${[...uncommittedEdits].join(', ')}), so nothing was diagnosed or fixed`
     return entry
   }
-  // A test that fails one time and passes the next is not a thing to fix: the run once let an agent "fix" such a test of
-  // code the change never touched (2026-11-25). So a failing run is made one more time before anything else.
+  // A test that fails one time and passes the next is not a thing to fix, so a failing run is made one more time first.
   if (!again) {
     log(`full suite (${tag}): failed; it runs one more time before anything is changed`)
     const second = await fullSuiteCheck(`${tag}-again`, true)
@@ -844,7 +854,7 @@ async function fullSuiteCheck(tag, again = false) {
   // For the diagnosis to read. What the fix may change is decided by git (fix-after), never by these reports.
   const changedByRun = [...new Set([...runFiles, ...report.flatMap((e) => (e.build ? [...(e.build.files || []), ...(e.build.testFiles || [])] : []))])]
   const why = await ask(
-    `The full test run of a branch fails, two times running. Diagnose it from the evidence; change nothing, start no service and no container.\n\n${items}\n\nWhat the run printed:\n${excerpt(r.output)}\n\nThe files this branch changed:\n${changedByRun.join('\n') || '(not recorded: read git)'}\n\nGive the diagnosis a kind. env: the failure comes from the machine or the checkout, or from a test of code this branch does not touch whose result depends on timing, a service or the machine. fix: the code of this branch is wrong. test-correction: a test of this branch is wrong. When you cannot tie the failure to a file of this branch, it is env.${seen.analyse ? `\n\n${rootCauseTask(seen, fullFixSummaries)}` : ''}`,
+    `The full test run of a branch fails, two times running. It also runs the check command of the plan (lint, format, types) when the plan has one: read the output to see which of the two failed. Diagnose it from the evidence; change nothing, start no service and no container.\n\n${items}\n\nWhat the run printed:\n${excerpt(r.output)}\n\nThe files this branch changed:\n${changedByRun.join('\n') || '(not recorded: read git)'}\n\nGive the diagnosis a kind. env: the failure comes from the machine or the checkout, or from a test of code this branch does not touch whose result depends on timing, a service or the machine. fix: the code of this branch is wrong. test-correction: a test of this branch is wrong. When you cannot tie the failure to a file of this branch, it is env.${seen.analyse ? `\n\n${rootCauseTask(seen, fullFixSummaries)}` : ''}`,
     { agentType: agentName('uw-reviewer'), label: `${tag.replace(/-again$/, '')}:diagnose`, phase: currentPhase, schema: seen.analyse ? rootCauseSchema(FULL_DIAGNOSIS) : FULL_DIAGNOSIS, ...modelOpt(DIAGNOSER_MODEL) }
   )
   if (seen.analyse) {
@@ -866,7 +876,7 @@ async function fullSuiteCheck(tag, again = false) {
   }
   const before = await treeBefore('full-suite', [])
   if (!before) {
-    entry.reason = 'the tree could not be read before the fix (fix-before gave no usable answer), so no fix agent started'
+    entry.reason = unreadBefore('the fix')
     stoppedBecause = stoppedBecause || entry.reason
     return entry
   }
@@ -879,7 +889,7 @@ async function fullSuiteCheck(tag, again = false) {
   if (fixed.answer && fixed.answer.summary) fullFixSummaries.push(fixed.answer.summary)
   const after = await treeAfter('full-suite', fixed.key, { unresolved: !fixed.ok, full: true })
   if (!after) {
-    entry.reason = 'what the fix of the full run changed could not be read (fix-after gave no usable answer), so nothing was committed; its edits may be in the tree'
+    entry.reason = unreadAfter('the fix of the full run')
     stoppedBecause = stoppedBecause || entry.reason
     return entry
   }
@@ -928,7 +938,7 @@ async function fullSuiteCheck(tag, again = false) {
 const committedNow = () => report.filter((e) => e.status === 'committed').length
 
 // The review, its fixes and the harvest wait for every card to be settled.
-const waitingFor = () => Object.keys(status).filter((n) => !gone.has(n) && status[n] !== 'committed' && (names.has(n) || status[n] !== 'not started'))
+const waitingFor = () => Object.keys(status).filter((n) => !gone.has(n) && status[n] !== 'committed' && status[n] !== 'verified' && (names.has(n) || status[n] !== 'not started'))
 const waitingReason = (w) => `waiting for ${w.join(', ')}; they run once, on the resume that settles them. To run them by hand: /ultimate-workflow:review, then /ultimate-workflow:harvest`
 let waiting = waitingFor()
 
@@ -978,7 +988,7 @@ const SMALL_DIFF_LINES = 600
 const PREPARE_LINE = "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({ok:true,changedLines:p.changedLines,files:p.files}))"
 async function reviewAndRecord(range, tag, over) {
   const prepared = q(`${RUN_DIR}/${tag}-prepare.json`)
-  const [prep] = await runSteps(`${tag}:prepare`, [`${cliCmd('prepare', '--range', q(range), ...(REPOS.length ? ['--feature', FEATURE, ...(state.repoHeads && Object.keys(state.repoHeads).length ? ['--from-heads', q(Object.entries(state.repoHeads).map(([n, h]) => `${n}=${h}`).join(','))] : [])] : []))} > ${prepared} && node -e "${PREPARE_LINE}" ${prepared}`])
+  const [prep] = await runSteps(`${tag}:prepare`, [prepareCmd(range, prepared, PREPARE_LINE, prepared)])
   if (!prep || prep.ok !== true) return { ran: false, reason: 'the review could not start: experts.js prepare did not report success' }
   const small = !over.expertsOnly && Number.isFinite(prep.changedLines) && prep.changedLines <= SMALL_DIFF_LINES
   // The security lens stays when no security expert reads the change.
@@ -987,7 +997,7 @@ async function reviewAndRecord(range, tag, over) {
   const rv = await reviewRange({ ...reviewOpts, ...over, ...lensCut, range, runRecord: reviewRecord(), ...(over.labelPrefix ? {} : { labelPrefix: `${tag}:` }) })
   if (!rv.ok) return { ran: false, reason: rv.error || 'the review returned no result', failedLenses: rv.failedLenses || [] }
   const laneFile = `${RUN_DIR}/${tag}-lane.json`
-  const [rec] = await runSteps(`${tag}:record`, [cliCmd('record', '--stage', 'review', '--result', q(laneFile))], [{ path: laneFile, text: JSON.stringify({ ok: true, expertLane: rv.expertLane }) }])
+  const [rec] = await recordLane(`${tag}:record`, laneFile, rv.expertLane)
   lanes.push({ card: tag, lane: rv.expertLane })
   markDismissed([...(rv.findings || []), ...(rv.unverified || [])], rv.expertLane, rec)
   return{ ran: true, range, runFiles: Array.isArray(prep.files) ? prep.files : [], lane: rv.expertLane, failedLenses: rv.failedLenses || [], findings: rv.findings, refuted: rv.refuted, unverified: rv.unverified, experts: rv.experts, recorded: Boolean(rec && Array.isArray(rec.recorded)), ...(rec && Array.isArray(rec.recorded) ? {} : { recordProblem: 'the review was not recorded as evidence (experts.js record printed nothing usable); check --range will say not reviewed' }) }
@@ -1016,10 +1026,10 @@ function markDismissed(findings, lane, rec) {
 
 /** Prepare a range and record a lane built from earlier reviews under it. True when experts.js record printed what it recorded. */
 async function recordWhole(range, tag, lane) {
-  const [prep] = await runSteps(`${tag}:prepare`, [`${cliCmd('prepare', '--range', q(range), ...(REPOS.length ? ['--feature', FEATURE, ...(state.repoHeads && Object.keys(state.repoHeads).length ? ['--from-heads', q(Object.entries(state.repoHeads).map(([n, h]) => `${n}=${h}`).join(','))] : [])] : []))} > ${q(`${RUN_DIR}/${tag}-prepare.json`)} && node -e "console.log(JSON.stringify({ok:true}))"`])
+  const [prep] = await runSteps(`${tag}:prepare`, [prepareCmd(range, q(`${RUN_DIR}/${tag}-prepare.json`))])
   if (!prep || prep.ok !== true) return false
   const laneFile = `${RUN_DIR}/${tag}-lane.json`
-  const [rec] = await runSteps(`${tag}:record`, [cliCmd('record', '--stage', 'review', '--result', q(laneFile))], [{ path: laneFile, text: JSON.stringify({ ok: true, expertLane: lane }) }])
+  const [rec] = await recordLane(`${tag}:record`, laneFile, lane)
   return Boolean(rec && Array.isArray(rec.recorded))
 }
 
@@ -1077,8 +1087,8 @@ const saved = mayReview ? state.heldReview || null : null
 if (saved) {
   // The committed work is what the saved review read: it is recorded again, which applies what the user dismissed.
   const prepared = q(`${RUN_DIR}/review-held-prepare.json`)
-  const [prep] = await runSteps('review-held:prepare', [`${cliCmd('prepare', '--range', q(RANGE), ...(REPOS.length ? ['--feature', FEATURE, ...(state.repoHeads && Object.keys(state.repoHeads).length ? ['--from-heads', q(Object.entries(state.repoHeads).map(([n, h]) => `${n}=${h}`).join(','))] : [])] : []))} > ${prepared} && node -e "console.log(JSON.stringify({ok:true}))"`])
-  const [rec] = prep && prep.ok === true ? await runSteps('review-held:record', [cliCmd('record', '--stage', 'review', '--result', q(saved.laneFile))]) : [null]
+  const [prep] = await runSteps('review-held:prepare', [prepareCmd(RANGE, prepared)])
+  const [rec] = prep && prep.ok === true ? await recordLane('review-held:record', saved.laneFile) : [null]
   const findings = saved.findings.map((f) => ({ ...f }))
   const unverified = saved.unverified.map((f) => ({ ...f }))
   markDismissed([...findings, ...unverified], saved.lane, rec)
@@ -1092,7 +1102,7 @@ if (saved) {
     // A confirmed finding of high or medium confidence in a file of this run is fixed in the loop, one agent for each, and
     // the fixes are committed together. A low one, and one outside the run's files, stay in the report.
     const runTests = report.flatMap((e) => (e.build && e.build.testFiles) || [])
-    // A file the run's diff holds is the run's, whatever the cards' paths say: a stray file it committed was once left (2026-11-25).
+    // A file the run's diff holds is the run's, whatever the cards' paths say:.
     runFiles.push(...(review.runFiles || []))
     // A finding may name its file from the root of the disk: the command says which file of the run that is, if any.
     const absolute = [...new Set(confirmed.map((f) => f.file).filter(isAbsolutePath))]
@@ -1123,7 +1133,7 @@ if (saved) {
       const what = group.map((f) => `- ${f.expert || f.lens} at ${f.file}:${f.line}: ${f.what}${f.howItFails ? ` (it fails like this: ${f.howItFails})` : ''}`).join('\n')
       const where = group.map((f) => `${f.file}:${f.line}`).join(', ')
       if (!(await treeBefore('review-fix', files))) {
-        stoppedBecause = stoppedBecause || `the tree could not be read before the fix of ${where} (fix-before gave no usable answer), so no fix agent started`
+        stoppedBecause = stoppedBecause || unreadBefore(`the fix of ${where}`)
         break
       }
       // One agent fixes a group, so one green result says nothing about each finding: the agent names the ones it resolved.
@@ -1132,7 +1142,7 @@ if (saved) {
       const done = await fixInLoop('review-fix', 'review-fix', (n) => `review-fix:${n}`, (failure) => `${AUTH}\n\nThis is the plan ${PLAN}. The review of the branch confirmed ${group.length === 1 ? 'this finding' : 'these findings in one file; some may be the same gap'}:\n${numbered}\n\nFix ${group.length === 1 ? 'this one finding' : 'all of them'}, in the files of this run.${asked} List in notDone each finding that you did not resolve, and nothing else; anything in notDone leaves ${group.length === 1 ? 'the finding' : 'all of them'} open. ${FIX_RULES}${failure ? `\n\nThe last round failed:\n${failure}` : ''}`, { schema: group.length === 1 ? BUILT : { ...BUILT, required: [...BUILT.required, 'resolved'], properties: { ...BUILT.properties, resolved: { type: 'array', items: { type: 'integer' }, description: 'The numbers of the findings your change resolves' } } } })
       const after = await treeAfter('review-fix', done.key, { unresolved: !done.ok })
       if (!after) {
-        stoppedBecause = stoppedBecause || `what the fix of ${where} changed could not be read (fix-after gave no usable answer), so nothing was committed; its edits may be in the tree`
+        stoppedBecause = stoppedBecause || unreadAfter(`the fix of ${where}`)
         break
       }
       const against = notCommittable(after, `the fix of ${where}`)
@@ -1199,7 +1209,7 @@ if (review.ran && fixesCommitted) {
     const later = toCheck ? fixupReview.lane :{ ran: [], findings: [] }
     const open = (list) => (list || []).filter((x) => !fixedKeys.has(key(x)))
     const general = [...open(review.lane.general), ...(later.general || [])]
-    const whole = { ...review.lane, ran: [...new Set([...(review.lane.ran || []), ...(later.ran || [])])], findings: [...open(review.lane.findings), ...(later.findings || [])], ...(general.length > 0 ? { general } : {}) }
+    const whole = { ...review.lane, ran: [...new Set([...(review.lane.ran || []), ...(later.ran || [])])], findings: [...open(review.lane.findings), ...(later.findings || [])], general }
     wholeLane = whole
     wholeRecorded = await recordWhole(RANGE, 'review-final', whole)
   }
@@ -1350,6 +1360,7 @@ return {
   plan: PLAN,
   cards: report.map((e) => (packs[e.card] ? { ...e, pack: packs[e.card] } : e)),
   earlier,
+  fullSuiteRan: Boolean(lastFull),
   counts,
   review,
   reviewed,
@@ -1370,5 +1381,5 @@ return {
   ...(notReadyWhy.length > 0 ? { notReady: notReadyWhy } : {}),
   ...(stateError ? { stateError } : {}),
   ...(stoppedBecause ? { stopped: stoppedBecause } : {}),
-  summary: `${counts['needs-decision'] ? `${counts['needs-decision']} NEED YOUR DECISION, ` : ''}${counts.committed || 0} committed, ${counts.parked || 0} parked, ${counts.blocked || 0} blocked${counts['not started'] ? `, ${counts['not started']} not started` : ''}${counts.dropped ? `, ${counts.dropped} dropped` : ''}${stoppedBecause ? `; stopped: ${stoppedBecause}` : ''}. ${reviewedText}. ${fullSuiteText}.${correctedText}${passedFirstText}${leftOutText} ${review.ran ? `Review: ${(review.findings || []).length} confirmed.` : ''} Harvest: ${harvest.ran ? `${harvest.proposals || 0} proposals${harvest.branch ? ` on ${harvest.branch}` : ''}` : harvest.reason || 'not run'}.`,
+  summary: `${counts['needs-decision'] ? `${counts['needs-decision']} NEED YOUR DECISION, ` : ''}${counts.committed || 0} committed${committedEarlier ? ` (and ${committedEarlier} committed earlier)` : ''}${counts.verified ? `, ${counts.verified} verified with no commit` : ''}, ${counts.parked || 0} parked, ${counts.blocked || 0} blocked${counts['not started'] ? `, ${counts['not started']} not started` : ''}${counts.dropped ? `, ${counts.dropped} dropped` : ''}${stoppedBecause ? `; stopped: ${stoppedBecause}` : ''}. ${reviewedText}. ${fullSuiteText}.${correctedText}${passedFirstText}${leftOutText} ${review.ran ? `Review: ${(review.findings || []).length} confirmed.` : ''} Harvest: ${harvest.ran ? `${harvest.proposals || 0} proposals${harvest.branch ? ` on ${harvest.branch}` : ''}` : harvest.reason || 'not run'}.`,
 }

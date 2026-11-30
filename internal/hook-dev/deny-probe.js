@@ -5,7 +5,7 @@
 // pre-tool hook actually DENY a file edit, or only observe it?
 //
 // Behaviour:
-//   1. Records the payload, exactly like hooks/dev/record.js.
+//   1. Records the payload, exactly like internal/hook-dev/record.js.
 //   2. If the tool targets a path containing the sentinel "o2-probe", emits a
 //      deny in every vendor dialect at once and exits 2.
 //   3. Otherwise allows, silently.
@@ -14,7 +14,7 @@
 // to any other file passes straight through.
 //
 //   --vendor <name>   fixture subdirectory (default "unknown")
-//   --out <dir>       fixture root (default <repo>/fixtures)
+//   --out <dir>       fixture root (default: the plugin fixtures folder)
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -46,7 +46,7 @@ process.stdin.on('end', () => {
       const i = argv.indexOf(`--${n}`);
       return i >= 0 && argv[i + 1] ? argv[i + 1] : null;
     };
-    const root = flag('out') || path.join(__dirname, '..', '..', 'fixtures');
+    const root = flag('out') || path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'fixtures');
     const vendor = flag('vendor') || 'unknown';
     const event = payload.hook_event_name || payload.hookEventName || payload.event || 'unknown';
     const safe = String(event).replace(/[^A-Za-z0-9_-]/g, '_');

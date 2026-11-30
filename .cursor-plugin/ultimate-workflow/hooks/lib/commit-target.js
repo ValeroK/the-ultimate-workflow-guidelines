@@ -3,7 +3,7 @@
 // Which folder a shell command acts in. Pure: text in, folders out.
 //
 // A hook gets the folder the host's shell is in. `git -C <dir> commit` and `cd <dir> && git commit` commit somewhere
-// else, and until 5.3.0 the commit check read the shell's folder for them. This reads enough of the command to follow
+// else, so the shell's folder is the wrong one to check. This reads enough of the command to follow
 // `cd`, subshells and git's own folder options. It is not a shell: a folder it cannot read (a variable, a command
 // substitution) is reported as unknown (`dir: null`), never guessed.
 

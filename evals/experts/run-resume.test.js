@@ -887,7 +887,7 @@ test('a fix of the full run on a resume that builds no card is committed on a co
     const second = await world.run(world.start({ resume: true }), models);
     const subject = main.git('log', '-1', '--format=%s');
     assert.match(second.result.fullSuite.text, /^Full suite: passed after 1 fix round/, second.result.summary);
-    assert.strictEqual(subject, 'card b: card b', 'the fix is committed on a card of the earlier session');
+    assert.strictEqual(subject, 'fix on card b: card b', 'the fix is committed on a card of the earlier session');
     assert.deepStrictEqual(main.filesOf('HEAD').filter((f) => !f.startsWith('PLAN-')), [file]);
     // Rule 25: only the file outside the branch and the cards is an extra one.
     const listed = finishRun(world, second.result).split('\n').filter((l) => /extra file/i.test(l));

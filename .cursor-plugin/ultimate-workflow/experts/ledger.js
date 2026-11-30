@@ -1,8 +1,7 @@
 'use strict';
 
-// The value ledger (PLAN-value-ledger.md, decided 2026-10-29): one append-only JSON line per phase
-// run and per catch, in .ultimate-workflow/ledger.jsonl, and a report built from it in code. On the
-// CEO dashboard run all of this was kept by hand. Code records and adds up; it never judges: whether
+// The value ledger: one append-only JSON line per phase run and per catch, in
+// .ultimate-workflow/ledger.jsonl, and a report built from it in code. Code records and adds up; it never judges: whether
 // a catch was unique to the experts, or real, is the user's or the session's call, recorded as said.
 
 const fs = require('node:fs');
@@ -92,7 +91,7 @@ function addRun(cwd, phase, row, rawResult) {
     ...(typeof row.durationMs === 'number' ? { durationMs: row.durationMs } : {}),
     ...(typeof row.plan === 'string' && row.plan ? { plan: row.plan } : {}),
     ok: Boolean(result && result.ok),
-    // 4.7.0: a plan run the user threw away, or one run again, still cost its tokens; it is recorded, marked.
+    // A plan run the user threw away, or one run again, still cost its tokens: it is recorded, marked.
     ...(row.abandoned === true ? { abandoned: true } : {}),
     workarounds: (Array.isArray(row.workarounds) ? row.workarounds : []).filter((w) => typeof w === 'string' && w.trim()),
     experts: { selected: lane.selected || [], ran: lane.ran || [], failed: lane.failed || [] },
@@ -135,9 +134,8 @@ function addRun(cwd, phase, row, rawResult) {
     entry.experts = { selected: [...new Set(lanes.flatMap((l) => l.selected || []))], ran: [...new Set(lanes.flatMap((l) => l.ran || []))], failed: [...new Set(lanes.flatMap((l) => l.failed || []))] };
   }
   const written = append(cwd, entry);
-  // Bug 1 (4.7.0): the review's and the experts check's findings were in the run row as a count and
-  // never as catches, so /value showed no review at all. Each finding that survived the skeptic is
-  // now a catch, open until the user or a test settles it; one already on record is not added twice.
+  // Each finding that survived the skeptic is a catch, open until the user or a test settles it; one already
+  // on record is not added twice.
   for (const c of findingsAsCatches(phase, result)) {
     if (!readAll(cwd).some((e) => e.kind === 'catch' && e.key === c.key)) append(cwd, { kind: 'catch', id: newId(), at: entry.at, ...c, unique: 'unknown', status: 'open', run: entry.id });
   }
@@ -149,7 +147,7 @@ function addRun(cwd, phase, row, rawResult) {
 const catchKey = (by, f) => crypto.createHash('sha256').update(`${by}|${f.file}|${String(f.what || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 120)}`).digest('hex').slice(0, 12);
 
 /**
- * 5.2.1: a finding that a committed fix-up card of the run took is a confirmed catch. The skeptic confirmed it, and a
+ * A finding that a committed fix-up card of the run took is a confirmed catch. The skeptic confirmed it, and a
  * correction with its test is in a commit; the commit is the evidence. The run result lists those findings
  * (`review.fixed`, phases/run.js). A catch that is not open any more (the user confirmed or refuted it) is not
  * touched, so recording the same result two times adds nothing.
@@ -303,13 +301,7 @@ function cli(argv, cwd, out, fail) {
     o[a.slice(2)] = v;
     i += 1;
   }
-  const readJson = (p) => {
-    try {
-      return JSON.parse(fs.readFileSync(path.resolve(cwd, p), 'utf8').replace(/^﻿/, ''));
-    } catch (err) {
-      throw new Error(`${p} is not readable JSON (${err.message})`);
-    }
-  };
+  const readJson = (p) => readJsonFile(cwd, p);
   if (sub === 'add') {
     if (!o.phase || !o.row) fail('ledger add needs --phase <phase> --row <row.json> [--result <workflow result.json>]');
     return out(addRun(cwd, o.phase, readJson(o.row), o.result ? readJson(o.result) : null));
@@ -320,4 +312,13 @@ function cli(argv, cwd, out, fail) {
   return fail(`ledger: unknown subcommand ${sub || '(none)'} (expected add, catch, confirm, refute, report)`);
 }
 
-module.exports = { PHASES, file, readAll, addRun, addCatch, settleCatch, report, unwrapResult, findingsAsCatches, cli };
+/** A JSON file named on the command line, relative to `cwd`; a BOM is dropped. */
+function readJsonFile(cwd, p) {
+  try {
+    return JSON.parse(fs.readFileSync(path.resolve(cwd, p), 'utf8').replace(/^﻿/, ''));
+  } catch (err) {
+    throw new Error(`${p} is not readable JSON (${err.message})`);
+  }
+}
+
+module.exports = { basisKind, basisSkill, readJsonFile, PHASES, file, readAll, addRun, addCatch, settleCatch, report, unwrapResult, findingsAsCatches, cli };

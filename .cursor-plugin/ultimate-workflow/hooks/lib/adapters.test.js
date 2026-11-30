@@ -37,7 +37,7 @@ function has(vendor, name) {
 function whyNoFixture(vendor) {
   const dir = path.join(FIXTURES, vendor);
   if (!fs.existsSync(dir) || fs.readdirSync(dir).length === 0) {
-    return `no recorded ${vendor} payloads in fixtures/${vendor}/ -- register hooks/dev/record.js on that host, run one session, and commit the result`;
+    return `no recorded ${vendor} payloads in fixtures/${vendor}/ -- register internal/hook-dev/record.js on that host, run one session, and commit the result`;
   }
   return null;
 }

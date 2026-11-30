@@ -1,34 +1,16 @@
 'use strict';
 
-// The autopilot run (4.7.0, PLAN-autopilot.md): everything a card of the unattended run (the Full tier of `/ultimate-workflow:feature`) needs
-// that has to touch files or git, as one command each, so a workflow agent runs one command and no
-// ad-hoc git. A workflow script cannot read a file or run a command; what these print (one JSON line,
-// always with a boolean `ok`, because the agents that run them do not see exit codes) is what the
-// script gets back.
+// The autopilot run: everything a card of the unattended run (the Full tier of `/ultimate-workflow:feature`) needs
+// that has to touch files or git, as one command each, so a workflow agent runs one command and no ad-hoc git. A
+// workflow script cannot read a file or run a command; what these print (one JSON line, always with a boolean `ok`,
+// because the agents that run them do not see exit codes) is what the script gets back.
 //
-//   experts.js pack       --plan P --card C --feature F [--resume]   the card's context pack, and its preflight
-//   experts.js handoff    --card C --feature F --range A..B [--claimed a,b]   what the card left for the next ones, from git
-//   experts.js park       --plan P --card C --feature F --reason-file R   commit the card's work to uw/parked/F/C and put those files back
-//   experts.js unpark     --plan P --card C --feature F               bring a parked card's work back onto the tip
-//   experts.js drop-card  --plan P --card C --feature F               give up a card: its held branches stay, and no run builds it
-//   experts.js commit-plan --plan P                                   commit the plan file alone, through the commit check
-//   experts.js journal    add --feature F --card C --from FILE [--status committed|parked]
-//   experts.js journal    compact --feature F --card C --from FILE    replace the oldest entries' text with a summary
-//   experts.js card-commit --plan P --card C --feature F              the commit check without the experts part (left to the run's review), then the commit
-//   experts.js card-status --plan P --card C --status S               a card's status in the plan (running, blocked by C)
-//   experts.js run-branch --feature F                                 create and check out uw/run/F from the current tip
-//   experts.js harvest-branch --feature F --from FILE                 harvest proposals as commits on uw/harvest/F
-//   experts.js ensure-ignored                                         add .ultimate-workflow/ to the project's .gitignore
-//   experts.js loop-step  --feature F --card C --round N [--kind task|verify] --status green|red [--failure-file P] [--plan P] [--noted]
-//                                                                     the outcome of one round of a card's loop: continue, resolved, resolved-note or decision
-//                                                                     (a repeat is judged on the failing test names that verify.js recorded, not on --failure-file)
-//   experts.js loop-note  --feature F --card C --round N --kind fix|test-correction|wiring|env|unproven|dispute|input|root-cause (--text T | --text-file P)
-//                                                                     one entry of the log of what the agent decided alone or flagged
-//   experts.js test-snapshot --plan P --card C --feature F            the new tests of a card as written, so that card-commit finds each later test change
-//   experts.js run-report --result R [--out P]                        the final report, written from the Workflow output file
-//   experts.js run-start --plan P --feature F [--resume | --resume-card C --resume-reason T]
-//                                                                     branch, ignore line, baseline and script, as one step
-//   experts.js run-finish --output O [--run-id ID]                    keep the output file, write the report, add the ledger row
+// Commands, run as `experts.js <command> [--option value]`; `cli` below names the options of each:
+//   before the run   run-place, run-worktree, run-start, ensure-ignored, run-branch
+//   a card           pack, handoff, test-snapshot, loop-step, loop-note, decisions, card-commit, card-status, journal add|compact
+//   held work        park, unpark, drop-card, commit-plan
+//   fixes            fix-before, fix-after, fix-hold, run-paths, full-record
+//   after the run    run-state, harvest-branch, run-report, run-finish, notify
 //
 // Where things live: .ultimate-workflow/run/<feature>/journal.md and
 // .ultimate-workflow/run/<feature>/cards/<card>/{context.md,handoff.md,parked.md}.
@@ -43,6 +25,7 @@ const memoryLib = require('../lib/memory.js');
 const packLib = require('../lib/pack.js');
 const runRules = require('../lib/run-rules.js');
 const heldLib = require('../lib/held-edits.js');
+const { git, who: authorEnv, worktreesOf, lstatOrNull, pruneEmpty } = require('../lib/git-fs.js');
 const { activeFile, folderFields, folderRefusal } = require('../lib/run-folder.js');
 const { blocking } = require('../lib/blocking.js');
 
@@ -61,6 +44,13 @@ function checkFeature(feature) {
   return feature;
 }
 
+/** The card of the plan text by its name; a command that names no card of the plan stops. */
+function cardOf(planText, name, plan) {
+  const card = cardsLib.findCard(planText, name);
+  if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  return card;
+}
+
 function runDir(cwd, feature) {
   return path.join(cwd, '.ultimate-workflow', 'run', checkFeature(feature));
 }
@@ -72,10 +62,25 @@ function cardDir(cwd, feature, card) {
 
 const rel = (cwd, p) => fwd(path.relative(cwd, p));
 
-function git(cwd, args, { env = {}, allowFail = false } = {}) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...env } });
-  if (!allowFail && (r.error || r.status !== 0)) throw new Error(`git ${args.join(' ')} failed${r.stderr ? `: ${r.stderr.trim()}` : ''}`);
-  return r;
+const headOf = (dir, opts) => git(dir, ['rev-parse', 'HEAD'], opts).stdout.trim();
+const branchName = (dir, opts) => git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], opts).stdout.trim();
+
+/** The content of a JSON file, or null when it is missing or cannot be read. */
+const jsonFile = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+/** The run record `run.json` of a feature, or null when it is missing or cannot be read. */
+const runRecord = (cwd, feature) => jsonFile(path.join(runDir(cwd, feature), 'run.json'));
+
+/** Write a JSON file, its folder made first. `pretty`: the indent of JSON.stringify. */
+function writeJson(file, value, pretty) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(value, null, pretty)}\n`);
 }
 
 const lines = (text) => String(text || '').split(/\r?\n/);
@@ -111,18 +116,17 @@ const SHARED = /^(goal|goals|decisions?|constraints?|contracts?|interfaces?|expe
 const nameRe = (name) => new RegExp(`^(?:card\\s+)?${String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'i');
 
 /**
+ * The heading of the test plan: "Tests", "Test", "Test plan" or "Test cases", alone, or with a note after a mark
+ * ("Tests (confirmed)", "Tests: draft") or after by, for, per, of ("Tests by card"). "Test data" and "Test strategy"
+ * are other sections. lib/plan-state.js uses this same rule, so the run and `plan-state` cannot disagree.
+ */
+const TESTS_TITLE = /^(tests?|test plan|test cases)(\s*[(:\-\u2013\u2014].*|\s+(by|for|per|of)\b.*)?$/i;
+
+/**
  * The card's section of the test plan: under the plan's Tests heading, the subheading that names
  * the card ("### 2: parser", "### Card 2"). A plan with one card and no subheadings: the Tests
  * section itself. Null when there is none, which fails the preflight.
  */
-/**
- * The heading of the test plan: "Tests", "Test", "Test plan" or "Test cases", alone, or with a note after a mark
- * ("Tests (confirmed)", "Tests: draft") or after by, for, per, of ("Tests by card"). "Test data" and "Test strategy"
- * are other sections: the first heading that only started with "test" was taken as the test plan before 5.2.0.
- * lib/plan-state.js uses this same rule, so the run and `plan-state` cannot disagree.
- */
-const TESTS_TITLE = /^(tests?|test plan|test cases)(\s*[(:\-\u2013\u2014].*|\s+(by|for|per|of)\b.*)?$/i;
-
 function testSection(planText, card, cardCount) {
   const heads = sections(planText);
   const tests = heads.find((h) => TESTS_TITLE.test(h.title));
@@ -164,22 +168,21 @@ function matchingTopicals(cwd, card, memoryRoot = '') {
   return memoryLib.matchTopicals(memoryMd, topicals, card, memoryRoot).map(({ file, ...m }) => ({ path: fwd(path.join(memoryRoot, file)), ...m }));
 }
 
+/** The names the run gives the cards it adds itself: the review's fix-up cards, the findings card, the card for a failing full run. */
+const RUN_ADDED = /^(fixup|findings|full-suite)(-|$)/i;
+
 /**
  * The context pack for one card: the paths its agents read, each with a one-line summary, written
  * to cards/<card>/context.md. Preflight in the same step: a document the plan cites that does not
  * exist (and that no card is to create), or no test-plan section for the card, fails with a reason
  * the run turns into a park.
  */
-/** The names the run gives the cards it adds itself: the review's fix-up cards, the findings card, the card for a failing full run. */
-const RUN_ADDED = /^(fixup|findings|full-suite)(-|$)/i;
-
 function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, dry = false }) {
   if (!plan) throw new Error('pack needs --plan');
   const planFile = path.resolve(cwd, plan);
   const planText = fs.readFileSync(planFile, 'utf8');
   const all = cardsLib.parseCards(planText);
-  const card = cardsLib.findCard(planText, name);
-  if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  const card = cardOf(planText, name, plan);
   const dir = cardDir(cwd, feature, card.name);
   const planRel = rel(cwd, planFile);
   const problems = [];
@@ -205,8 +208,7 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
   if (cardsHead) addRange(cardsHead, `## Cards: this card is "${card.name}: ${card.title}"`);
   // A card the run adds itself (the findings card, the review's fix-up card) has no test-plan
   // section: its work is the carried items, and the tests are written for them.
-  // 5.2.0: a resume builds the pack of every card with no --adhoc, so a fix-up card parked for a decision was parked
-  // again as "missing input: no test-plan section", and the user committed it by hand.
+  // A resume builds the pack of every card with no --adhoc: a fix-up card must not be parked again for "no test-plan section".
   const section = adhoc ? null : testSection(planText, card.name, all.length);
   const runAdded = adhoc || (!section && RUN_ADDED.test(card.name) && (card.carried || []).length > 0);
   const t = runAdded ? null : section;
@@ -225,7 +227,7 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
   for (const doc of [...new Set(cited)]) {
     const byCard = all.some((c) => c.paths.length > 0 && cardsLib.covers(c.paths, doc, globRe));
     if (fs.existsSync(at(doc))) add(doc, summaryOf(at(doc)) || 'cited by the plan', { role: packLib.citedRole(doc, { perCard, namedByText, namedByPaths: cardsLib.covers(card.paths, doc, globRe) }) });
-    // A name with no folder is often a word in backticks, not a path (fault 17): it is a warning, and a path with a folder still has to exist.
+    // A name with no folder is often a word in backticks, not a path: it is a warning, and a path with a folder still has to exist.
     else if (!byCard) ((reposLib.splitPath(doc).repo ? planRepos.repos.some((r) => r.name === reposLib.splitPath(doc).repo) : doc.includes('/')) ? problems : packWarnings).push(`the plan cites ${doc}, which does not exist${reposLib.splitPath(doc).repo && !planRepos.repos.some((r) => r.name === reposLib.splitPath(doc).repo) ? ` (the plan's header declares no repository "${reposLib.splitPath(doc).repo}")` : ''}`);
   }
   for (const f of ['AGENTS.md', 'CLAUDE.md']) if (fs.existsSync(path.join(cwd, f))) add(f, 'project rules and Gotchas', { role: 'conditional' });
@@ -300,9 +302,8 @@ function handoff(cwd, { card, feature, range, claimed = [], others = [] }) {
   const inDiff = new Set(files.map((f) => f.file));
   // An agent reports paths either way; an absolute one inside the project is the same file (the
   // 1-card end-to-end run reported its own test file as missing for this).
-  // 5.2.0: a file of another repository is the same file whether the agent names it as the plan does
-  // (`demo:test/a.js`), as a path from the main repository (`../demo/test/a.js`) or as an absolute path (the first
-  // real run with two repositories reported a committed test file of the second one as missing for this).
+  // A file of another repository is the same file whether the agent names it as the plan does (`demo:test/a.js`), as a
+  // path from the main repository (`../demo/test/a.js`) or as an absolute path.
   const asRel = (c) => {
     const plain = (path.isAbsolute(c) ? fwd(path.relative(cwd, c)) : fwd(c)).replace(/^\.\//, '');
     if (!plain.startsWith('../') && !path.isAbsolute(plain)) return plain;
@@ -317,7 +318,8 @@ function handoff(cwd, { card, feature, range, claimed = [], others = [] }) {
   const kind = { A: 'added', M: 'changed', D: 'deleted' };
   // The choices the card made that the plan does not state (minor ones; a major one never commits).
   const decisionsFile = path.join(cardDir(cwd, feature, card), 'decisions.md');
-  const minorLines = fs.existsSync(decisionsFile) ? fs.readFileSync(decisionsFile, 'utf8').split(/\r?\n/).slice(fs.readFileSync(decisionsFile, 'utf8').split(/\r?\n/).findIndex((l) => /^## Minor/.test(l)) + 1).filter((l) => /^- /.test(l) && l !== '- none') : [];
+  const decided = fs.existsSync(decisionsFile) ? lines(fs.readFileSync(decisionsFile, 'utf8')) : [];
+  const minorLines = decided.slice(decided.findIndex((l) => /^## Minor/.test(l)) + 1).filter((l) => /^- /.test(l) && l !== '- none');
   const text = [
     `# Handoff: card ${card} (${range})`,
     '',
@@ -372,13 +374,12 @@ function otherWork(cwd, planText) {
 function commitOf(dir, msg, files) {
   const index = path.join(require('node:os').tmpdir(), `uw-park-${process.pid}-${crypto.randomBytes(6).toString('hex')}.index`);
   const env = { GIT_INDEX_FILE: index };
-  const who = { GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'ultimate-workflow', GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'uw@localhost', GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME || 'ultimate-workflow', GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL || 'uw@localhost' };
-  const head = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+  const head = headOf(dir);
   try {
     git(dir, ['read-tree', 'HEAD'], { env });
     stage(dir, files, env);
     const tree = git(dir, ['write-tree'], { env }).stdout.trim();
-    return git(dir, ['commit-tree', tree, '-p', head, '-m', msg], { env: who }).stdout.trim();
+    return git(dir, ['commit-tree', tree, '-p', head, '-m', msg], { env: authorEnv() }).stdout.trim();
   } finally {
     fs.rmSync(index, { force: true });
   }
@@ -496,15 +497,6 @@ function writeParkedMd(cwd, card, feature, held) {
   fs.writeFileSync(file, `# Parked: card ${card.name} (${card.title})\n\nBranch: ${held.branch} (from its commit message)\n\n${message}\n`);
 }
 
-const entryAt = (file) => {
-  try {
-    return fs.lstatSync(file);
-  } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
-    throw err;
-  }
-};
-
 /**
  * Why the installed Git cannot bring parked work back, or ''. planRestore uses `git apply --3way --cached`, which Git
  * takes from 2.32 on; an older one refuses it, and that would read as a conflict. A text with no version refuses nothing.
@@ -515,7 +507,7 @@ function oldGitReason(versionText) {
   return `the unattended run needs Git 2.32 or later (it brings parked work back with \`git apply --3way --cached\`), and this machine has ${String(versionText).trim()}. Update Git, then run the command again`;
 }
 
-const installedGit = () => String(spawnSync('git', ['--version'], { encoding: 'utf8' }).stdout || '');
+const installedGit = () => String(git(undefined, ['--version'], { allowFail: true }).stdout || '');
 
 /**
  * How the work of a held commit comes back into one folder, worked out with a temporary index, so that nothing in the
@@ -529,7 +521,7 @@ function planRestore(dir, ref) {
   const patch = parkedPatch(dir, ref);
   if (patch.length === 0) return out;
   git(dir, ['read-tree', 'HEAD'], { env });
-  const r = spawnSync('git', ['apply', '--3way', '--cached', '--whitespace=nowarn', '-'], { cwd: dir, input: patch, encoding: 'utf8', env: { ...process.env, ...env, LC_ALL: 'C', LANG: 'C' } });
+  const r = git(dir, ['apply', '--3way', '--cached', '--whitespace=nowarn', '-'], { input: patch, env: { ...env, LC_ALL: 'C', LANG: 'C' }, allowFail: true });
   if (r.status !== 0) {
     const found = runRules.conflictOf(`${r.stderr || ''}\n${r.stdout || ''}`);
     return { ...out, conflicts: found.files, why: found.text };
@@ -549,10 +541,10 @@ function planRestore(dir, ref) {
     const parts = file.split('/');
     for (let i = 1; i < parts.length; i++) {
       const above = parts.slice(0, i).join('/');
-      const entry = entryAt(path.join(dir, above));
+      const entry = lstatOrNull(path.join(dir, above));
       if (entry && !entry.isDirectory() && !going.has(above)) return above;
     }
-    const entry = entryAt(path.join(dir, file));
+    const entry = lstatOrNull(path.join(dir, file));
     // Gone from the folder, but not from HEAD: someone deleted it, and writing it would undo that.
     if (!entry) return !going.has(file) && dirty.has(file) ? file : null;
     if (entry.isDirectory()) return allGoing(file) ? null : file;
@@ -571,25 +563,13 @@ function applyRestore({ dir, env, deletes, writes }) {
     pruneEmpty(dir, f);
   }
   if (writes.length === 0) return;
-  const r = spawnSync('git', ['checkout-index', '-f', '-z', '--stdin'], { cwd: dir, input: `${writes.join('\0')}\0`, encoding: 'utf8', env: { ...process.env, ...env } });
-  if (r.status !== 0) throw new Error(`git checkout-index failed: ${(r.stderr || '').trim()}`);
-}
-
-/** Remove the folders a removed file leaves empty, up to the top of the repository. */
-function pruneEmpty(dir, file) {
-  for (let at = path.dirname(file); at !== '.'; at = path.dirname(at)) {
-    try {
-      fs.rmdirSync(path.join(dir, at));
-    } catch {
-      break;
-    }
-  }
+  git(dir, ['checkout-index', '-f', '-z', '--stdin'], { env, input: `${writes.join('\0')}\0`, brief: true });
 }
 
 /** One git command on exactly these files: each name is a name, never a pattern or a pathspec with magic. */
 function onFiles(cwd, args, files, env = {}) {
   if (files.length === 0) return;
-  const r = spawnSync('git', ['--literal-pathspecs', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { cwd, input: files.join('\0'), encoding: 'utf8', env: { ...process.env, ...env } });
+  const r = git(cwd, ['--literal-pathspecs', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { env, input: files.join('\0'), allowFail: true });
   if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${(r.stderr || '').trim()}`);
 }
 
@@ -650,8 +630,7 @@ function stage(cwd, files, env = {}) {
   const here = files.filter((f) => onDisk(cwd, f));
   const gone = files.filter((f) => !here.includes(f));
   if (gone.length > 0) {
-    const r = spawnSync('git', ['update-index', '--force-remove', '-z', '--stdin'], { cwd, input: `${gone.join('\0')}\0`, encoding: 'utf8', env: { ...process.env, ...env } });
-    if (r.status !== 0) throw new Error(`git update-index failed: ${(r.stderr || '').trim()}`);
+    git(cwd, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${gone.join('\0')}\0`, brief: true });
   }
   // -f: every name here is already part of the work, also one that was added although git ignores it.
   onFiles(cwd, ['add', '-A', '-f'], here, env);
@@ -665,9 +644,9 @@ function unstage(cwd, keep = []) {
 }
 
 /**
- * After a park: the parked files go back to HEAD, and no other file is touched (until 5.3.0 a `reset --hard` also
- * threw away what the park had left out, a changed volatile file with it). A file HEAD does not have is removed first,
- * so that a folder or a file of HEAD can come back to its place.
+ * After a park: the parked files go back to HEAD, and no other file is touched (a `reset --hard` would throw away what
+ * the park left out). A file HEAD does not have is removed first, so that a folder or a file of HEAD can come back to
+ * its place.
  */
 function putBack(cwd, files) {
   unstage(cwd);
@@ -729,14 +708,23 @@ const deleteArtifacts = (cwd, files) => {
 /** The names of a repository's files as the plan writes them (`demo:path`). */
 const namedIn = (repo, files) => files.map((f) => (repo ? `${repo}:${f}` : f));
 
-// ---- a fix of the run: what it changed comes from git (PLAN-run-faults.md, card 4) ----
+/** The other repositories of the plan that have uncommitted work, each with that work sorted by leftOutOfCommit. */
+const sortedOtherWork = (cwd, planText) => otherWork(cwd, planText).map((r) => ({ ...r, sorted: leftOutOfCommit(r.dir, planText, r.all, r.name) }));
+
+/** One list of the sorted work (`keep`, `held`, ...) of the main folder and the other repositories, named as the plan names files. */
+const listOf = (sorted, others, key) => [...sorted[key], ...others.flatMap((r) => namedIn(r.name, r.sorted[key]))];
+
+/** What a commit or a park left out of the work, one line each, for its answer. */
+const droppedOf = (lists) => [...lists('held').map((f) => `${f} (uncommitted, held back)`), ...lists('volatile').map((f) => `${f} (volatile)`), ...lists('artifacts').map((f) => `${f} (written by a test run)`)];
+
+// ---- a fix of the run: what it changed comes from git ----
 
 const placesOf = (cwd, planText) => [{ name: '', dir: cwd }, ...otherRepos(cwd, planText)];
+/** The main folder and the other repositories that a run record (`run.json`) names. */
+const recordedPlaces = (cwd, record) => [{ name: '', dir: cwd }, ...Object.entries(record.repos || {}).map(([name, r]) => ({ name, dir: r.dir }))];
 /** The edits of fixes that are uncommitted now, in every repository of the plan. */
 const heldIn = (places) => places.flatMap((r) => namedIn(r.name, heldLib.fixEdits(r.dir)));
 const fixBeforeFile = (cwd, feature) => path.join(runDir(cwd, checkFeature(feature)), 'fix-before.json');
-const headOf = (dir) => git(dir, ['rev-parse', 'HEAD']).stdout.trim();
-const branchName = (dir) => git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
 
 /**
  * The files this branch committed since its base, in one repository. The line run-start itself commits to .gitignore is
@@ -749,10 +737,7 @@ function committedByRun(dir, base) {
 }
 
 function runFilesOf(cwd, places, feature, base) {
-  let saved = {};
-  try {
-    saved = JSON.parse(fs.readFileSync(path.join(runDir(cwd, feature), 'run.json'), 'utf8')).repos || {};
-  } catch {}
+  const saved = (runRecord(cwd, feature) || {}).repos || {};
   return places.flatMap((r) => namedIn(r.name, committedByRun(r.dir, r.name ? saved[r.name] && saved[r.name].base : base)));
 }
 
@@ -777,9 +762,7 @@ function fixBefore(cwd, { plan, feature, base = '', pendingFile = '' }) {
     record.held.push(...namedIn(r.name, [...heldLib.read(r.dir).keys()]));
     record.repos.push({ name: r.name, head: headOf(r.dir), branch: branchName(r.dir), files: Object.fromEntries(open.map((f) => [f, heldLib.stateOf(r.dir, f)])), left: open.filter((f) => left.has(f)) });
   }
-  const file = fixBeforeFile(cwd, feature);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(record)}\n`);
+  writeJson(fixBeforeFile(cwd, feature), record);
   return { ok: true, runFiles: runFilesOf(cwd, places, feature, base), held: heldIn(places) };
 }
 
@@ -910,10 +893,9 @@ function logFiles(cwd, feature, card, how, lists) {
   if (!FILE_KINDS.some((k) => lists[k] && lists[k].length > 0)) return;
   const log = readFilesLog(cwd, feature);
   log.push({ card, how, ...lists });
-  fs.mkdirSync(runDir(cwd, feature), { recursive: true });
   // Whole or not at all: a command that is killed here leaves the earlier record.
   const next = `${filesLog(cwd, feature)}.next`;
-  fs.writeFileSync(next, `${JSON.stringify(log, null, 1)}\n`);
+  writeJson(next, log, 1);
   fs.renameSync(next, filesLog(cwd, feature));
 }
 
@@ -981,19 +963,19 @@ function setStatus(cwd, plan, card, value) {
  * and says so; one with no change is no commit.
  */
 function commitPlan(cwd, plan, message) {
-  const branch = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
+  const branch = branchName(cwd);
   if (!branch.startsWith('uw/run/')) return { committed: false, reason: `HEAD is ${branch}, not a run branch` };
   const rel2 = fwd(path.relative(cwd, path.resolve(cwd, plan)));
   if (git(cwd, ['check-ignore', '-q', '--', rel2], { allowFail: true }).status === 0) return { committed: false, reason: `${rel2} is ignored by git` };
   git(cwd, ['add', '--', rel2]);
   if (!git(cwd, ['diff', '--cached', '--name-only', '--', rel2]).stdout.trim()) return { committed: false, reason: 'the plan did not change' };
-  const c = spawnSync('git', ['commit', '-q', '-F', '-', '--', rel2], { cwd, input: `${message}\n\nPlan: ${rel2}`, encoding: 'utf8' });
+  const c = git(cwd, ['commit', '-q', '-F', '-', '--', rel2], { input: `${message}\n\nPlan: ${rel2}`, allowFail: true });
   if (c.status !== 0) return { committed: false, reason: `git commit failed: ${(c.stderr || c.stdout || '').trim().split(/\r?\n/)[0]}` };
-  return { committed: true, commit: git(cwd, ['rev-parse', 'HEAD']).stdout.trim().slice(0, 12) };
+  return { committed: true, commit: headOf(cwd).slice(0, 12) };
 }
 
 /**
- * Tell the user about a blocker as it happens, not only in the final report (2026-11-09). Every
+ * Tell the user about a blocker as it happens, not only in the final report. Every
  * notice is appended to the run's `notifications.md` (and `.jsonl`), and a desktop notification is
  * fired on the machine the session runs on: a Windows toast, `osascript` on macOS, `notify-send` on
  * Linux. That reaches a user at the desktop app or a terminal on that machine; it does not reach a
@@ -1125,6 +1107,7 @@ function commonExports(text) {
   for (const m of text.matchAll(/module\.exports\s*=\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g)) names.add(m[1]);
   for (const m of text.matchAll(/module\.exports\s*=\s*\{([^}]*)\}/g)) for (const p of m[1].split(',')) { const n = p.split(':')[0].trim(); if (/^[A-Za-z_$][\w$]*$/.test(n)) names.add(n); }
   for (const m of text.matchAll(/(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/g)) names.add(m[1]);
+  for (const n of names) if (n.startsWith('_') && new RegExp(`^(?:def|class)\\s+${n}(?![A-Za-z0-9_])`, 'm').test(text)) names.delete(n);
   return names;
 }
 
@@ -1204,7 +1187,7 @@ const UNICODE_BREAKS = new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`);
  * name that is gone. Reading a folder as a file stopped the check with EISDIR.
  */
 function notAFile(full) {
-  const entry = entryAt(full);
+  const entry = lstatOrNull(full);
   if (!entry || entry.isFile()) return '';
   if (entry.isDirectory()) return fs.existsSync(path.join(full, '.git')) ? 'a nested repository' : 'a folder';
   if (!entry.isSymbolicLink()) return 'not a regular file';
@@ -1235,8 +1218,7 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   // A final repair of the run (rule 27) is no card of the plan: `fix` is its key, and `files` is what it changed (as
   // fix-after reads it from git), so that nothing else of the tree is judged as its work.
-  const card = fix ? { name: checkFeature(fix) } : cardsLib.findCard(planText, name);
-  if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  const card = fix ? { name: checkFeature(fix) } : cardOf(planText, name, plan);
   const only = files ? new Set(files) : null;
   const expertsLib = require('./experts.js');
   const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1250,7 +1232,7 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
   // Named in the plan as a whole word: `add` in `src/add.js` counts, `add` inside `adder` does not.
   const planned = (s) => new RegExp(`(^|[^A-Za-z0-9_$-])${esc(s)}($|[^A-Za-z0-9_$-])`, 'i').test(planBody);
   const accepted = !fix && new RegExp(`^- Accepted during the run for card ${esc(card.name)}:`, 'mi').test(planBody);
-  const places = [{ name: '', dir: cwd }, ...otherRepos(cwd, planText)];
+  const places = placesOf(cwd, planText);
   let listed = null;
   // Every file of each repository of the run, as HEAD and the working tree hold it.
   const filesOfRun = () => listed || (listed = places.map((r) => ({ name: r.name, files: new Set([...namesOf(r.dir, ['ls-tree', '-r', '--name-only', '-z', 'HEAD']), ...namesOf(r.dir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])]) })));
@@ -1313,7 +1295,7 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
   // The files of the notes that the final review has to read (rule 17).
   const check = [];
   const broken = [];
-  // 5.2.0: the same reading in each repository of the plan; a file of another one is named `demo:path`.
+  // The same reading in each repository of the plan; a file of another one is named `demo:path`.
   for (const where of places) {
     const N = (x) => (where.name ? `${where.name}:${x}` : x);
     const isVolatile = confirmedVolatileIn(planText, where.name);
@@ -1341,10 +1323,12 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
       }
       return headHosts.get(host);
     };
-    const atHead = (file) => {
+    // The text of a file at HEAD: null when HEAD has none.
+    const headText = (file) => {
       const r = git(where.dir, ['show', `HEAD:${file}`], { allowFail: true });
-      return r.status === 0 ? r.stdout : '';
+      return r.status === 0 ? r.stdout : null;
     };
+    const atHead = (file) => headText(file) ?? '';
     const renamedFrom = new Map(status.filter((s) => s[0][0] === 'R').map((s) => [fwd(s[2]), fwd(s[1])]));
     let manifestChanged = false;
     // Rule 20: a deletion or rename stops only for a migration or a sensitive file; every other one is a note.
@@ -1370,8 +1354,7 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
     for (const f of changed) {
       const skipped = notAFile(path.join(where.dir, f));
       if (skipped) ignore(N(f), `${skipped}: its content is not read`);
-      const before = git(where.dir, ['show', `HEAD:${f}`], { allowFail: true });
-      const old = before.status === 0 ? before.stdout : null;
+      const old = headText(f);
       const now = !skipped && fs.existsSync(path.join(where.dir, f)) ? fs.readFileSync(path.join(where.dir, f), 'utf8') : '';
       const verbed = old === null ? 'added' : 'changed';
       const kind = risks.classify(f);
@@ -1476,6 +1459,19 @@ function detectDecisions(cwd, { plan, card: name, feature = '', declaredFile = '
   return out;
 }
 
+/** The line after a `##` section that starts at line `at` of `all`: its next heading, or the end, less the empty lines before it. */
+function sectionEnd(all, at) {
+  let end = all.length;
+  for (let i = at + 1; i < all.length; i++) {
+    if (/^#{1,2}\s/.test(all[i])) {
+      end = i;
+      break;
+    }
+  }
+  while (end > at + 1 && all[end - 1].trim() === '') end--;
+  return end;
+}
+
 /**
  * The user accepted a card's held decision: it becomes a line of the plan's Decisions section and
  * the card's `decision:` line goes. The plan is hashed again, since the user's --accept is a
@@ -1490,10 +1486,7 @@ function acceptDecision(cwd, plan, card) {
   const all = text.split(/\r?\n/);
   const at = all.findIndex((l) => /^##\s+Decisions\s*$/i.test(l));
   if (at !== -1) {
-    let end = all.length;
-    for (let i = at + 1; i < all.length; i++) if (/^#{1,2}\s/.test(all[i])) { end = i; break; }
-    while (end > at + 1 && all[end - 1].trim() === '') end--;
-    all.splice(end, 0, line);
+    all.splice(sectionEnd(all, at), 0, line);
   } else {
     const cards = all.findIndex((l) => /^##\s+Cards\s*$/i.test(l));
     all.splice(cards === -1 ? all.length : cards, 0, '## Decisions', '', line, '');
@@ -1513,8 +1506,7 @@ function acceptDecision(cwd, plan, card) {
 /** `card-status`: one transition the run makes without a commit (running, blocked by). */
 function cardStatus(cwd, { plan, card: name, status }) {
   if (!plan) throw new Error('card-status needs --plan');
-  const card = cardsLib.findCard(fs.readFileSync(path.resolve(cwd, plan), 'utf8'), name);
-  if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  const card = cardOf(fs.readFileSync(path.resolve(cwd, plan), 'utf8'), name, plan);
   setStatus(cwd, plan, card.name, status);
   return { ok: true, card: card.name, status: cardsLib.checkStatus(status) };
 }
@@ -1542,10 +1534,7 @@ function writeRunStatus(cwd, plan, { branch, harvest, report, date }) {
   const all = text.split(/\r?\n/);
   const at = all.findIndex((l) => /^##\s+Run status\s*$/i.test(l));
   if (at !== -1) {
-    let end = all.length;
-    for (let i = at + 1; i < all.length; i++) if (/^#{1,2}\s/.test(all[i])) { end = i; break; }
-    while (end > at + 1 && all[end - 1].trim() === '') end--;
-    all.splice(at, end - at, ...block);
+    all.splice(at, sectionEnd(all, at) - at, ...block);
     fs.writeFileSync(file, all.join(eol));
   } else fs.writeFileSync(file, `${text.replace(/\s+$/, '')}${eol}${eol}${block.join(eol)}${eol}`);
   return counts;
@@ -1562,8 +1551,7 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   if (!plan) throw new Error('park needs --plan');
   holdFolder(cwd, { feature });
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
-  const card = cardsLib.findCard(planText, name);
-  if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  const card = cardOf(planText, name, plan);
   let why = String(reason || '').trim();
   if (reasonFile) why = fs.readFileSync(path.resolve(cwd, reasonFile), 'utf8').trim();
   if (why.length < 5) throw new Error('park needs the reason: --reason-file <file> with the diagnosis (or --reason "<text>")');
@@ -1576,15 +1564,12 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   for (let n = 2; taken(branch); n += 1) branch = `${base}-${n}`;
   const dir = cardDir(cwd, feature, card.name);
   fs.mkdirSync(dir, { recursive: true });
-  const index = path.join(dir, 'park.index');
-  const env = { GIT_INDEX_FILE: index };
-  const who = { GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'ultimate-workflow', GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'uw@localhost', GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME || 'ultimate-workflow', GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL || 'uw@localhost' };
-  const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  const head = headOf(cwd);
   const sorted = leftOutOfCommit(cwd, planText, workFiles(cwd).all);
-  const elsewhereWork = otherWork(cwd, planText).map((r) => ({ ...r, sorted: leftOutOfCommit(r.dir, planText, r.all, r.name) }));
+  const elsewhereWork = sortedOtherWork(cwd, planText);
   const parking = elsewhereWork.filter((r) => r.sorted.keep.length > 0);
   const heldNow = [{ dir: cwd, sorted }, ...elsewhereWork];
-  const lists = (key) => [...sorted[key], ...elsewhereWork.flatMap((r) => namedIn(r.name, r.sorted[key]))];
+  const lists = (key) => listOf(sorted, elsewhereWork, key);
   // Read before anything is deleted: a record that cannot be read stops the command.
   readFilesLog(cwd, feature);
   deleteArtifacts(cwd, sorted.artifacts);
@@ -1594,30 +1579,18 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   // those. Their branches are made at the end.
   const made = new Map(parking.map((r) => [r.name, commitOf(r.dir, `${needsDecision ? 'needs decision' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`, r.sorted.keep)]));
   const recorded = `Parked-repos: ${[...made.keys()].join(', ') || 'none'}${made.size ? `\nParked-commits: ${[...made].map(([n, c]) => `${n}=${c}`).join(', ')}` : ''}`;
-  let commit = head;
-  try {
-    fs.rmSync(index, { force: true });
-    git(cwd, ['read-tree', 'HEAD'], { env });
-    stage(cwd, sorted.keep, env);
-    const tree = git(cwd, ['write-tree'], { env }).stdout.trim();
-    // The last lines record which other repositories hold work of this park.
-    const msg = `${needsDecision ? 'needs decision' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(plan)}\n${recorded}`;
-    commit = git(cwd, ['commit-tree', tree, '-p', head, '-m', msg], { env: who }).stdout.trim();
-  } finally {
-    fs.rmSync(index, { force: true });
-  }
+  // The last lines record which other repositories hold work of this park.
+  const commit = commitOf(cwd, `${needsDecision ? 'needs decision' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(plan)}\n${recorded}`, sorted.keep);
   git(cwd, ['branch', branch, commit]);
   putBack(cwd, sorted.keep);
   fs.writeFileSync(path.join(dir, 'parked.md'), `# Parked: card ${card.name} (${card.title})\n\nBranch: ${branch} (commit ${commit.slice(0, 12)}, on ${head.slice(0, 12)})\n\n${why}\n`);
-  // The whole reason on one line, not its first line: a reason that is a heading and a list kept
-  // only "...so no fix round:" in the plan, as the report once did (2026-11-09, a real run).
+  // The whole reason on one line, not its first line: a reason that is a heading and a list must not shrink to its heading.
   // The plan lines stay short: cut at a word end, and they name parked.md, which holds the whole text.
   const short = runRules.shortReason(why, `whole text: ${rel(cwd, path.join(dir, 'parked.md'))}`);
   writePlanField(cwd, plan, card.name, 'parked', `${branch}; ${short}`);
   // A card held for a major decision the plan does not state says so, and the plan holds the decision.
   setStatus(cwd, plan, card.name, `${needsDecision ? 'needs-decision' : 'parked'} ${branch}; ${short}`);
-  // The decision in full (up to 4000 characters): --accept copies it into the plan's Decisions, and a
-  // line cut at 240 accepted half a sentence (2026-11-09, a real run).
+  // The decision in full (up to 4000 characters): --accept copies it into the plan's Decisions, so a short cut would accept half a sentence.
   if (needsDecision) {
     // The decision itself, which --accept copies into the plan: never the instructions around it.
     const flat = why.replace(/\s*\r?\n\s*/g, ' ');
@@ -1626,7 +1599,7 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   }
   // The run branch gets the plan's new state as its own commit, so the plan there matches git.
   const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} ${needsDecision ? 'needs a decision' : 'parked'}, work on ${branch}`);
-  // 5.2.0: the card's work in each other repository of the plan is parked there, on the branch of the same name.
+  // The card's work in each other repository of the plan is parked there, on the branch of the same name.
   const elsewhere = [];
   for (const r of elsewhereWork) {
     if (r.sorted.keep.length === 0) {
@@ -1642,7 +1615,7 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   // What the parked work changed in a held file stays in the tree with it, and the record takes the content as it is now.
   for (const r of heldNow) heldLib.hold(r.dir, r.sorted.held, 'before');
   logFiles(cwd, feature, card.name, `parked on ${branch}`, { held: lists('held'), volatile: lists('volatile'), removed });
-  const dropped = [...lists('held').map((f) => `${f} (uncommitted, held back)`), ...lists('volatile').map((f) => `${f} (volatile)`), ...lists('artifacts').map((f) => `${f} (written by a test run)`)];
+  const dropped = droppedOf(lists);
   return { ok: true, card: card.name, branch, commit: commit.slice(0, 12), resetTo: head.slice(0, 12), files: sorted.keep.length, parked: rel(cwd, path.join(dir, 'parked.md')), planCommit, ...(dropped.length ? { dropped } : {}), ...(removed.length ? { removed } : {}), ...(elsewhere.length ? { repos: elsewhere } : {}) };
 }
 
@@ -1657,8 +1630,7 @@ function unpark(cwd, { plan, card: name, feature, gitVersion = installedGit() })
   if (oldGit) throw refusal(`${oldGit}. ${NOTHING_BACK}`, { needs: 'git-version' });
   holdFolder(cwd, { feature });
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
-  const card = cardsLib.findCard(planText, name);
-  if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  const card = cardOf(planText, name, plan);
   const held = heldBranch(cwd, card, feature);
   const dirty = dirtyFiles(cwd, planText);
   if (dirty.length > 0) throw refusal(`the working tree has uncommitted changes (${dirty.join(', ')}); commit or park them before resuming a card`, { needs: 'uncommitted', files: dirty });
@@ -1666,7 +1638,7 @@ function unpark(cwd, { plan, card: name, feature, gitVersion = installedGit() })
   for (const r of elsewhere) {
     const its = namedIn(r.name, dirtyFiles(r.dir, planText, r.name));
     if (its.length > 0) throw refusal(`repository ${r.name} has uncommitted changes (${its.join(', ')}); commit or park them before resuming a card. ${NOTHING_BACK}`, { needs: 'uncommitted', files: its });
-    if (git(r.dir, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() !== `uw/run/${feature}`) throw refusal(`repository ${r.name} is not on uw/run/${feature}; check it out there first. ${NOTHING_BACK}`);
+    if (branchName(r.dir) !== `uw/run/${feature}`) throw refusal(`repository ${r.name} is not on uw/run/${feature}; check it out there first. ${NOTHING_BACK}`);
   }
   const places = [{ name: '', dir: cwd }, ...elsewhere];
   const restores = [];
@@ -1708,11 +1680,10 @@ function dropCard(cwd, { plan, card: name, feature }) {
   holdFolder(cwd, { feature });
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const all = cardsLib.parseCards(planText);
-  const card = cardsLib.findCard(planText, name);
-  if (!card) throw new Error(`no card "${name}" in ${plan}`);
-  if (card.committed || cardsLib.statusKind(card.status) === 'committed') return { ok: false, reason: `card ${card.name} is committed, so it cannot be dropped` };
+  const card = cardOf(planText, name, plan);
+  if (card.committed || cardsLib.statusKind(card.status) === 'committed') return { ok: false, reason: `card ${card.name} is ${card.committed === 'verified' ? 'verified' : 'committed'}, so it cannot be dropped` };
   if (cardsLib.statusKind(card.status) === 'dropped') return { ok: true, card: card.name, already: true };
-  const places = [{ name: '', dir: cwd }, ...otherRepos(cwd, planText)];
+  const places = placesOf(cwd, planText);
   if (/^(running|resumed)\b/.test(card.status || '')) {
     const dirty = places.flatMap((r) => namedIn(r.name, dirtyFiles(r.dir, planText, r.name)));
     if (dirty.length > 0) return { ok: false, needs: 'uncommitted', files: dirty, reason: `card ${card.name} is ${card.status}, and the uncommitted changes (${dirty.join(', ')}) can be its work: park the card first, then drop it` };
@@ -1734,8 +1705,7 @@ function dropCard(cwd, { plan, card: name, feature }) {
   for (const n of blocked) setStatus(cwd, plan, n, `blocked by ${gone.get(n).on}`);
   const record = path.join(runDir(cwd, feature), 'dropped.json');
   const earlier = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : [];
-  fs.mkdirSync(path.dirname(record), { recursive: true });
-  fs.writeFileSync(record, `${JSON.stringify([...earlier, { card: card.name, branches, files, blocked, at: new Date().toISOString() }], null, 1)}\n`);
+  writeJson(record, [...earlier, { card: card.name, branches, files, blocked, at: new Date().toISOString() }], 1);
   const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} dropped`);
   return { ok: true, card: card.name, branches, files, blocked, record: rel(cwd, record), planCommit };
 }
@@ -1752,7 +1722,7 @@ function planFileOf(cwd, given, command = 'commit-plan', takes = 'commits one pl
   if (!inside || inside === '..' || inside.startsWith('../') || path.isAbsolute(inside)) no('is outside the repository');
   if (!/^PLAN-[^*?[\]]+\.md$/.test(path.basename(full))) no('is not the name of a plan file (PLAN-<name>.md)');
   if (inside.split('/').some((part) => part === '.git' || part === '.ultimate-workflow')) no('is in a folder that is not committed');
-  const entry = entryAt(full);
+  const entry = lstatOrNull(full);
   if (!entry || !entry.isFile()) no('is not a regular file that exists (a folder or a link is refused)');
   if (fs.realpathSync(full) !== full) no('is reached through a link');
   return inside;
@@ -1778,12 +1748,12 @@ function commitPlanFile(cwd, { plan }) {
     if (!verdict.allow) return { ok: false, gate: verdict.missing[0].kind, reason: verdict.reason, check };
   }
   if (!tracked) literal(['add', '--', file]);
-  const made = spawnSync('git', ['--literal-pathspecs', 'commit', '-q', '-F', '-', '--', file], { cwd, input: `plan: ${path.basename(file)}\n\nPlan: ${file}`, encoding: 'utf8' });
+  const made = git(cwd, ['--literal-pathspecs', 'commit', '-q', '-F', '-', '--', file], { input: `plan: ${path.basename(file)}\n\nPlan: ${file}`, allowFail: true });
   if (made.status !== 0) {
     if (!tracked) literal(['rm', '-q', '--cached', '--', file], { allowFail: true });
     return { ok: false, reason: `git commit failed: ${(made.stderr || made.stdout || '').trim().split(/\r?\n/)[0]}` };
   }
-  return { ok: true, committed: true, commit: git(cwd, ['rev-parse', 'HEAD']).stdout.trim().slice(0, 12), check, ...(notices.length ? { notices } : {}) };
+  return { ok: true, committed: true, commit: headOf(cwd).slice(0, 12), check, ...(notices.length ? { notices } : {}) };
 }
 
 /** Append a card's lessons to the run journal, holding it to its size rule. */
@@ -1798,7 +1768,7 @@ function journalAdd(cwd, { feature, card, from, status = '', at = new Date().toI
   const file = path.join(runDir(cwd, feature), 'journal.md');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : `# Run journal: ${feature}\n\nLessons from each card of this run, for the cards after it. Not committed; harvest reads it at the end.\n`;
-  // 5.2.0: one entry for each card.
+  // One entry for each card.
   const all = lines(existing);
   const heads = journalEntries(existing);
   const mine = heads.map((e, i) => ({ ...e, end: i + 1 < heads.length ? heads[i + 1].start : all.length })).filter((e) => e.card === card);
@@ -1859,7 +1829,8 @@ function outOfDateRecord(dir, now) {
  * covers these exact changes; G6: the experts reviewed them and no blocking finding is open),
  * run here before anything is staged, because staging new files changes the fingerprint they are
  * judged on. Then every change except the plugin's folder and the plans is committed, the plan's
- * card entry gets `committed:`, and the handoff is written from the commit.
+ * card entry gets `committed:`, and the handoff is written from the commit. A commit of a fix on a card that is
+ * committed already leaves the card's line as it is, so it keeps naming the commit that did the card's work.
  */
 function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = false, testReasons = '', retried = false, extraFiles = '' }) {
   if (!plan) throw new Error('card-commit needs --plan');
@@ -1868,8 +1839,7 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   const stateLib = require('../hooks/lib/state.js');
   const expertsLib = require('./experts.js');
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
-  const card = cardsLib.findCard(planText, name);
-  if (!card) throw new Error(`no card "${name}" in ${plan}`);
+  const card = cardOf(planText, name, plan);
   checkFeature(feature);
   // Rule 25: a list of extra files that cannot be read is not an empty list. It is read before anything is staged.
   let extra = [];
@@ -1879,15 +1849,15 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   }
   // Rule 24: the one retry is said in the report, also when it is refused again.
   if (retried) recordNotes(cwd, feature, card.name, { commit: [`${wordsOf(24)}: the test result was out of date, so the tests ran again and the commit was tried one more time`] });
-  const branch = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
+  const branch = branchName(cwd);
   if (branch !== `uw/run/${feature}`) return { ok: false, card: card.name, reason: `the run commits only on uw/run/${feature}, and HEAD is ${branch}` };
-  // 5.2.0: the card's uncommitted work in the other repositories of the plan. Each needs a passing test record for
+  // The card's uncommitted work in the other repositories of the plan. Each needs a passing test record for
   // exactly its changes (verify.js --repo <name>), and everything is checked before anything is committed anywhere.
-  const elsewhere = otherWork(cwd, planText).map((r) => ({ ...r, sorted: leftOutOfCommit(r.dir, planText, r.all, r.name) }));
+  const elsewhere = sortedOtherWork(cwd, planText);
   // A repository with only volatile files and unchanged artifacts gets no commit, and needs no test record.
   const committing = elsewhere.filter((r) => r.sorted.keep.length > 0);
   for (const r of elsewhere.filter((x) => x.sorted.keep.length + x.sorted.artifacts.length > 0)) {
-    if (git(r.dir, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() !== `uw/run/${feature}`) return { ok: false, card: card.name, reason: `repository ${r.name} is not on uw/run/${feature}, so the card cannot be committed there. Nothing was committed in any repository.` };
+    if (branchName(r.dir) !== `uw/run/${feature}`) return { ok: false, card: card.name, reason: `repository ${r.name} is not on uw/run/${feature}, so the card cannot be committed there. Nothing was committed in any repository.` };
   }
   // A held file that changed since it was held now has work of this commit in it, mixed with edits no commit may take:
   // neither part can be committed alone.
@@ -1901,13 +1871,7 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   let staleRefusal = null;
   if (stateLib.gatesEnabled(process.env)) {
     for (const r of committing) {
-      const readRec = (name) => {
-        try {
-          return JSON.parse(fs.readFileSync(path.join(r.dir, '.ultimate-workflow', name), 'utf8'));
-        } catch {
-          return null;
-        }
-      };
+      const readRec = (name) => jsonFile(path.join(r.dir, '.ultimate-workflow', name));
       const now = expertsLib.testFingerprint(r.dir);
       const covers = (rec) => Boolean(rec && rec.passed === true && rec.fingerprint === now);
       // verify.js writes no record for a change that needs no test (documentation only): the same question, asked here.
@@ -1930,6 +1894,7 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   else if (stateLib.gatesEnabled(process.env)) {
     // A stale memory index is no reason to refuse: it is regenerated below and committed with the card.
     const ev = expertsLib.commitEvidence(cwd, path.resolve(cwd, plan), undefined, { card: card.name, stage: 'feature', script: 'verify.js', staleIndexOk: true, deferExperts: true, run: true, fullAtEnd });
+    if (ev.confirmation && Array.isArray(ev.confirmation.settingsChanged) && listIsTheRecords(cwd, planText)) ev.confirmation.settingsChanged = ev.confirmation.settingsChanged.filter((k) => k !== 'known_failures');
     const g = gates.commitGate(ev);
     check = gates.checkRecord(g);
     stateLib.writeCommitStamp(cwd, check);
@@ -1955,7 +1920,7 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   }
   // Also when the main repository has no change of its own to check.
   if (staleRefusal) return { ...staleRefusal, outOfDate: stale };
-  const before = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  const before = headOf(cwd);
   // After the gate: the memory index it regenerates is one of the files.
   const sorted = leftOutOfCommit(cwd, planText, workFiles(cwd).all);
   const files = sorted.keep;
@@ -1974,8 +1939,8 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
     const { major } = detectDecisions(cwd, { plan, card: card.name, files: takes });
     if (major.length > 0) return { ok: false, card: card.name, major, reason: `needs a decision the plan does not state:\n${major.map((d) => `- ${d.kind}: ${d.what}`).join('\n')}` };
   }
-  const lists = (key) => [...sorted[key], ...elsewhere.flatMap((r) => namedIn(r.name, r.sorted[key]))];
-  const dropped = [...lists('held').map((f) => `${f} (uncommitted, held back)`), ...lists('volatile').map((f) => `${f} (volatile)`), ...lists('artifacts').map((f) => `${f} (written by a test run)`)];
+  const lists = (key) => listOf(sorted, elsewhere, key);
+  const dropped = droppedOf(lists);
   // The artifacts are deleted, and nothing that is left out stays staged. A file record that cannot be read stops here.
   readFilesLog(cwd, feature);
   for (const r of [{ dir: cwd, sorted }, ...elsewhere]) {
@@ -1983,22 +1948,33 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
     unstage(r.dir, r.sorted.keep);
   }
   logFiles(cwd, feature, card.name, 'at the commit', { deleted: lists('artifacts') });
-  if (files.length === 0 && committing.length === 0) return { ok: false, card: card.name, reason: 'nothing to commit: the card changed no file' };
-  const msg = `card ${card.name}: ${card.title}\n\nPlan: ${fwd(plan)}\nRun: uw/run/${feature}`;
+  if (files.length === 0 && committing.length === 0) {
+    // A verify card that only runs tests that exist changes no file. Its tests and checks passed, so it is done
+    // with no commit: `status: verified` and `committed: verified` in the plan. Any other card stops.
+    const verifies = /^v\d*$/.test(card.name) || cardsLib.parseNeeds(planText).map.some((m) => (m.verify || []).includes(card.name));
+    if (!verifies || card.committed) return { ok: false, card: card.name, reason: 'nothing to commit: the card changed no file' };
+    setStatus(cwd, plan, card.name, 'verified');
+    writePlanField(cwd, plan, card.name, 'committed', 'verified');
+    if (card.parked) writePlanField(cwd, plan, card.name, 'parked', null);
+    if (card.decision) writePlanField(cwd, plan, card.name, 'decision', null);
+    return { ok: true, card: card.name, verified: true, commit: '', files: [], check };
+  }
+  const isFix = Boolean(card.committed);
+  const msg = `${isFix ? `fix on card ${card.name}` : `card ${card.name}`}: ${card.title}\n\nPlan: ${fwd(plan)}\nRun: uw/run/${feature}`;
   // The other repositories first, the main one last: its commit holds the plan with the card's status. Two commits
   // are not one step: when a later one fails, nothing is undone, and the answer says which repository has a commit.
   const done = [];
   const has = () => (done.length ? ` Already committed, and not undone: ${done.map((d) => `repository ${d.repo} ${d.commit}`).join(', ')}.` : '');
   // Rule 12: each changed test is found in what each commit takes, while it is staged.
   const testChanges = [];
-  const findTestChanges = (places) => testChanges.push(...testChangesOf(cwd, { card: card.name, feature, places, reasonsFile: testReasons }));
+  const findTestChanges = (places) => testChanges.push(...testChangesOf(cwd, { card: card.name, feature, places, reasonsFile: testReasons }).map((c) => (isFix ? { ...c, fix: true } : c)));
   for (const r of committing) {
-    const was = git(r.dir, ['rev-parse', 'HEAD']).stdout.trim();
+    const was = headOf(r.dir);
     stage(r.dir, r.sorted.keep);
     findTestChanges([r]);
-    const c = spawnSync('git', ['commit', '-q', '-F', '-'], { cwd: r.dir, input: `${msg}\nMain repository: ${fwd(path.relative(r.dir, cwd))}`, encoding: 'utf8' });
+    const c = git(r.dir, ['commit', '-q', '-F', '-'], { input: `${msg}\nMain repository: ${fwd(path.relative(r.dir, cwd))}`, allowFail: true });
     if (c.status !== 0) return { ok: false, card: card.name, reason: `git commit failed in repository ${r.name}: ${(c.stderr || c.stdout || '').trim().split(/\r?\n/)[0]}.${has()}`, ...(done.length ? { partial: done } : {}) };
-    const is = git(r.dir, ['rev-parse', 'HEAD']).stdout.trim();
+    const is = headOf(r.dir);
     done.push({ repo: r.name, dir: fwd(r.dir), commit: is.slice(0, 12), range: `${was}..${is}` });
     // At once: what this repository holds now is on record, also when a later commit fails.
     recordTestChanges(cwd, feature, testChanges);
@@ -2007,7 +1983,7 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   // sha, written after their commits), so the plan on the run branch matches git. A commit cannot
   // hold its own sha, so this card's sha is written after it and lands with the next commit.
   const doneWord = 'committed';
-  setStatus(cwd, plan, card.name, doneWord);
+  if (!isFix) setStatus(cwd, plan, card.name, doneWord);
   if (card.parked) writePlanField(cwd, plan, card.name, 'parked', null);
   // A card held for a decision and then done within the plan: the decision was not taken.
   if (card.decision) writePlanField(cwd, plan, card.name, 'decision', null);
@@ -2018,17 +1994,19 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   // A card that changed only another repository, in a project whose plan is not in git: nothing is staged here.
   const staged = git(cwd, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0;
   if (staged) {
-    const commit = spawnSync('git', ['commit', '-q', '-F', '-'], { cwd, input: msg, encoding: 'utf8' });
+    const commit = git(cwd, ['commit', '-q', '-F', '-'], { input: msg, allowFail: true });
     if (commit.status !== 0) return { ok: false, card: card.name, reason: `git commit failed${done.length ? ' in the main repository' : ''}: ${(commit.stderr || commit.stdout || '').trim().split(/\r?\n/)[0]}.${has()}`, ...(done.length ? { partial: done } : {}) };
   }
-  const after = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  const after = headOf(cwd);
   recordTestChanges(cwd, feature, testChanges);
   // The plan's card line holds the commit of each repository: `committed: 1a2b3c4 demo=5d6e7f8`.
   // With nothing staged here, HEAD is the commit before this card: the card has no commit in the main repository, and
   // its line names only the repositories that have one.
   const mine = staged ? after.slice(0, 12) : '';
-  writePlanField(cwd, plan, card.name, 'committed', [mine, ...done.map((d) => `${d.repo}=${d.commit}`)].filter(Boolean).join(' '));
-  setStatus(cwd, plan, card.name, mine ? `${doneWord} ${mine}` : doneWord);
+  if (!isFix) {
+    writePlanField(cwd, plan, card.name, 'committed', [mine, ...done.map((d) => `${d.repo}=${d.commit}`)].filter(Boolean).join(' '));
+    setStatus(cwd, plan, card.name, mine ? `${doneWord} ${mine}` : doneWord);
+  }
   const removed = lists('removed');
   logFiles(cwd, feature, card.name, 'commit', { held: lists('held'), volatile: lists('volatile'), removed });
   const h = handoff(cwd, { card: card.name, feature, range: `${before}..${after}`, claimed, others: done });
@@ -2040,23 +2018,16 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
 /** Create uw/run/<feature> from the current tip and check it out; reuse it when HEAD is already on it. */
 function runBranch(cwd, { feature }) {
   const branch = `uw/run/${checkFeature(feature)}`;
-  const current = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
-  if (current === branch) return { ok: true, branch, created: false, base: git(cwd, ['rev-parse', 'HEAD']).stdout.trim().slice(0, 12) };
+  const current = branchName(cwd);
+  if (current === branch) return { ok: true, branch, created: false, base: headOf(cwd).slice(0, 12) };
   if (git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { allowFail: true }).status === 0) {
     return { ok: false, branch, reason: `${branch} already exists and is not checked out: a run with this feature name started before. Resume it with --resume, or choose another feature name` };
   }
-  const base = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  const base = headOf(cwd);
   git(cwd, ['switch', '-q', '-c', branch]);
   return { ok: true, branch, created: true, from: current, base: base.slice(0, 12) };
 }
 
-/**
- * The HEAD now, and what run.json (next to the run's base) recorded of the last review and harvest:
- * the HEAD the review covered, the HEAD the harvest covered and the harvest branch made. They are
- * recorded apart, so the half that failed is run again: `record` with `review` or `harvest` moves
- * that head only, and with neither it moves both. A harvest branch recorded earlier is kept when
- * none is given.
- */
 /** The harvest branches of one feature that still exist: `uw/harvest/<feature>` and its `-2`, `-3`, ... */
 function openHarvestBranches(cwd, feature) {
   const mine = new RegExp(`^uw/harvest/${String(feature).replace(/[.]/g, '[.]')}(-[0-9]+)?$`);
@@ -2068,27 +2039,31 @@ const sameWork = (dir, sha) => Boolean(sha) && git(dir, ['diff', '--quiet', Stri
 
 /** Whether the record of the last full run shows a pass of the folder as it is now. */
 function fullProven(dir) {
+  const rec = require('../hooks/verify.js').readRecord(dir);
   try {
-    const rec = JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'verify.json'), 'utf8'));
     return rec.mode === 'full' && rec.passed === true && sameWork(dir, rec.head) && rec.fingerprint === require('./experts.js').testFingerprint(dir);
   } catch {
     return false;
   }
 }
 
+/**
+ * The HEAD now, and what run.json (next to the run's base) recorded of the last review and harvest:
+ * the HEAD the review covered, the HEAD the harvest covered and the harvest branch made. They are
+ * recorded apart, so the half that failed is run again: `record` with `review` or `harvest` moves
+ * that head only, and with neither it moves both. A harvest branch recorded earlier is kept when
+ * none is given.
+ */
 function runState(cwd, { feature, record, review, harvest, harvestBranch: branch, open, intend, holdReview = '' }) {
   const file = path.join(runDir(cwd, feature), 'run.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim().slice(0, 12);
-  // 5.2.0: the other repositories of the run. `reposMoved` says that one of them has commits the last review did not
+  const head = headOf(cwd).slice(0, 12);
+  // The other repositories of the run. `reposMoved` says that one of them has commits the last review did not
   // cover, so a resume reviews again though the main repository did not move.
   const repoHeads = {};
-  for (const [name, r] of Object.entries(saved.repos || {})) repoHeads[name] = git(r.dir, ['rev-parse', 'HEAD'], { allowFail: true }).stdout.trim().slice(0, 12);
+  for (const [name, r] of Object.entries(saved.repos || {})) repoHeads[name] = headOf(r.dir, { allowFail: true }).slice(0, 12);
   const reposMoved = Object.keys(repoHeads).some((n) => repoHeads[n] !== ((saved.repoHeads || {})[n] || ''));
-  const write = (next) => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify({ ...saved, feature, ...next }, null, 2)}\n`);
-  };
+  const write = (next) => writeJson(file, { ...saved, feature, ...next }, 2);
   // The name of the harvest branch is written BEFORE the branch is made, so a crash between the two leaves the name to be reused
   // and never a second branch (-2). Every other key is kept.
   if (intend) {
@@ -2117,7 +2092,7 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
   // A resume that commits no card still owes the full run when no pass covers the work as it is, and the review of this
   // work stands when only the plan was committed after it (run-finish does that).
   // A pass with uncommitted edits of a fix in the tree vouches for nothing the branch holds.
-  const places = [{ name: '', dir: cwd }, ...Object.entries(saved.repos || {}).map(([name, r]) => ({ name, dir: r.dir }))];
+  const places = recordedPlaces(cwd, saved);
   const held = heldIn(places);
   const fullOwed = held.length > 0 || !places.every((r) => fullProven(r.dir));
   const flags = reviewRecordLines(cwd, feature);
@@ -2126,7 +2101,7 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
   let heldReview = null;
   if (saw && saw.lane && sameWork(cwd, saw.head) && Object.keys(repoHeads).every((n) => repoHeads[n] === (saw.repoHeads || {})[n])) {
     const laneFile = path.join(runDir(cwd, feature), 'review-held-lane.json');
-    fs.writeFileSync(laneFile, `${JSON.stringify({ ok: true, expertLane: saw.lane }, null, 1)}\n`);
+    writeJson(laneFile, { ok: true, expertLane: saw.lane }, 1);
     heldReview = { laneFile: rel(cwd, laneFile), lane: saw.lane, findings: saw.findings || [], unverified: saw.unverified || [], experts: saw.experts || [], range: saw.range || '' };
   }
   return { ok: true, head, held, ...(heldReview ? { heldReview } : {}), ...(flags.length ? { flags } : {}), fullOwed, reviewCurrent: sameWork(cwd, saved.reviewedHead),...(Object.keys(repoHeads).length ? { repoHeads, reposMoved } : {}), reviewedHead: saved.reviewedHead || '', harvestedHead: saved.harvestedHead || '', harvestBranch: saved.harvestBranch || '', reviewed: saved.reviewed || null, openHarvests };
@@ -2139,14 +2114,11 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
  */
 function harvestBranch(cwd, { feature, from }) {
   const branch = `uw/harvest/${checkFeature(feature)}`;
-  // A feature is harvested once. The name run.json recorded is used only if it is the name computed here, or a 4.8.0 -N
+  // A feature is harvested once. The name run.json recorded is used only if it is the name computed here, or an older -N
   // branch of this feature that still exists; anything else (run.json sits in the working tree, where an agent can write
   // it) is an error, and no ref is created or moved.
   const refExists = (name) => git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${name}`], { allowFail: true }).status === 0;
-  let recorded = '';
-  try {
-    recorded = JSON.parse(fs.readFileSync(path.join(runDir(cwd, feature), 'run.json'), 'utf8')).harvestBranch || '';
-  } catch {}
+  const recorded = (runRecord(cwd, feature) || {}).harvestBranch || '';
   if (recorded !== '') {
     const old = typeof recorded === 'string' && new RegExp(`^uw/harvest/${feature.replace(/[.]/g, '[.]')}-[0-9]+$`).test(recorded) && refExists(recorded);
     if (recorded !== branch && !old) return { ok: false, branch, reason: `the recorded harvest branch ${JSON.stringify(recorded)} is not this feature's name (${branch}); nothing was made` };
@@ -2169,7 +2141,7 @@ function harvestBranch(cwd, { feature, from }) {
   const bad = proposals.find((p) => path.isAbsolute(p.path) || /^[A-Za-z]:/.test(p.path) || fwd(p.path).split('/').includes('..') || /(^|\/)\.git(\/|$)/.test(fwd(p.path)));
   if (bad) throw new Error(`proposal path "${bad.path}" must be relative to the project and stay inside it`);
   const who = { GIT_AUTHOR_NAME: 'ultimate-workflow', GIT_AUTHOR_EMAIL: 'uw@localhost', GIT_COMMITTER_NAME: 'ultimate-workflow', GIT_COMMITTER_EMAIL: 'uw@localhost' };
-  let tip = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  let tip = headOf(cwd);
   // The memory proposals and the migration of a project not yet on headers come from lib/memory.js;
   // every other proposal is one commit per file, as before.
   const tracked = git(cwd, ['ls-tree', '-r', '--name-only', tip]).stdout.split(/\r?\n/).filter(Boolean);
@@ -2207,7 +2179,7 @@ function harvestBranch(cwd, { feature, from }) {
     git(cwd, ['read-tree', tip], { env: { GIT_INDEX_FILE: index } });
     for (const step of steps) {
       for (const [file, text] of Object.entries(step.files)) {
-        const blob = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd, input: text, encoding: 'utf8' }).stdout.trim();
+        const blob = git(cwd, ['hash-object', '-w', '--stdin'], { input: text, allowFail: true }).stdout.trim();
         git(cwd, ['update-index', '--add', '--cacheinfo', `100644,${blob},${file}`], { env: { GIT_INDEX_FILE: index } });
       }
       const tree = git(cwd, ['write-tree'], { env: { GIT_INDEX_FILE: index } }).stdout.trim();
@@ -2252,10 +2224,9 @@ function recordNotes(cwd, feature, card, { major, minor, check, commit, repair }
   const own = all[card] || {};
   const judged = !minor ? {} : repair ? { major: eachOnce([...(own.major || []), ...(major || [])]), minor: eachOnce([...(own.minor || []), ...minor]), check: eachOnce([...(own.check || []), ...(check || [])]), repair } : { major, minor, check };
   all[card] = { ...own, ...judged, ...(commit ? { commit: [...new Set([...(own.commit || []), ...commit])] } : {}) };
-  fs.mkdirSync(runDir(cwd, feature), { recursive: true });
   // Whole or not at all, as the file record.
   const next = `${notesFile(cwd, feature)}.next`;
-  fs.writeFileSync(next, `${JSON.stringify(all, null, 1)}\n`);
+  writeJson(next, all, 1);
   fs.renameSync(next, notesFile(cwd, feature));
 }
 
@@ -2339,20 +2310,28 @@ function savedNotes(cwd, feature) {
   return saved.map((s) => `- ${wordsOf(7)}: uncommitted work was saved on ${codeSpan(s.branch)} before a restart (${s.files.length} file${s.files.length === 1 ? '' : 's'}: ${inert(s.files.slice(0, 10).join(', '))}${s.files.length > 10 ? ', ...' : ''})`);
 }
 
+/** Whether the plan's list of old failures is exactly the one verify.js has on record. */
+function listIsTheRecords(cwd, planText) {
+  const verify = require('../hooks/verify.js');
+  const record = verify.readBaseline(cwd);
+  return Boolean(record && record.accepted === true && Array.isArray(record.failures)) && JSON.stringify([...record.failures].sort()) === JSON.stringify(verify.knownListOf(planText));
+}
+
 /**
  * The tests that failed before the work (rule 9), from the record of each repository of the run, for the top of the
  * report. A record of another plan says nothing about this run.
  */
 function oldFailures(cwd, feature) {
-  let run = {};
-  try {
-    run = JSON.parse(fs.readFileSync(path.join(runDir(cwd, feature), 'run.json'), 'utf8'));
-  } catch { /* a report with no run record names the main folder only */ }
+  // A report with no run record names the main folder only.
+  const run = runRecord(cwd, feature) || {};
   const plan = path.basename(String(run.plan || `PLAN-${feature}.md`));
-  const places = [{ name: '', dir: cwd }, ...Object.entries(run.repos || {}).map(([name, r]) => ({ name, dir: r.dir }))];
+  const places = recordedPlaces(cwd, run);
   const out = [];
+  const verify = require('../hooks/verify.js');
   for (const place of places) {
-    const record = jsonFile(path.join(place.dir, '.ultimate-workflow', 'baseline.json'));
+    const check = jsonFile(path.join(place.dir, verify.CHECK_BASELINE));
+    if (check && check.accepted === true && (!check.plan || check.plan === plan)) out.push(`- ${wordsOf(33)}: ${place.name ? `${inert(place.name)}: ` : ''}\`${inert(check.command)}\` failed before this work, so its failure does not block. A new error of this command is not seen.`);
+    const record = verify.readBaseline(place.dir);
     if (!record || record.accepted !== true || !Array.isArray(record.failures) || (record.plan && record.plan !== plan)) continue;
     out.push(...record.failures.map((n) => `- ${wordsOf(9)}: ${place.name ? `${inert(place.name)}: ` : ''}${inert(n)}`));
   }
@@ -2402,7 +2381,7 @@ function notesPart(cwd, r, cards) {
   const changes = readTestChanges(cwd, r.feature);
   if (changes.problem) out.push(`- the record of the test changes could not be read, so the list below can miss some: ${inert(changes.problem)}`);
   for (const f of [...log.filter((d) => FLAG_KINDS.includes(d.kind) || d.kind === 'input'), ...(r.flags || [])]) out.push(`- card ${inert(f.card)}: ${wordsOf(LOG_RULES[f.kind])}: ${inert(f.text)}`);
-  for (const c of [...changes.entries, ...(r.testChanges || [])]) out.push(`- card ${inert(c.card)}: ${wordsOf(12)}: ${testChangeText(c, inert)}`);
+  for (const c of [...changes.entries, ...(r.testChanges || [])]) out.push(`- ${c.fix ? 'fix on card' : 'card'} ${inert(c.card)}: ${wordsOf(12)}: ${testChangeText(c, inert)}`);
   const extra = readExtraFiles(cwd, r.feature);
   if (extra.problem) out.push(`- the record of the extra files of the fix could not be read, so the list below can miss some: ${inert(extra.problem)}`);
   out.push(...extra.entries.map((x) => `- ${wordsOf(25)}: ${extraText(x, inert)}`));
@@ -2466,8 +2445,7 @@ function runReport(cwd, { result: resultFile, out = '' }) {
   const agentDecisions = readLog(cwd, r.feature);
   const all = [...(r.cards || []), ...(r.fixupCard ? [r.fixupCard] : [])];
   const unique = all.filter((c, i) => all.findIndex((x) => x.card === c.card && x.status === c.status) === i);
-  // 5.2.0: the other repositories the run committed in. The branch there is the user's to merge too, and the first
-  // real run with two repositories named only the main one.
+  // The other repositories the run committed in: the branch there is the user's to merge too.
   const alsoIn = [...new Set(all.filter((c) => c.status === 'committed').flatMap((c) => (c.repos || []).map((x) => x.repo)).filter(Boolean))];
   const old = oldFailures(cwd, r.feature);
   const lines2 = [
@@ -2476,14 +2454,17 @@ function runReport(cwd, { result: resultFile, out = '' }) {
     `Branch ${codeSpan(r.branch)} from ${inert(String(r.base || '').slice(0, 12))}. ${inert(r.summary)}`,
     ...(alsoIn.length ? ['', `The run also committed on ${codeSpan(r.branch)} in the ${alsoIn.length === 1 ? 'repository' : 'repositories'} ${inert(alsoIn.join(', '))}: merge that branch there too.`] : []),
     ...(r.stopped ? ['', `**The run stopped:** ${inert(r.stopped)}`] : []),
+    ...(r.fullSuiteRan === false && (r.earlier || []).some((e) => e.status === 'committed') ? ['', fullProven(cwd) ? 'The full suite did not run in this session. The record of the last full run (`.ultimate-workflow/verify.json`) shows a pass of the branch as it is now.' : 'The full suite did not run in this session, and no record shows a pass of the branch as it is now: run `verify.js --full` before you merge.'] : []),
     '',
     ...((r.uncommittedEdits || []).length ? [`**Do not merge this branch yet.** Edits of a fix are uncommitted in the working tree, and no commit holds them: ${r.uncommittedEdits.map(codeSpan).join(', ')}. Commit or discard them, then run \`/ultimate-workflow:feature --resume\`.`, ''] : (r.notReady || []).length ? [`**Do not merge this branch yet.** ${r.notReady.map(inert).join('; ')}. Run \`/ultimate-workflow:feature --resume\`.`, ''] : []),
     `**${inert(r.reviewedText || (r.reviewed ? `Reviewed by the experts at ${r.reviewed.head}: ${r.reviewed.open} findings open` : 'NOT REVIEWED: the run result says nothing about a review'))}.**${(r.uncommittedEdits || []).length || (r.notReady || []).length ? '' : r.reviewed ?` Before merging: ${(r.reviewed.ranges || []).length ? r.reviewed.ranges.map((x) => codeSpan(`${SELF} check --range ${x}`)).join(' and ') : codeSpan(`${SELF} check --range <base>..<head>`)}.` : ' Do not merge this branch until it is reviewed: `/ultimate-workflow:feature --resume`, or `/ultimate-workflow:review`.'}`,
     '',
-    ...(old.length ? ['These tests are not run to green, and a full run passes while only they fail:', '', ...old, ''] : []),
+    ...(old.length ? ['These are not run to green, and a full run passes while only they fail:', '', ...old, ''] : []),
     '| Card | Title | Outcome | Commit or branch | Pack (est.) | Tokens | Cache read | Note |',
     '|---|---|---|---|---|---|---|---|',
     ...unique.map(row),
+    // The cards an earlier session of this run committed are rows too, so the table is the whole branch.
+    ...(r.earlier || []).filter((e) => e.status === 'committed' && !all.some((c) => c.card === e.card)).map((e) => row({ card: e.card, title: e.title || '', status: 'committed earlier', commit: String(e.commit || '').slice(0, 12) })),
     '',
     // Pack is the estimated size of the card's context pack, in tokens. Tokens is what the card's agents used.
     `Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens is what the card's own agents used (its fix round included), without cache reads where the host reports them apart. ${runTotal ? `The run used ${runTotal} tokens in all (from the Workflow result), the review, the harvest and the run's own steps included.` : "The run's total tokens are unknown: the Workflow result gave none."}`,
@@ -2519,7 +2500,7 @@ function runReport(cwd, { result: resultFile, out = '' }) {
     ...(openHarvestBranches(cwd, r.feature).length ? ['', `Open harvest branches of this feature: ${openHarvestBranches(cwd, r.feature).map((b) => `\`${b}\``).join(', ')}. Merge or delete each.`] : []),
     ...(memoryWarnings.length ? ['', '## Memory', '', ...memoryWarnings.map((w) => `- ${wordsOf(31)}: ${inert(w)}`)] : []),
     '',
-    'Parked cards resume with `/ultimate-workflow:feature --resume <card>`. Nothing was pushed.',
+    `${all.some((c) => ['parked', 'needs-decision', 'blocked'].includes(c.status)) ? 'Parked cards resume with `/ultimate-workflow:feature --resume <card>`. ' : ''}Nothing was pushed.`,
     '',
   ];
   const file = path.resolve(cwd, out || path.join(runDir(cwd, r.feature), 'report.md'));
@@ -2529,16 +2510,9 @@ function runReport(cwd, { result: resultFile, out = '' }) {
 }
 
 /**
- * Everything before the run's one Workflow call, as one command (the 1-card end-to-end run spent 20
- * of its 46 main-conversation turns on these steps, and an experts check on its own `.gitignore`):
- * the run branch, `.ultimate-workflow/` ignored and that one line committed on the run branch by
- * code (housekeeping of the plugin's own, so no gate applies), the baseline, and the script. A red
- * baseline stops here with the failing tests, for the user's decision.
- */
-/**
- * Fault 19: whether the plugin that is running is another checkout (a worktree) of the repository the run would build
- * in. The run's agents work in this project; with the plugin in a sibling checkout of the same repository one of them
- * edited the plugin's root. Running the plugin on its own code is not supported, so the run refuses to start.
+ * Whether the plugin that is running is another checkout (a worktree) of the repository the run would build in. The
+ * run's agents work in this project; with the plugin in a sibling checkout of the same repository one of them could edit
+ * the plugin's root. Running the plugin on its own code is not supported, so the run refuses to start.
  */
 function pluginIsAnotherCheckout(cwd, pluginRoot) {
   const info = (dir) => {
@@ -2562,12 +2536,38 @@ function holdFolder(cwd, which) {
 }
 
 /**
- * `run-worktree`: the run's own folder, a new worktree beside this repository on a new uw/run/<feature> from the current
- * tip, so that a relative place in `repos:` means the same there. Only the confirmed plan is carried over: it may be
+ * The main checkout under whose `.claude/worktrees/` the run folder can lie, or ''. Not for a plan of several
+ * repositories: their relative places are read from the run folder. Not through a link, which would take the folder
+ * to another place.
+ */
+function insideHome(root, planText) {
+  if (String((require('../hooks/lib/state.js').parseFrontMatter(planText).data || {}).repos || '').trim()) return '';
+  const [first] = worktreesOf(git(root, ['worktree', 'list', '--porcelain'], { allowFail: true }).stdout);
+  if (!first || first.bare) return '';
+  const home = path.resolve(first.path);
+  const isLink = (p) => Boolean(lstatOrNull(path.join(home, p)) && lstatOrNull(path.join(home, p)).isSymbolicLink());
+  const linked = ['.claude', path.join('.claude', 'worktrees')].some(isLink);
+  return linked ? '' : home;
+}
+
+/** Git ignores the run folders in this clone only (`info/exclude`), so no file of the project changes. */
+function ignoreHostWorktrees(home) {
+  if (git(home, ['check-ignore', '-q', '--', '.claude/worktrees/x'], { allowFail: true }).status === 0) return;
+  const file = path.resolve(home, git(home, ['rev-parse', '--git-path', 'info/exclude']).stdout.trim());
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const had = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  fs.writeFileSync(file, `${had}${had && !had.endsWith('\n') ? '\n' : ''}.claude/worktrees/\n`);
+}
+
+/**
+ * `run-worktree`: the run's own folder, a new worktree on a new uw/run/<feature> from the current tip. It lies beside
+ * this repository, so that a relative place in `repos:` means the same there. In Claude Code (`host`) a plan of one
+ * repository gets it under `.claude/worktrees/` of the main checkout: the host moves into that place with no approval,
+ * and asks for one anywhere else. Only the confirmed plan is carried over: it may be
  * uncommitted or ignored. Every other file comes from the tip, and `setup:` provides what a new checkout lacks. An
  * existing folder or branch refuses the command, and it removes nothing.
  */
-function runWorktree(cwd, { plan, feature }) {
+function runWorktree(cwd, { plan, feature, host = '' }) {
   const branch = `uw/run/${checkFeature(feature)}`;
   if (git(cwd, ['check-ref-format', `refs/heads/${branch}`], { allowFail: true }).status !== 0) return { ok: false, needs: 'feature', reason: `"${feature}" cannot be part of a branch name: git refuses ${branch}` };
   const root = fs.realpathSync(cwd);
@@ -2576,41 +2576,91 @@ function runWorktree(cwd, { plan, feature }) {
   const file = planFileOf(cwd, plan, 'run-worktree', 'takes one plan file of this repository');
   const confirmation = confirmationOf(root, path.join(root, file));
   if (!confirmation.ok) return { ok: false, needs: 'confirmation', missing: confirmation.missing, reason: confirmation.reason };
-  const folder = path.join(path.dirname(root), `${path.basename(root)}-uw-${feature}`);
-  if (entryAt(folder)) return { ok: false, needs: 'folder', folder, reason: `${folder} already exists, and nothing in it was changed. When it is the folder of an earlier run of ${feature}, resume the run there. Else move it away or choose another feature name` };
+  const beside = path.join(path.dirname(root), `${path.basename(root)}-uw-${feature}`);
+  const home = host === 'claude' ? insideHome(root, fs.readFileSync(path.join(root, file), 'utf8')) : '';
+  const folder = home ? path.join(home, '.claude', 'worktrees', `uw-${feature}`) : beside;
+  if (lstatOrNull(folder)) return { ok: false, needs: 'folder', folder, reason: `${folder} already exists, and nothing in it was changed. When it is the folder of an earlier run of ${feature}, resume the run there. Else move it away or choose another feature name` };
   if (git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { allowFail: true }).status === 0) return { ok: false, needs: 'branch', branch, reason: `the branch ${branch} already exists, and it was not changed: a run with this feature name started before. Resume it in its folder, or choose another feature name` };
   const base = headOf(cwd);
   // What the new folder will not have, named for the user. It is read before the folder exists.
   const notCarried = uncommitted(cwd);
+  if (home) ignoreHostWorktrees(home);
   const made = git(cwd, ['worktree', 'add', '-q', '-b', branch, folder, base], { allowFail: true });
   if (made.status !== 0) return { ok: false, reason: `git could not make the worktree ${folder}: ${lastLines(made.stderr, 3)}` };
   const parts = file.split('/');
   // A link of the tip on the way to the plan would take the copy out of the new folder.
-  const link = parts.map((_, i) => path.join(folder, ...parts.slice(0, i + 1))).find((p) => entryAt(p) && entryAt(p).isSymbolicLink());
+  const link = parts.map((_, i) => path.join(folder, ...parts.slice(0, i + 1))).find((p) => lstatOrNull(p) && lstatOrNull(p).isSymbolicLink());
   if (link) return { ok: false, folder, branch, reason: `${link} is a link in the new folder, so the plan was not copied there. The folder and the branch ${branch} were made and are kept` };
   fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
   fs.copyFileSync(path.join(root, file), path.join(folder, file));
-  return { ok: true, folder, branch, base: base.slice(0, 12), plan: file, ...(notCarried.length ? { notCarried: notCarried.slice(0, 25), notCarriedCount: notCarried.length } : {}) };
+  const moved = movePlan(root, file, folder);
+  return { ok: true, folder, branch, base: base.slice(0, 12), plan: file, ...moved, ...(notCarried.length ? { notCarried: notCarried.slice(0, 25), notCarriedCount: notCarried.length } : {}) };
 }
 
 /**
- * 5.2.0: one run at a time in a checkout.
+ * The plan moves with the run. The old folder keeps no second plan, which a merge of the run branch would meet as
+ * an untracked file of the same name. The original is deleted only when the copy has the same bytes
+ * and git does not track it there: a committed plan merges as any file, and its deletion would be a change in that folder.
  */
+function movePlan(root, file, folder) {
+  const from = path.join(root, file);
+  if (git(root, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', file], { allowFail: true }).status === 0) return { planKept: `${file} is committed in ${fwd(root)}, so it stays there` };
+  if (!fs.readFileSync(from).equals(fs.readFileSync(path.join(folder, file)))) return { planKept: `the copy of ${file} in the new folder is not the same as the original, so the original stays in ${fwd(root)}` };
+  fs.rmSync(from);
+  return { planMoved: true };
+}
+
+/**
+ * `run-place` tells where a first start can run, before anything is made. A run on a new branch in this folder
+ * needs no second folder, so the plan stays one file. A new folder is for a folder where other work goes on. It reads
+ * what it can see: uncommitted files, a run that is active here, and the other worktrees. Another agent that left no
+ * trace is not seen, so the user decides. A plan of several repositories keeps the new folder.
+ */
+function runPlace(cwd, { plan, feature }) {
+  checkFeature(feature);
+  const file = planFileOf(cwd, plan, 'run-place', 'takes one plan file of this repository');
+  const text = fs.readFileSync(path.join(cwd, file), 'utf8');
+  const several = require('../lib/repos.js').declared(text).list.length > 0;
+  const files = dirtyFiles(cwd, text, '', { firstStart: true });
+  const mark = jsonFile(activeFile(cwd));
+  const active = mark && typeof mark.feature === 'string' && mark.feature !== feature ? { feature: mark.feature, started: mark.started || '' } : null;
+  const here = fs.realpathSync(cwd);
+  const worktrees = worktreesOf(git(cwd, ['worktree', 'list', '--porcelain'], { allowFail: true }).stdout).map((w) => w.path).filter((p) => {
+    try {
+      return fs.realpathSync(p) !== here;
+    } catch {
+      return true;
+    }
+  });
+  const why = [];
+  if (several) why.push('the plan has more than one repository, and such a run has its own folder');
+  if (files.length) why.push(`this folder has uncommitted changes (${files.slice(0, 10).join(', ')}${files.length > 10 ? ', ...' : ''})`);
+  if (active) why.push(`the run of "${active.feature}" is active in this folder`);
+  const branch = branchName(cwd, { allowFail: true });
+  return {
+    ok: true,
+    recommend: why.length ? 'folder' : 'here',
+    here: !several && files.length === 0 && !active,
+    branch,
+    runBranch: `uw/run/${feature}`,
+    why,
+    uncommitted: files.slice(0, 25),
+    worktrees: worktrees.slice(0, 10),
+    notSeen: 'another agent or editor that left no record in this folder',
+  };
+}
+
+/** The mark of another run that is active in this checkout, on its own branch, or null: one run at a time in a checkout. */
 function otherRun(cwd, feature) {
-  let mark;
-  try {
-    mark = JSON.parse(fs.readFileSync(activeFile(cwd), 'utf8'));
-  } catch {
-    return null;
-  }
+  const mark = jsonFile(activeFile(cwd));
   if (!mark || typeof mark.feature !== 'string' || mark.feature === feature) return null;
-  const current = git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], { allowFail: true }).stdout.trim();
+  const current = branchName(cwd, { allowFail: true });
   return current === `uw/run/${mark.feature}` ? mark : null;
 }
 
 /**
  * The record of the last full run, as verify.js wrote it, and whether it is of the project as it is now: the same
- * commit and the same changes (5.2.0). The run takes "the full suite passed" from here, not from an agent's answer.
+ * commit and the same changes. The run takes "the full suite passed" from here, not from an agent's answer.
  */
 function fullRecord(mainCwd, { plan = '', repo = '' } = {}) {
   let cwd = mainCwd;
@@ -2619,11 +2669,8 @@ function fullRecord(mainCwd, { plan = '', repo = '' } = {}) {
     if (!found) return { ok: true, current: false, passed: false, repo, reason: `the plan declares no repository "${repo}" that can be used (full-record --repo needs --plan)` };
     cwd = found.dir;
   }
-  let rec = null;
-  try {
-    rec = JSON.parse(fs.readFileSync(path.join(cwd, '.ultimate-workflow', 'verify.json'), 'utf8'));
-  } catch {}
-  const head = git(cwd, ['rev-parse', 'HEAD'], { allowFail: true }).stdout.trim();
+  const rec = require('../hooks/verify.js').readRecord(cwd);
+  const head = headOf(cwd, { allowFail: true });
   if (!rec || rec.mode !== 'full') return { ok: true, current: false, passed: false, reason: 'there is no record of a full run (.ultimate-workflow/verify.json)' };
   const same = Boolean(head) && rec.head === head && rec.fingerprint === require('./experts.js').testFingerprint(cwd);
   const held = namedIn(repo, heldLib.fixEdits(cwd));
@@ -2638,11 +2685,12 @@ const lastLines = (text, n) => String(text || '').trim().split(/\r?\n/).slice(-n
  * them, and a suite that needs one fails with no word about why. Empty in the main checkout.
  */
 function missingIgnored(cwd) {
-  const first = /^worktree (.*)$/m.exec(git(cwd, ['worktree', 'list', '--porcelain'], { allowFail: true }).stdout || '');
+  const [first] = worktreesOf(git(cwd, ['worktree', 'list', '--porcelain'], { allowFail: true }).stdout);
   const here = git(cwd, ['rev-parse', '--show-toplevel'], { allowFail: true }).stdout.trim();
-  if (!first || !here || path.resolve(first[1]) === path.resolve(here)) return [];
-  const listed = git(first[1], ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'], { allowFail: true }).stdout || '';
-  return listed.split(/\r?\n/).filter((f) => f && !f.startsWith('.ultimate-workflow') && !/(^|\/)(__pycache__|\.[a-z]+_cache)\/?$|\.pyc$/.test(f) && !fs.existsSync(path.join(here, f))).slice(0, 25);
+  if (!first || !here || path.resolve(first.path) === path.resolve(here)) return [];
+  const listed = git(first.path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'], { allowFail: true }).stdout || '';
+  const runFolders = (f) => f.startsWith('.claude/worktrees') || (f === '.claude/' && fs.readdirSync(path.join(first.path, '.claude')).every((n) => n === 'worktrees'));
+  return listed.split(/\r?\n/).filter((f) => f && !f.startsWith('.ultimate-workflow') && !runFolders(f) && !/(^|\/)(__pycache__|\.[a-z]+_cache)\/?$|\.pyc$/.test(f) && !fs.existsSync(path.join(here, f))).slice(0, 25);
 }
 
 /** The uncommitted files of a folder, as git status names them; the plans and the plugin's folder do not count. */
@@ -2688,13 +2736,11 @@ function redBaseline(cwd, branch, record, extra = {}) {
   };
 }
 
-const jsonFile = (file) => {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-};
+/** Run `verify.js --baseline` for the plan in `cwd`; `checkOnly` tries only the check command of the plan. */
+function runBaseline(cwd, { plan, repo, worked, checkOnly = false }) {
+  const args = ['--baseline', ...(checkOnly ? ['--check-only'] : []), '--plan', plan, ...(repo ? ['--repo', repo] : []), ...(worked ? ['--green-only'] : [])];
+  return spawnSync(process.execPath, [path.join(__dirname, '..', 'hooks', 'verify.js'), ...args], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+}
 
 /**
  * The record of the old failures of one repository (`dir`; `repo` is its name, '' the main one), taken now by verify.js
@@ -2703,9 +2749,8 @@ const jsonFile = (file) => {
  */
 function takeBaseline(cwd, { plan, branch, dir, repo = '', worked = false }) {
   const verify = require('../hooks/verify.js');
-  const headNow = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
-  const args = ['--baseline', '--plan', plan, ...(repo ? ['--repo', repo] : []), ...(worked ? ['--green-only'] : [])];
-  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'hooks', 'verify.js'), ...args], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const headNow = headOf(dir);
+  const run = runBaseline(cwd, { plan, repo, worked });
   // A baseline that could not run left the record of an earlier one: that is not the answer of this run.
   const record = run.status === 0 ? jsonFile(path.join(dir, verify.BASELINE)) : null;
   if (record && record.head === headNow && record.accepted === true) {
@@ -2716,6 +2761,14 @@ function takeBaseline(cwd, { plan, branch, dir, repo = '', worked = false }) {
   const found = jsonFile(path.join(dir, verify.UNRECORDED));
   if (found && found.head === headNow) return { stop: redBaseline(dir, branch, found, where) };
   return { stop: { ok: false, needs: 'baseline', ...where, branch, reason: `the baseline run${repo ? ` of repository ${repo}` : ''} failed and named no test: ${(run.stdout + run.stderr).trim().split(/\r?\n/).slice(-3).join(' / ')}` } };
+}
+
+/** Rule 33, where the record of the old tests is kept: the stop for a check command that cannot run, or null. */
+function tryCheck(cwd, { plan, branch, command, repo = '', worked = false }) {
+  if (!command) return null;
+  const run = runBaseline(cwd, { plan, repo, worked, checkOnly: true });
+  if (run.status === 0) return null;
+  return { ok: false, needs: 'baseline', ...(repo ? { repo } : {}), branch, reason: `${repo ? `repository ${repo}: ` : ''}the check command of the plan could not be tried, so no card is built: ${command}. When the cause is the checkout (a missing dependency or tool), add the command that provides it as \`${require('../lib/repos.js').keyFor('setup', repo)}:\` in the plan's header, or correct the check command; then confirm the plan again and run run-start again`, log: lastLines(`${run.stdout || ''}\n${run.stderr || ''}`, 20) };
 }
 
 const savedFile = (cwd, feature) => path.join(runDir(cwd, feature), 'saved.json');
@@ -2743,8 +2796,7 @@ function saveRunWork(cwd, { feature, places, files }) {
   const saved = { branch: side, files: files.map(fwd) };
   // Recorded for the report before a file changes.
   const earlier = jsonFile(savedFile(cwd, feature)) || [];
-  fs.mkdirSync(runDir(cwd, feature), { recursive: true });
-  fs.writeFileSync(savedFile(cwd, feature), `${JSON.stringify([...earlier, saved], null, 1)}\n`);
+  writeJson(savedFile(cwd, feature), [...earlier, saved], 1);
   try {
     save.putBack(cwd, made);
   } catch (err) {
@@ -2759,7 +2811,7 @@ function saveRunWork(cwd, { feature, places, files }) {
  */
 function baselineKept(record, dir, command, plan, resume) {
   if (!require('../hooks/verify.js').baselineStatus(record, dir, command, path.basename(plan)).applies) return false;
-  return Boolean(resume) || Boolean(record.acceptedAt) || record.exit !== 0 || record.head === git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+  return Boolean(resume) || Boolean(record.acceptedAt) || record.exit !== 0 || record.head === headOf(dir);
 }
 
 /**
@@ -2788,6 +2840,11 @@ const confirmationOf = (cwd, file) => require('./experts.js').checkConfirmed(fs.
   },
 });
 
+/**
+ * Everything before the run's one Workflow call, as one command: the run branch, `.ultimate-workflow/` ignored and
+ * that one line committed on the run branch by code (housekeeping of the plugin's own, so no gate applies), the
+ * baseline, and the script. A red baseline stops here with the failing tests, for the user's decision.
+ */
 function runStart(cwd, options) {
   // A start that saves work and then stops still says where the work is.
   const done = {};
@@ -2801,6 +2858,24 @@ function runStart(cwd, options) {
   }
   if (!done.saved) return result;
   return result.ok === false ? { ...result, saved: done.saved, reason: `${result.reason}. Note: ${where()}` } : { ...result, saved: done.saved };
+}
+
+/** The failed `git var` of the author or the committer of a commit in `dir`, or null when git can name both. */
+function missingAuthor(dir) {
+  return ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].map((name) => git(dir, ['var', name], { allowFail: true })).find((ident) => ident.status !== 0) || null;
+}
+
+/** Check out the branch `name` in `dir`: null when it is done, else what git said. */
+function switchTo(dir, name) {
+  const sw = git(dir, ['switch', '-q', name], { allowFail: true });
+  return sw.status === 0 ? null : (sw.stderr || '').trim();
+}
+
+/** Put the `.ultimate-workflow/` line of .gitignore on the branch as a commit of its own: null when done, else what git said. */
+function commitIgnore(dir) {
+  git(dir, ['add', '--', '.gitignore']);
+  const c = git(dir, ['commit', '-q', '-m', 'uw: ignore .ultimate-workflow/ (the run\'s own state)', '--', '.gitignore'], { allowFail: true });
+  return c.status === 0 ? null : (c.stderr || '').trim();
 }
 
 function startRun(cwd, { plan, feature, resume = null, implementerModel = '', diagnoserModel = '', runnerModel = '', takeOver = false, gitVersion = installedGit() }, done) {
@@ -2823,40 +2898,35 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   const other = takeOver ? null : otherRun(cwd, feature);
   if (other) return { ok: false, needs: 'other-run', other: other.feature, started: other.started, reason: `the run of "${other.feature}" (started ${other.started}) is not finished in this folder, and two runs at the same time in one folder are not supported: the second one moves the branch under the first. Wait until it ends. If it stopped and will not continue, ask the user, then run this command again with --take-over` };
   // Every card is a commit: without an author the run builds a card and cannot record it.
-  for (const who of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
-    const ident = git(cwd, ['var', who], { allowFail: true });
-    if (ident.status !== 0) return { ok: false, needs: 'identity', reason: `git has no author for a commit in this repository, so the run could not commit a card: the user sets one (git config user.name and git config user.email), then run-start again. git says: ${lastLines(ident.stderr, 1)}` };
-  }
+  const noAuthor = missingAuthor(cwd);
+  if (noAuthor) return { ok: false, needs: 'identity', reason: `git has no author for a commit in this repository, so the run could not commit a card: the user sets one (git config user.name and git config user.email), then run-start again. git says: ${lastLines(noAuthor.stderr, 1)}` };
   // The setup command runs on this machine, so it is run only as the user confirmed it.
-  const startFront = require('../hooks/lib/state.js').parseFrontMatter(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).data || {};
-  const unconfirmed = Object.keys(startFront).filter((k) => (k === 'setup' || k.startsWith('setup@')) && String(startFront[k] || '').trim() && !require('./experts.js').settingConfirmed(fs.readFileSync(path.resolve(cwd, plan), 'utf8'), k));
+  const planAtStart = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
+  const front = require('../hooks/lib/state.js').parseFrontMatter(planAtStart).data || {};
+  const unconfirmed = Object.keys(front).filter((k) => (k === 'setup' || k.startsWith('setup@')) && String(front[k] || '').trim() && !require('./experts.js').settingConfirmed(planAtStart, k));
   const otherSetups = [...new Set([...unconfirmed, ...(confirmation.settingsChanged || []).filter((k) => k === 'setup' || k.startsWith('setup@'))])];
   if (otherSetups.length > 0) return { ok: false, needs: 'confirmation', missing: 'setup', reason: `the plan's ${otherSetups.map((k) => `\`${k}:\``).join(', ')} command is not the one the user confirmed: show it to the user, and when the user confirms it run present --confirm plan_confirmed and then present --confirm tests_confirmed` };
   // The plan's file name goes into the command lines of the run.
   if (/[$`"\r\n]/.test(plan)) return { ok: false, reason: `the plan's file name ${JSON.stringify(plan)} has a character that a shell reads: rename the file` };
   const name = `uw/run/${feature}`;
-  // 5.2.0: the other repositories of the plan (lib/repos.js). Everything that can refuse the run is checked in each of
+  // The other repositories of the plan (lib/repos.js). Everything that can refuse the run is checked in each of
   // them here, before a branch is made in any.
   const reposLib = require('../lib/repos.js');
-  const planAtStart = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const resolved = reposLib.resolve(cwd, planAtStart);
   const usedNames = reposLib.usedBy(cardsLib.parseCards(planAtStart)).filter(Boolean);
-  const front = require('../hooks/lib/state.js').parseFrontMatter(planAtStart).data || {};
   const refuse = [...resolved.problems];
   for (const n of usedNames) if (!reposLib.declared(planAtStart).list.some((r) => r.name === n)) refuse.push(`a card names the repository "${n}", which the plan's header does not declare`);
   const others = resolved.repos.filter((r) => r.name && usedNames.includes(r.name));
   for (const r of others) {
-    for (const who of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
-      const ident = git(r.dir, ['var', who], { allowFail: true });
-      if (ident.status !== 0) return { ok: false, needs: 'identity', repo: r.name, reason: `git has no author for a commit in repository ${r.name}, so the run could not commit a card there: the user sets one in that repository (git config user.name and git config user.email), then run-start again. git says: ${lastLines(ident.stderr, 1)}` };
-    }
+    const noAuthorThere = missingAuthor(r.dir);
+    if (noAuthorThere) return { ok: false, needs: 'identity', repo: r.name, reason: `git has no author for a commit in repository ${r.name}, so the run could not commit a card there: the user sets one in that repository (git config user.name and git config user.email), then run-start again. git says: ${lastLines(noAuthorThere.stderr, 1)}` };
   }
   // Before anything runs in a run folder: `setup:` could write through a link. It comes before the check for uncommitted
   // files, which would name a link that git does not ignore and give no word about its target.
   const places = [{ name: '', dir: cwd }, ...others];
   const linked = linkedOut(places);
   if (linked) return linked;
-  const branchOf = (dir) => git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], { allowFail: true }).stdout.trim();
+  const branchOf = (dir) => branchName(dir, { allowFail: true });
   const hasBranch = (dir) => git(dir, ['rev-parse', '--verify', '-q', `refs/heads/${name}`], { allowFail: true }).status === 0;
   for (const r of others) {
     if (!String(front[reposLib.keyFor('test_command', r.name)] || '').trim()) refuse.push(`repository ${r.name} has cards and no test command: add \`test_command@${r.name}: <its full test command>\` to the plan's header`);
@@ -2909,15 +2979,15 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   if (resume) {
     for (const r of others) {
       if (branchOf(r.dir) === name) continue;
-      const sw = spawnSync('git', ['switch', '-q', name], { cwd: r.dir, encoding: 'utf8' });
-      if (sw.status !== 0) return { ok: false, needs: 'repos', reason: `repository ${r.name}: could not check out ${name}: ${(sw.stderr || '').trim()}` };
+      const failed = switchTo(r.dir, name);
+      if (failed !== null) return { ok: false, needs: 'repos', reason: `repository ${r.name}: could not check out ${name}: ${failed}` };
     }
   }
   let branch;
-  if (resume && git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() !== name) {
-    if (git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${name}`], { allowFail: true }).status !== 0) return { ok: false, reason: `nothing to resume: there is no ${name}` };
-    const sw = spawnSync('git', ['switch', '-q', name], { cwd, encoding: 'utf8' });
-    if (sw.status !== 0) return { ok: false, reason: `could not check out ${name}: ${(sw.stderr || '').trim()}` };
+  if (resume && branchName(cwd) !== name) {
+    if (!hasBranch(cwd)) return { ok: false, reason: `nothing to resume: there is no ${name}` };
+    const failed = switchTo(cwd, name);
+    if (failed !== null) return { ok: false, reason: `could not check out ${name}: ${failed}` };
     branch = { ok: true, branch: name, created: false };
   } else branch = runBranch(cwd, { feature });
   if (!branch.ok) return branch;
@@ -2960,9 +3030,8 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   const ignored = ensureIgnored(cwd);
   let ignoreCommit = null;
   if (ignored.added) {
-    git(cwd, ['add', '--', '.gitignore']);
-    const c = spawnSync('git', ['commit', '-q', '-m', 'uw: ignore .ultimate-workflow/ (the run\'s own state)', '--', '.gitignore'], { cwd, encoding: 'utf8' });
-    if (c.status !== 0) return { ok: false, reason: `could not commit the .gitignore line: ${(c.stderr || '').trim()}` };
+    const failed = commitIgnore(cwd);
+    if (failed !== null) return { ok: false, reason: `could not commit the .gitignore line: ${failed}` };
     ignoreCommit = git(cwd, ['rev-parse', '--short', 'HEAD']).stdout.trim();
   }
   // Each other repository is on the run branch before its `setup@<name>:` runs there.
@@ -2971,9 +3040,8 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
     const made = runBranch(r.dir, { feature });
     if (!made.ok) return { ...made, needs: 'repos', reason: `repository ${r.name}: ${made.reason}` };
     if (ensureIgnored(r.dir).added) {
-      git(r.dir, ['add', '--', '.gitignore']);
-      const c = spawnSync('git', ['commit', '-q', '-m', 'uw: ignore .ultimate-workflow/ (the run\'s own state)', '--', '.gitignore'], { cwd: r.dir, encoding: 'utf8' });
-      if (c.status !== 0) return { ok: false, needs: 'repos', reason: `repository ${r.name}: could not commit the .gitignore line: ${(c.stderr || '').trim()}` };
+      const failed = commitIgnore(r.dir);
+      if (failed !== null) return { ok: false, needs: 'repos', reason: `repository ${r.name}: could not commit the .gitignore line: ${failed}` };
     }
     branches.set(r.name, made);
   }
@@ -3011,11 +3079,13 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   const earlierRecord = jsonFile(path.join(runDir(cwd, feature), 'run.json')) || {};
   const worked = (dir, base, created) => !created && committedByRun(dir, base).length > 0;
   // The one rule for whether a record still counts (verify.js baselineStatus): same command, same plan, and its commit
-  // on this line of work. Until 5.1.0 this asked for the exact commit, so a list the user had accepted was taken again,
-  // and refused, as soon as anything was committed after it.
+  // on this line of work, so a list the user accepted still counts after later commits.
   const baselineFor = (dir, command, repo, own) => {
-    const existing = jsonFile(path.join(dir, '.ultimate-workflow', 'baseline.json'));
-    if (baselineKept(existing, dir, command, plan, resume)) return { baseline: { taken: false, kept: true, failures: existing.failures.length } };
+    const existing = require('../hooks/verify.js').readBaseline(dir);
+    if (baselineKept(existing, dir, command, plan, resume)) {
+      const stop = tryCheck(cwd, { plan, branch: name, repo, worked: own, command: String(front[reposLib.keyFor('check_command', repo)] || '').trim() });
+      return stop ? { stop } : { baseline: { taken: false, kept: true, failures: existing.failures.length } };
+    }
     return takeBaseline(cwd, { plan, branch: name, dir, repo, worked: own });
   };
   const planCommand = String(require('../hooks/lib/state.js').parseFrontMatter(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).data.test_command || '');
@@ -3043,7 +3113,7 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
       // work stays on the parked branch for reference and is not brought back.
       // The decision line stays until the card is committed (card-commit clears it) or held again,
       // so calling this twice takes the same path: a second call without --accept never falls
-      // through to the accept path and brings the unaccepted work back (2026-11-09, a live run).
+      // through to the accept path and brings the unaccepted work back.
       writePlanField(cwd, plan, held.name, 'parked', null);
       setStatus(cwd, plan, held.name, 'pending');
       resume = runRules.resumeObject({ flag: resume, held, feature });
@@ -3085,16 +3155,15 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
     setStatus(cwd, plan, c.name, 'pending');
   }
   for (const r of started) {
-    fs.mkdirSync(path.dirname(activeFile(r.dir)), { recursive: true });
-    fs.writeFileSync(activeFile(r.dir), `${JSON.stringify({ feature, plan: fwd(path.resolve(cwd, plan)), main: fwd(cwd), started: new Date().toISOString() })}\n`);
+    writeJson(activeFile(r.dir), { feature, plan: fwd(path.resolve(cwd, plan)), main: fwd(cwd), started: new Date().toISOString() });
   }
   const argsFile = path.join(cwd, '.ultimate-workflow', 'run', 'run.args.json');
   fs.mkdirSync(path.dirname(argsFile), { recursive: true });
-  // 5.3.0: the plan's situation, its pinned tests and the cards that verify a need, which run.js reads.
+  // The plan's situation, its pinned tests and the cards that verify a need, which run.js reads.
   const planNow = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const { situation, map: needMap } = cardsLib.parseNeeds(planNow);
   const situationArgs = situation ? { situation: situation.word, pinned: require('./needs.js').pinnedIds(planNow), verifyCards: [...new Set(needMap.flatMap((m) => m.verify))] } : {};
-  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, related: namesTests(startFront.test_related_command), ...situationArgs, ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir, related: r.related })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
+  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, related: namesTests(front.test_related_command), ...situationArgs, ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir, related: r.related })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
   const memoryRoot = path.resolve(cwd, memoryLib.rootOfPlan(fs.readFileSync(path.resolve(cwd, plan), 'utf8')));
   let warnings = [];
   if (fs.existsSync(path.join(memoryRoot, 'memory.md'))) {
@@ -3109,22 +3178,17 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   // A new run counts its desktop notices from the start.
   fs.rmSync(sentDir(cwd, feature), { recursive: true, force: true });
   // The plan of this run, for `resume-target`: --plan and --feature are given apart, so the name of one does not say the other.
-  const runFile = path.join(runDir(cwd, feature), 'run.json');
-  let runSaved = {};
-  try {
-    runSaved = JSON.parse(fs.readFileSync(runFile, 'utf8'));
-  } catch {}
+  const runSaved = runRecord(cwd, feature) || {};
   // The commit each other repository's run branch started from, kept from the first start: the review's range there.
   const bases = { ...(runSaved.repos || {}) };
   for (const r of started) if (!bases[r.name] || !bases[r.name].base) bases[r.name] = { dir: r.dir, base: r.base || git(r.dir, ['rev-parse', '--short=12', 'HEAD']).stdout.trim() };
   // The folder this start used and its branch: while the run is active, its commands work only there.
   const workBase = !branch.created && runSaved.workBase ? runSaved.workBase : headOf(cwd);
-  fs.writeFileSync(runFile, `${JSON.stringify({ ...runSaved, feature, plan: fwd(plan), workBase, ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}) }, null, 2)}\n`);
+  writeJson(path.join(runDir(cwd, feature), 'run.json'), { ...runSaved, feature, plan: fwd(plan), workBase, ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}) }, 2);
   // A new run lists no work that an earlier one saved.
   if (!resume) fs.rmSync(savedFile(cwd, feature), { force: true });
-  fs.writeFileSync(path.join(runDir(cwd, feature), 'memory-warnings.json'), `${JSON.stringify(warnings)}
-`);
-  fs.writeFileSync(activeFile(cwd), `${JSON.stringify({ feature, plan: fwd(plan), started: new Date().toISOString() })}\n`);
+  writeJson(path.join(runDir(cwd, feature), 'memory-warnings.json'), warnings);
+  writeJson(activeFile(cwd), { feature, plan: fwd(plan), started: new Date().toISOString() });
   const s = require('./experts.js').stageScript(pluginRoot, cwd, 'run', { argsFile });
   const embedded = JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(s.scriptPath, 'utf8'))[1]);
   const failed = embedded.cards.filter((c) => c.preflight && c.preflight.ok === false).map((c) => ({ card: c.name, reason: c.preflight.reason }));
@@ -3146,17 +3210,13 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
   try {
     finishing = ledger.unwrapResult(raw).feature || '';
   } catch {}
-  if (!finishing) {
-    try {
-      finishing = JSON.parse(fs.readFileSync(activeFile(cwd), 'utf8')).feature || '';
-    } catch {}
-  }
+  if (!finishing) finishing = (jsonFile(activeFile(cwd)) || {}).feature || '';
   holdFolder(cwd, { feature: finishing });
   const saved = path.join(cwd, '.ultimate-workflow', 'run', 'run.result.json');
   fs.mkdirSync(path.dirname(saved), { recursive: true });
   fs.writeFileSync(saved, raw);
   const result = ledger.unwrapResult(raw);
-  // The run is over, however it ended: its mark goes, so the next run can start (5.2.0).
+  // The run is over, however it ended: its mark goes, so the next run can start.
   let ended = result.feature || '';
   try {
     const mark = JSON.parse(fs.readFileSync(activeFile(cwd), 'utf8'));
@@ -3200,7 +3260,7 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
   return { ok: result.ok === true, ...(report ? { report: report.report, summary: report.summary, counts: report.counts, stopped: report.stopped } : { reason: result.error || 'the run result is not ok' }), ...(planStatus ? { planStatus } : {}), ledger: { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches } };
 }
 
-// ---- the loop of one card: rounds, repeats and the log of what the agent decided alone (5.3.0) ----
+// ---- the loop of one card: rounds, repeats and the log of what the agent decided alone ----
 
 const CARD_KINDS = ['task', 'verify'];
 const LOOP_KINDS = ['fix', 'test-correction', 'wiring', 'env', 'unproven', 'dispute', 'input', 'root-cause', 'test-record'];
@@ -3373,13 +3433,11 @@ function testSnapshot(cwd, { plan, card, feature }) {
   const places = placesOf(cwd, fs.readFileSync(path.resolve(cwd, plan), 'utf8'));
   const written = {};
   for (const place of places) {
-    const base = git(place.dir, ['rev-parse', 'HEAD']).stdout.trim();
+    const base = headOf(place.dir);
     // A new file: its content. A file that was there: its content, and the commit it was written on.
     written[place.name] = Object.fromEntries(workFiles(place.dir).all.filter(isTestOracle).map((f) => [f, inHead(place.dir, f) ? { wrote: heldLib.stateOf(place.dir, f), base } : heldLib.stateOf(place.dir, f)]));
   }
-  const file = writtenFile(cwd, feature, card);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(written, null, 1)}\n`);
+  writeJson(writtenFile(cwd, feature, card), written, 1);
   return { ok: true, card, tests: Object.values(written).reduce((n, files) => n + Object.keys(files).length, 0) };
 }
 
@@ -3463,8 +3521,7 @@ function addToList(file, entries) {
     target = unsavedFile(file);
     list = readList(target);
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(target, `${JSON.stringify(eachOnce([...list, ...entries]), null, 1)}\n`);
+  writeJson(target, eachOnce([...list, ...entries]), 1);
 }
 
 /** `{ entries, problem }`: what can be read of a record, and why the rest cannot ('' when all of it can). */
@@ -3532,15 +3589,63 @@ function ensureIgnored(cwd) {
   return { ok: true, added: true };
 }
 
+// Options that stand alone; every other option takes the next argument as its value.
+const FLAGS = new Set(['--resume', '--adhoc', '--accept', '--take-over', '--full-at-end', '--retried', '--needs-decision', '--noted', '--record', '--review', '--harvest', '--full', '--unresolved']);
+
+// One entry for each command: what it runs from the options `o` (`claimed`: the --claimed list). The answer is one JSON line.
+const commands = {
+  pack: (cwd, o) => pack(cwd, { plan: o.plan, card: o.card, feature: o.feature, resume: Boolean(o.resume), adhoc: Boolean(o.adhoc) }),
+  handoff: (cwd, o, claimed) => handoff(cwd, { card: o.card, feature: o.feature, range: o.range, claimed }),
+  park: (cwd, o) => park(cwd, { plan: o.plan, card: o.card, feature: o.feature, reasonFile: o['reason-file'] || '', reason: o.reason || '', needsDecision: Boolean(o['needs-decision']) }),
+  unpark: (cwd, o) => unpark(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
+  'drop-card': (cwd, o) => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
+  'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),
+  'card-commit': (cwd, o, claimed) => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' }),
+  'card-status': (cwd, o) => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }),
+  notify: (cwd, o) => notify(cwd, { feature: o.feature, kind: o.kind, card: o.card || '', reason: o.reason || '', reasonFile: o['reason-file'] || '', action: o.action || '', actionFile: o['action-file'] || '' }),
+  decisions: (cwd, o) => detectDecisions(cwd, { plan: o.plan, card: o.card, feature: o.feature || '', declaredFile: o.declared || '' }),
+  'run-branch': (cwd, o) => runBranch(cwd, { feature: o.feature }),
+  'ensure-ignored': (cwd) => ensureIgnored(cwd),
+  'run-state': (cwd, o) => runState(cwd, { feature: o.feature, record: Boolean(o.record), review: Boolean(o.review), harvest: Boolean(o.harvest), harvestBranch: o['harvest-branch'] || '', open: o.open, holdReview: o['hold-review'] || '' }),
+  'full-record': (cwd, o) => ({ ...fullRecord(cwd, { plan: o.plan || '', repo: o.repo || '' }), ...(o.repo ? { repo: o.repo } : {}) }),
+  'harvest-branch': (cwd, o) => harvestBranch(cwd, { feature: o.feature, from: o.from }),
+  'fix-before': (cwd, o) => fixBefore(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', pendingFile: o.pending || '' }),
+  'fix-after': (cwd, o) => fixAfter(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', full: Boolean(o.full), unresolved: Boolean(o.unresolved), fix: o.fix || '' }),
+  'fix-hold': (cwd, o) => fixHold(cwd, { plan: o.plan, from: o.from }),
+  'run-paths': (cwd, o) => runPaths(cwd, { plan: o.plan, from: o.from }),
+  // A loop command that cannot answer ends the loop: the agent never sees an error it could read as "go on".
+  'loop-step': (cwd, o) => {
+    try {
+      return loopStep(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, status: o.status, failureFile: o['failure-file'], fullRun: o['full-run'] || '', plan: o.plan || '', noted: Boolean(o.noted) });
+    } catch (err) {
+      return { ok: true, outcome: 'decision', reason: err.message };
+    }
+  },
+  'loop-note': (cwd, o) => loopNote(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, text: o.text, textFile: o['text-file'] }),
+  'test-snapshot': (cwd, o) => testSnapshot(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
+  'run-report': (cwd, o) => runReport(cwd, { result: o.result, out: o.out || '' }),
+  'run-place': (cwd, o) => runPlace(cwd, { plan: o.plan, feature: o.feature }),
+  'run-worktree': (cwd, o) => runWorktree(cwd, { plan: o.plan, feature: o.feature, host: o.host || '' }),
+  'run-start': (cwd, o) => {
+    let resume = null;
+    if (o['resume-card']) resume = { card: o['resume-card'], reason: o['resume-reason'] || 'resumed by the user', accept: Boolean(o.accept) };
+    else if (o.resume) resume = { all: true };
+    return runStart(cwd, { plan: o.plan, feature: o.feature, resume, implementerModel: o['implementer-model'] || '', diagnoserModel: o['diagnoser-model'] || '', runnerModel: o['runner-model'] || '', takeOver: Boolean(o['take-over']) });
+  },
+  'run-finish': (cwd, o) => runFinish(cwd, { output: o.output, runId: o['run-id'] || '', plan: o.plan || '' }),
+};
+
+// `journal` has two actions, so it is read apart from the table.
+const COMMANDS = [...Object.keys(commands), 'journal'];
+
 function cli(argv, cwd, out, fail) {
   const sub = argv[0];
   const o = { claimed: [] };
   const rest = argv.slice(1);
-  let action = null;
-  if (sub === 'journal') action = rest.shift();
+  const action = sub === 'journal' ? rest.shift() : null;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === '--resume' || a === '--adhoc' || a === '--accept' || a === '--take-over' || a === '--full-at-end' || a === '--retried' || a === '--needs-decision' ||a === '--noted' || a === '--record' || a === '--review' || a === '--harvest' || a === '--full' || a === '--unresolved') {
+    if (FLAGS.has(a)) {
       o[a.slice(2)] = true;
       continue;
     }
@@ -3562,56 +3667,13 @@ function cli(argv, cwd, out, fail) {
       process.exitCode = 2;
     }
   };
-  if (sub === 'pack') return run(() => pack(cwd, { plan: o.plan, card: o.card, feature: o.feature, resume: Boolean(o.resume), adhoc: Boolean(o.adhoc) }));
-  if (sub === 'handoff') return run(() => handoff(cwd, { card: o.card, feature: o.feature, range: o.range, claimed }));
-  if (sub === 'park') return run(() => park(cwd, { plan: o.plan, card: o.card, feature: o.feature, reasonFile: o['reason-file'] || '', reason: o.reason || '', needsDecision: Boolean(o['needs-decision']) }));
-  if (sub === 'notify') return run(() => notify(cwd, { feature: o.feature, kind: o.kind, card: o.card || '', reason: o.reason || '', reasonFile: o['reason-file'] || '', action: o.action || '', actionFile: o['action-file'] || '' }));
-  if (sub === 'decisions') return run(() => detectDecisions(cwd, { plan: o.plan, card: o.card, feature: o.feature || '', declaredFile: o.declared || '' }));
-  if (sub === 'unpark') return run(() => unpark(cwd, { plan: o.plan, card: o.card, feature: o.feature }));
-  if (sub === 'drop-card') return run(() => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }));
-  if (sub === 'commit-plan') return run(() => commitPlanFile(cwd, { plan: o.plan }));
-  if (sub === 'card-commit') return run(() => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' }));
-  if (sub === 'card-status') return run(() => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }));
-  if (sub === 'fix-before') return run(() => fixBefore(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', pendingFile: o.pending || '' }));
-  if (sub === 'fix-after') return run(() => fixAfter(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', full: Boolean(o.full), unresolved: Boolean(o.unresolved), fix: o.fix || '' }));
-  if (sub === 'fix-hold') return run(() => fixHold(cwd, { plan: o.plan, from: o.from }));
-  if (sub === 'run-paths') return run(() => runPaths(cwd, { plan: o.plan, from: o.from }));
-  if (sub === 'run-branch') return run(() => runBranch(cwd, { feature: o.feature }));
-  if (sub === 'ensure-ignored') return run(() => ensureIgnored(cwd));
-  if (sub === 'full-record') return run(() => ({ ...fullRecord(cwd, { plan: o.plan || '', repo: o.repo || '' }), ...(o.repo ? { repo: o.repo } : {}) }));
-  if (sub === 'run-state') return run(() => runState(cwd, { feature: o.feature, record: Boolean(o.record), review: Boolean(o.review), harvest: Boolean(o.harvest), harvestBranch: o['harvest-branch'] || '', open: o.open, holdReview: o['hold-review'] || '' }));
-  if (sub === 'harvest-branch') return run(() => harvestBranch(cwd, { feature: o.feature, from: o.from }));
-  // A loop command that cannot answer ends the loop: the agent never sees an error it could read as "go on".
-  if (sub === 'loop-step') {
-    return run(() => {
-      try {
-        return loopStep(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, status: o.status, failureFile: o['failure-file'], fullRun: o['full-run'] || '', plan: o.plan || '', noted: Boolean(o.noted) });
-      } catch (err) {
-        return { ok: true, outcome: 'decision', reason: err.message };
-      }
-    });
-  }
-  if (sub === 'loop-note') return run(() => loopNote(cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind, text: o.text, textFile: o['text-file'] }));
-  if (sub === 'test-snapshot') return run(() => testSnapshot(cwd, { plan: o.plan, card: o.card, feature: o.feature }));
-  if (sub === 'run-report') return run(() => runReport(cwd, { result: o.result, out: o.out || '' }));
-  if (sub === 'run-worktree') return run(() => runWorktree(cwd, { plan: o.plan, feature: o.feature }));
-  if (sub === 'run-start') {
-    return run(() => {
-      let resume = null;
-      if (o['resume-card']) resume = { card: o['resume-card'], reason: o['resume-reason'] || 'resumed by the user', accept: Boolean(o.accept) };
-      else if (o.resume) resume = { all: true };
-      return runStart(cwd, { plan: o.plan, feature: o.feature, resume, implementerModel: o['implementer-model'] || '', diagnoserModel: o['diagnoser-model'] || '', runnerModel: o['runner-model'] || '', takeOver: Boolean(o['take-over']) });
-    });
-  }
-  if (sub === 'run-finish') return run(() => runFinish(cwd, { output: o.output, runId: o['run-id'] || '', plan: o.plan || '' }));
   if (sub === 'journal') {
     if (action === 'add') return run(() => journalAdd(cwd, { feature: o.feature, card: o.card, from: o.from, status: o.status || '' }));
     if (action === 'compact') return run(() => journalCompact(cwd, { feature: o.feature, card: o.card, from: o.from }));
     return fail('journal: expected add or compact');
   }
-  return fail(`unknown autopilot command ${sub}`);
+  if (!Object.hasOwn(commands, sub)) return fail(`unknown autopilot command ${sub}`);
+  return run(() => commands[sub](cwd, o, claimed));
 }
 
-const COMMANDS = ['pack', 'handoff', 'park', 'unpark', 'drop-card', 'commit-plan', 'journal', 'card-commit', 'card-status', 'notify', 'decisions', 'run-branch', 'ensure-ignored', 'run-state', 'full-record', 'harvest-branch', 'fix-before', 'fix-after', 'fix-hold', 'run-paths', 'loop-step', 'loop-note', 'test-snapshot', 'run-report', 'run-worktree', 'run-start', 'run-finish'];
-
-module.exports = { NOTIFY_LIMIT, desktopNotify,leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, NOTIFY_KINDS, cardStatus, notify, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };
+module.exports = { functionNotes, NOTIFY_LIMIT, desktopNotify, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, NOTIFY_KINDS, cardStatus, notify, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

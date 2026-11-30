@@ -1172,7 +1172,7 @@ test('one review: the report says "Reviewed by the experts at <head>: N findings
 
 test('a card the run added (a fix-up card) gets its pack on a resume too, with no --adhoc and no test-plan section', () => {
   const dir = repo();
-  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup', '--free-name', '--title', 'confirmed review findings', '--paths', 'src/**', '--carried', 'correctness at src/add.js:3: off by one'));
+  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup', '--title', 'confirmed review findings', '--paths', 'src/**', '--carried', 'correctness at src/add.js:3: off by one'));
   assert.equal(added.ok, true, JSON.stringify(added));
   const r = json(cli(dir, 'pack', '--plan', 'PLAN-calc.md', '--card', added.card.name, '--feature', 'calc'));
   assert.equal(r.ok, true, r.reason);
@@ -1181,7 +1181,7 @@ test('a card the run added (a fix-up card) gets its pack on a resume too, with n
 
 test('a card of the plan with a run-like name but nothing carried still needs its test-plan section', () => {
   const dir = repo();
-  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup-things', '--free-name', '--title', 'a plan card', '--paths', 'src/**'));
+  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup-things', '--title', 'a plan card', '--paths', 'src/**'));
   assert.equal(added.ok, true, JSON.stringify(added));
   const r = json(cli(dir, 'pack', '--plan', 'PLAN-calc.md', '--card', added.card.name, '--feature', 'calc'));
   assert.equal(r.ok, false);

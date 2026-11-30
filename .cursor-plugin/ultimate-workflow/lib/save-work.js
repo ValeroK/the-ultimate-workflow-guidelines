@@ -17,23 +17,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const gitFs = require('./git-fs.js');
 const heldEdits = require('./held-edits.js');
 const { readRunFolder } = require('./run-folder.js');
 
-function git(cwd, args, { env = {}, input, allowFail = false } = {}) {
-  const r = spawnSync('git', args, { cwd, input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...env } });
-  if (!allowFail && (r.error || r.status !== 0)) throw new Error(`git ${args[0]} failed: ${String(r.stderr || (r.error && r.error.message) || '').trim()}`);
-  return r;
-}
-
-const real = (p) => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-};
+const { real, who, lstatOrNull, pruneEmpty } = gitFs;
+const git = (cwd, args, opts) => gitFs.git(cwd, args, { ...opts, brief: true });
 const samePath = (a, b) => path.relative(real(a), real(b)) === '';
 
 const branchOf = (dir) => git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], { allowFail: true }).stdout.trim();
@@ -67,15 +56,6 @@ function inProgress(dir) {
   if (found) return `${found[1]} is in progress`;
   return git(dir, ['ls-files', '-u', '-z']).stdout ? 'a merge is not resolved' : '';
 }
-
-const lstatOrNull = (full) => {
-  try {
-    return fs.lstatSync(full);
-  } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
-    throw err;
-  }
-};
 
 /** What the folder has at `file`, reached through real folders only: its entry, or null. A path through a link is not there. */
 function entryOf(dir, file) {
@@ -183,14 +163,12 @@ function treeWith(dir, files, entryFor) {
   }
 }
 
-const WHO = () => ({ GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'ultimate-workflow', GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'uw@localhost', GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME || 'ultimate-workflow', GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL || 'uw@localhost' });
-
 /** The commits that hold the uncommitted work of these files, as objects only: no ref moves and no file changes. */
 function saveCommit(dir, files, message) {
   const states = new Map(files.map((f) => [f, heldEdits.stateOf(dir, f)]));
   const head = headEntries(dir);
   const staged = indexEntries(dir);
-  const commit = (tree, parent, text) => git(dir, ['commit-tree', tree, '-p', parent, '-m', text], { env: WHO() }).stdout.trim();
+  const commit = (tree, parent, text) => git(dir, ['commit-tree', tree, '-p', parent, '-m', text], { env: who() }).stdout.trim();
   let parent = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
   const headTree = git(dir, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
   const stagedTree = treeWith(dir, files, (f) => staged.get(f) || null);
@@ -232,13 +210,7 @@ function putBack(dir, { files, states }) {
   literal(['reset', '-q', 'HEAD'], files);
   for (const file of remove) {
     fs.unlinkSync(path.join(dir, file));
-    for (let at = path.posix.dirname(file); at !== '.'; at = path.posix.dirname(at)) {
-      try {
-        fs.rmdirSync(path.join(dir, at));
-      } catch {
-        break;
-      }
-    }
+    pruneEmpty(dir, file);
   }
   literal(['checkout', '-q', 'HEAD'], restore);
 }

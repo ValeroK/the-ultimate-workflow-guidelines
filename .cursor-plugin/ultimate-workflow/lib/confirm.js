@@ -18,7 +18,7 @@ const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const bodyOf = (text) => stateLib.parseFrontMatter(text).body;
 
 // The commands the run executes, and where it executes them.
-const COMMAND_KEY = /^(repos|(setup|test_command|test_related_command)(@[A-Za-z0-9][A-Za-z0-9._-]*)?)$/;
+const COMMAND_KEY = /^(repos|(setup|check_command|test_command|test_related_command)(@[A-Za-z0-9][A-Za-z0-9._-]*)?)$/;
 const GOAL_TITLE = /\bgoals?\b|success criteria/i;
 const GOAL_SECTION = /^(the )?(goals?|success criteria)\s*(:|\(.*\))?$/i;
 const GOAL_LINE = /^\s*(?:[-*]\s+)?\**G\d+(?![A-Za-z0-9])/;
@@ -176,10 +176,10 @@ const partChanges = (was, now) =>
 
 /** The hash of the test plan, so that a changed test is checked again before code confirms it. */
 function testsHash(lines) {
-  return hash(underHeadings(lines).filter((r) => r.above.some((t) => TESTS_TITLE.test(t))).map((r) => r.line.trim()).filter(Boolean).join('\n'));
+  return hash(testLines(lines).map((l) => l.trim()).filter(Boolean).join('\n'));
 }
 
 /** `tier: light` in the front matter, written whole: any other value is larger work (rule 1). */
 const isLight = (planText) => (stateLib.parseFrontMatter(planText).data || {}).tier === 'light';
 
-module.exports = { lineHashes, testLines, packed, unpacked, approvedLines, isSmall,userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, partsOf, partChanges, testsHash, isLight };
+module.exports = { hash, lineHashes, testLines, packed, unpacked, approvedLines, isSmall, userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, partsOf, partChanges, testsHash, isLight };

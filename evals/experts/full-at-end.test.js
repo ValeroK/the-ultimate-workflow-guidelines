@@ -957,15 +957,28 @@ test('a normal run says nothing about first-run passes', async () => {
   assert.doesNotMatch(clean.result.summary, /PASSED ON FIRST RUN/);
 });
 
-test('a verify card with pinned tests that pass first, or with no test file written, gets no first-run warning', async () => {
+test('a verify card with pinned tests that pass first gets no first-run warning', async () => {
   const pinned = responder({ on: wroteGreen(['test/v1.test.js']) });
   const a = await run(baseArgs([card('v1')], { situation: 'change', pinned: ['test/v1.test.js'] }), pinned);
   assert.deepStrictEqual(a.result.counts, { committed: 1 }, JSON.stringify(a.result.cards));
   assert.deepStrictEqual(a.result.verifyPassedFirst, []);
+});
+
+test('a verify card that writes no test file and only runs tests that exist is committed, and the summary names its tests', async () => {
+  // Run 1c (2026-11-29): such a card was parked as "tests did not fail first", and the run was never reviewed.
+  const none = responder({ on: (call, who, role) => (who === 'v1' && role === 'write-tests' ? { filesWritten: [], testsFailAsExpected: false, unexpectedlyPassing: ['test/old.test.js::a'], summary: 'wrote nothing' } : undefined) });
+  const { result } = await run(baseArgs([card('1'), card('v1', { depends: ['1'] })], { situation: 'bugfix' }), none);
+  assert.deepStrictEqual(result.counts, { committed: 2 }, JSON.stringify(result.cards));
+  assert.deepStrictEqual(result.verifyPassedFirst, [{ card: 'v1', tests: ['test/old.test.js::a'] }]);
+  assert.match(result.summary, /VERIFY TESTS PASSED ON FIRST RUN \(nothing proved they can fail\): card v1 \(test\/old\.test\.js::a\)/);
+  assert.ok(!none.labels().includes('v1:repair-tests'), 'a verify card gets no repair pass');
+});
+
+test('a task card that writes no test file and whose tests pass first still stops at Tests', async () => {
   const none = responder({ on: (call, who, role) => (role === 'write-tests' ? { filesWritten: [], testsFailAsExpected: false, unexpectedlyPassing: ['test/old.test.js::a'], summary: 'wrote nothing' } : undefined) });
-  const b = await run(baseArgs([card('v1')]), none);
-  assert.notEqual(b.result.cards[0].status, 'committed');
-  assert.match(b.result.cards[0].reason, /did not fail before implementation/);
+  const { result } = await run(baseArgs([card('1')]), none);
+  assert.notEqual(result.cards[0].status, 'committed');
+  assert.match(result.cards[0].reason, /did not fail before implementation/);
 });
 
 test('a verify card that is parked keeps the first-run list in its record, and its decisions name the test', async () => {
@@ -1124,3 +1137,32 @@ test('real 9: the summary says first that a card needs your decision', async () 
   const { result } = await run(baseArgs([card('1')]), r);
   assert.match(result.summary, /^1 NEED YOUR DECISION, 0 committed/);
 });
+
+// --- Run 1c (2026-11-29): a resume that builds nothing still names the cards of the branch --------------------------------
+test('a resume that builds no card names the cards an earlier session committed, in the summary and the result', async () => {
+  const r = responder()
+  const { result } = await run(baseArgs([card('1', { committed: '09eae65dd138' }), card('v1', { depends: ['1'], dropped: true })], { resume: { all: true } }), r)
+  assert.match(result.summary, /^0 committed \(and 1 committed earlier\), 0 parked, 0 blocked, 1 dropped/)
+  assert.deepStrictEqual(result.earlier.filter((e) => e.status === 'committed'), [{ card: '1', status: 'committed', earlierRun: true, title: 'card 1', commit: '09eae65dd138' }])
+  assert.strictEqual(result.fullSuiteRan, false)
+  const fresh = await run(baseArgs([card('1')]), responder())
+  assert.doesNotMatch(fresh.result.summary, /committed earlier/)
+})
+
+test('a verify card that card-commit verifies with no commit settles the run: it is reviewed, and a later card can start', async () => {
+  const r = responder({ on: (call, who, role) => (who === 'v1' && role === 'commit' ? steps({ ok: true, card: 'v1', verified: true, commit: '', files: [] }) : undefined) })
+  const { result } = await run(baseArgs([card('1'), card('v1', { depends: ['1'] }), card('2', { depends: ['v1'] })], { situation: 'bugfix' }), r)
+  const v1 = result.cards.find((c) => c.card === 'v1')
+  assert.deepStrictEqual([v1.status, v1.commit], ['verified', ''])
+  assert.match(v1.reason, /changed no file, so it has no commit/)
+  assert.strictEqual(result.cards.find((c) => c.card === '2').status, 'committed', 'a card that depends on v1 starts')
+  assert.match(result.summary, /^2 committed, 1 verified with no commit, 0 parked/)
+  assert.doesNotMatch(result.summary, /waiting for/, result.summary)
+  assert.match(result.summary, /Reviewed by the experts/, result.summary)
+})
+
+test('a resume names an earlier verified card as done, not as one to wait for', async () => {
+  const { result } = await run(baseArgs([card('1', { committed: 'abc123abc123' }), card('v1', { depends: ['1'], committed: 'verified' })], { resume: { all: true } }), responder())
+  assert.deepStrictEqual(result.earlier.map((e) => [e.card, e.status]), [['1', 'committed'], ['v1', 'verified']])
+  assert.doesNotMatch(result.summary, /waiting for/, result.summary)
+})

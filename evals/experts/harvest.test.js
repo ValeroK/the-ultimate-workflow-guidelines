@@ -365,16 +365,6 @@ function healthy(calls) {
   };
 }
 
-test('phases/harvest.js in branch mode still asks for harvest-branch when the router proposes nothing', async () => {
-  const { calls } = await loadWorkflow(SCRIPT)({ scope: 'a feature', mode: 'branch', feature: 'f', cli: 'node "/p/experts.js"' }, async (call) => {
-    if (call.label === 'existing') return { gotchas: [], topicals: [], notes: '' };
-    if (call.label === 'route') return { proposals: [], discarded: [] };
-    if (call.label === 'harvest-branch') return steps({ ok: true, branch: 'uw/harvest/f', commits: [] });
-    return { candidates: [{ lesson: 'x', source: 's' }] };
-  });
-  assert.ok(calls.some((c) => c.label === 'harvest-branch' && /harvest-branch --feature f/.test(c.prompt)), 'harvest-branch is asked for although the router proposed nothing, so a project can be migrated');
-});
-
 test('the run harvest prompt tells the harvester to run memory check, and the branch step runs even with no proposals', async () => {
   const calls = [];
   await loadWorkflow(RUN)(runArgs([card1()]), healthy(calls));

@@ -55,7 +55,7 @@ At each stop for the user, follow what `plan.md` and `tests.md` say: the documen
 
 Stop and hand over to the user, with what happened and what you need, only for:
 
-- the confirmation of the plan of larger work and a big question, which are the user's and never yours. **If the host refuses the confirm command**, show the user the exact command, written for the shell they type in (PowerShell on Windows), and ask them to run it themself (`plan.md` and `tests.md` say how);
+- the confirmation of the plan of larger work and a big question, which are the user's and never yours. **If the host refuses the confirm command**, show the user the exact command, written for the shell they type in (PowerShell on Windows), and ask them to run it themself (`plan.md` and `tests.md` say how). Go on only when the plan header shows the confirmation, not on a reply such as "done";
 - a blocking finding (high confidence and high severity) that you propose to leave open. Repair a blocking finding without a question; never dismiss one yourself;
 - a build that stops: failing tests came back after their root-cause analysis, code could not read their names in 5 failed rounds, or another stop that `build.md` names (a build with no `feature` and `cli` also stops after 3 rounds);
 - a gate refusal you cannot satisfy by following the phase that it names;

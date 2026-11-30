@@ -282,9 +282,23 @@ test('asking for the lens and the expert of the same name runs only the expert',
 
 test('the result carries everything `experts.js record` needs, and nothing the model wrote', async () => {
   const { result } = await loadWorkflow(REVIEW)(base({ experts: ['security'] }), rechecking());
-  assert.deepStrictEqual(Object.keys(result.expertLane).sort(), ['added', 'available', 'concerns', 'concernsDropped', 'failed', 'findings', 'planned', 'ran', 'recheck', 'selected', 'skillsDropped', 'skillsLoaded', 'stage'].sort());
+  assert.deepStrictEqual(Object.keys(result.expertLane).sort(), ['added', 'available', 'concerns', 'concernsDropped', 'failed', 'findings', 'generalRan', 'planned', 'ran', 'recheck', 'selected', 'skillsDropped', 'skillsLoaded', 'stage'].sort());
   assert.strictEqual(result.expertLane.stage, 'review');
   assert.deepStrictEqual(result.experts, result.expertLane.selected);
+});
+
+// `record` clears the earlier blockers of these lenses, so a lens that returned nothing must not be among them.
+test('the lane names the general lenses that answered, and no other', async () => {
+  const failing = (label) => (call) => {
+    if (call.label === 'recheck') return answer();
+    if (call.label.split(':').includes(label)) throw new Error('no answer');
+    return clean(call);
+  };
+  for (const lens of ['correctness', 'security']) {
+    const { result } = await loadWorkflow(REVIEW)(base({ experts: ['security'] }), failing(lens));
+    assert.deepStrictEqual(result.failedLenses, [lens]);
+    assert.deepStrictEqual(result.expertLane.generalRan, CORE.filter((n) => n !== lens), `with ${lens} not answering`);
+  }
 });
 
 // ---- what the lane carries for the commit gate: the expert's open findings ----------------

@@ -395,7 +395,6 @@ const cardAddJson = (g, ...a) => {
   assert.equal(lines.length, 1, `card-add must print one JSON line; stdout: ${r.stdout} stderr: ${r.stderr}`);
   return JSON.parse(lines[0]);
 };
-const freeAdd = (g, carried = 'src/a/a.js:1: x') => cardAddJson(g, '--free-name', '--name', 'fixup', '--title', FIXUP_TITLE, '--paths', 'src/a/a.js', '--carried', carried);
 const cardNames = (g) => cardsLib.parseCards(fs.readFileSync(g.plan, 'utf8')).map((c) => c.name);
 
 test('card-add 22: a card added to a list followed by ### Card subsections lands inside the list and keeps confirmHash', () => {
@@ -415,46 +414,6 @@ test('card-add 23: parseCards on a plan with ### Card subsections returns only t
   assert.deepStrictEqual(cardNames(g), ['A', 'B']);
   cardAddJson(g, '--name', 'fixup', '--title', FIXUP_TITLE, '--paths', 'src/a/a.js');
   assert.deepStrictEqual(cardNames(g), ['A', 'B', 'fixup']);
-});
-
-test('card-add 24: --free-name with fixup taken adds fixup-2, prints it, and the hash still holds', () => {
-  const g = gateRepo(subPlan({ extra: oldFixup('fixup', 'an older finding') }));
-  const before = expertsLib.confirmHash(fs.readFileSync(g.plan, 'utf8'));
-  const r = freeAdd(g);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.card.name, 'fixup-2');
-  assert.deepStrictEqual(cardNames(g), ['A', 'B', 'fixup', 'fixup-2']);
-  assert.equal(expertsLib.confirmHash(fs.readFileSync(g.plan, 'utf8')), before);
-});
-
-test('card-add 25: --free-name with fixup and fixup-2 taken adds fixup-3', () => {
-  const g = gateRepo(subPlan({ extra: oldFixup('fixup', 'first') + oldFixup('fixup-2', 'second') }));
-  const r = freeAdd(g);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.card.name, 'fixup-3');
-});
-
-test('card-add 26: --free-name reuses a card only when it is uncommitted with the same title and the same carried text', () => {
-  const same = 'src/a/a.js:1: x';
-  const table = [
-    { name: 'a: the same call twice', extra: '', calls: 2, names: ['fixup', 'fixup'], added: 1 },
-    { name: 'b: uncommitted fixup with other carried text', extra: oldFixup('fixup', 'something else'), calls: 1, names: ['fixup-2'], added: 1 },
-    { name: 'c: committed fixup with the same carried text', extra: oldFixup('fixup', same, true), calls: 1, names: ['fixup-2'], added: 1 },
-    // The name family: a card called fixup-2 is reused, so no fixup-3 is added beside it.
-    { name: 'd: uncommitted fixup-2 with the same carried text', extra: oldFixup('fixup', 'x', true) + oldFixup('fixup-2', same), calls: 1, names: ['fixup-2'], added: 0 },
-  ];
-  for (const t of table) {
-    const g = gateRepo(subPlan({ extra: t.extra }));
-    const count = cardNames(g).length;
-    const names = [];
-    for (let i = 0; i < t.calls; i++) {
-      const r = freeAdd(g, same);
-      assert.equal(r.ok, true, `${t.name}: ${JSON.stringify(r)}`);
-      names.push(r.card.name);
-    }
-    assert.deepStrictEqual(names, t.names, t.name);
-    assert.equal(cardNames(g).length, count + t.added, t.name);
-  }
 });
 
 test('card-add 29: a refused card-add prints one JSON line with its own reason', () => {

@@ -1,6 +1,6 @@
 'use strict';
 
-// Folder links that leave a run folder for another checkout of the same repository (PLAN-run-faults.md, card 7). A new
+// Folder links that leave a run folder for another checkout of the same repository. A new
 // worktree has no ignored files, and in a real run an agent linked the dependency folder of the live checkout into it:
 // whatever is written or installed through such a link changes that checkout. A package store outside every checkout is
 // not one, and neither is a link that stays in the run folder.
@@ -13,18 +13,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { git, real, worktreesOf } = require('./git-fs.js');
 
 const MAX_DEPTH = 7;
 const PACKAGE_FOLDERS = new Set(['node_modules', 'site-packages']);
 
-const real = (p) => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-};
 const samePath = (a, b) => path.relative(a, b) === '';
 const holds = (folder, p) => {
   const rel = path.relative(folder, p);
@@ -33,9 +26,9 @@ const holds = (folder, p) => {
 
 /** Every checkout of the repository of `dir`, as real paths. The folder of a bare repository is not a checkout. */
 function checkoutsOf(dir) {
-  const r = spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd: dir, encoding: 'utf8' });
+  const r = git(dir, ['worktree', 'list', '--porcelain'], { allowFail: true });
   if (r.status !== 0) throw new Error(`git could not list the checkouts of ${dir}: ${(r.stderr || '').trim()}`);
-  return r.stdout.split(/\r?\n\r?\n/).map((block) => block.split(/\r?\n/)).filter((lines) => lines[0].startsWith('worktree ') && !lines.includes('bare')).map((lines) => real(lines[0].slice('worktree '.length)));
+  return worktreesOf(r.stdout).filter((w) => !w.bare).map((w) => real(w.path));
 }
 
 /** The checkout a path lies in: the innermost one, because one checkout can lie inside another. */
@@ -97,4 +90,4 @@ function linksOut(folder) {
   return found.sort((a, b) => a.link.localeCompare(b.link));
 }
 
-module.exports = { MAX_DEPTH, linksOut };
+module.exports = { linksOut };

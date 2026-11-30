@@ -26,7 +26,7 @@ export const meta = {
 // to negotiate on paper and the most expensive to discover was wrong later.
 
 const planFile = (args && args.plan) || ''
-// A list or a comma-separated text (5.2.0): a list stopped the script before any agent ran.
+// A list or a comma-separated text: a list used to stop the script before any agent ran.
 const rawAngles = args && args.angles
 const extraAngles = (Array.isArray(rawAngles) ? rawAngles.map(String) : String(rawAngles || '').split(','))
   .map((a) => a.trim())
@@ -130,9 +130,8 @@ const MERGED = {
 
 phase('Draft')
 
-// The plan's cards, read from the plan by experts.js `script` (5.2.0). The unattended run builds each card against its own
-// section of the Tests, found by a heading that starts with the card's name. A test plan written by test file, with
-// the card only named in the text, parked every card of a seven-card plan as "missing input".
+// The plan's cards, read from the plan by experts.js `script`. The unattended run builds each card against its own
+// section of the Tests, found by a heading that starts with the card's name.
 const CARDS = (Array.isArray(args && args.cards) ? args.cards : []).filter((c) => c && typeof c.name === 'string' && c.name.trim())
 const cardHeading = (c) => `### ${c.name}: ${c.title || c.name}`
 const CARD_RULE =
@@ -147,7 +146,7 @@ const cardNote = (md) => {
   return missing.length > 0 ? { missingCardSections: missing, cardSectionsNote: `No heading for ${missing.join(', ')}: the unattended run finds a card's tests by a heading that starts with the card's name, and parks a card without one. Add the headings (move the text, do not rewrite it) before the user confirms.` } : {}
 }
 
-// The plan's needs and situation decide what the tests are (PLAN-needs-driven-flow.md). `experts.js tests-check` reads the
+// The plan's needs and situation decide what the tests are. `experts.js tests-check` reads the
 // result: a test with no `proves:` line is refused, and a need or goal with no test is refused.
 const NEEDS_RULE = `
 
@@ -210,17 +209,9 @@ if (!args || args.available === undefined || args.available === null) {
   const forced = availableExperts.filter((e) => Array.isArray(e.always) && e.always.includes('tests') && !selectedExperts.includes(e.name)).map((e) => e.name)
   const selectedHere = [...selectedExperts, ...forced]
   const taking = takingPart(availableExperts, selectedHere, 'tests')
-  // The workflow cannot read files, so experts.js sends the shared rules (experts/protocol.md) with
-  // the skills, under `_protocol`, and they are pasted into each expert's prompt. Telling an expert
-  // to open a file did not get it opened, which is why skills are pasted too.
-  const protocolText = args && args.skills && typeof args.skills === 'object' && typeof args.skills._protocol === 'string' ? args.skills._protocol.trim() : ''
+  // @shared protocol-text
   // @shared read-first
-  // Skills were chosen in code from the plan (`experts.js skills --stage tests --plan`) and arrive
-  // as { <expert>: { skills: [{ name, text }], dropped } }; the text is pasted into the prompt.
-  const skillsFor = (name) => {
-    const entry = args.skills && typeof args.skills === 'object' ? args.skills[name] : null
-    return (entry && Array.isArray(entry.skills) ? entry.skills : []).filter((x) => x && typeof x.name === 'string' && typeof x.text === 'string' && x.text.trim() !== '')
-  }
+  // @shared skills-for
   const skillBlock = (name) => {
     const mine = skillsFor(name)
     return mine.length === 0
@@ -255,7 +246,7 @@ Add only cases that the draft does not already cover and that your domain says m
       return
     }
     ran.push(e.name)
-    // The merge drops a case that cites nothing or names no risk (PLAN-needs-driven-flow.md, G12); there is no cap.
+    // The merge drops a case that cites nothing or names no risk; there is no cap.
     const kept = (r.cases || []).filter((c) => String(c.proves || '').trim() !== '' && String(c.risk || '').trim() !== '')
     casesAdded[e.name] = kept.length
     const rows = kept.map((c) => `- **${c.name}**: ${c.asserts} (catches: ${c.why})\n  proves: ${c.proves.trim()}\n  risk: ${c.risk.trim()}`)

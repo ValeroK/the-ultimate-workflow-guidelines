@@ -80,18 +80,8 @@ if (noExperts && (planned.length > 0 || expertsOnly)) {
 // @shared read-first
 // @shared review-range
 
-// The workflow cannot read files, so experts.js sends the shared rules (experts/protocol.md) with
-// the skills, under `_protocol`, and they are pasted into each expert's prompt. Telling an expert
-// to open a file did not get it opened, which is why skills are pasted too.
-const protocolText = args && args.skills && typeof args.skills === 'object' && typeof args.skills._protocol === 'string' ? args.skills._protocol.trim() : ''
-
-// Skills were chosen in code from the diff by `experts.js prepare` and arrive as
-// { <expert>: { skills: [{ name, text }], dropped: [names] } }. The text goes into the expert's
-// prompt; asking a model to open the skill whose cue matched did not get it opened.
-const skillsFor = (name) => {
-  const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
-  return (entry && Array.isArray(entry.skills) ? entry.skills : []).filter((x) => x && typeof x.name === 'string' && typeof x.text === 'string' && x.text.trim() !== '')
-}
+// @shared protocol-text
+// @shared skills-for
 const droppedFor = (name) => {
   const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
   return (entry && Array.isArray(entry.dropped) ? entry.dropped : []).filter((x) => typeof x === 'string')

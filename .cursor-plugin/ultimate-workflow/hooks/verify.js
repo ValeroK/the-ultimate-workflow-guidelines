@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Runs the tests a change needs (4.1.1).
+// Runs the tests a change needs.
 //
 //   node hooks/verify.js           the tests related to the uncommitted changes, or the full suite
 //                                  when the narrow run cannot be trusted (hooks/lib/selection.js)
@@ -27,7 +27,7 @@ const experts = require('../experts/experts.js');
 const heldEdits = require('../lib/held-edits.js');
 
 const RECORD = path.join('.ultimate-workflow', 'verify.json');
-// The last run of the related tests (5.2.0). Its own file: a related run never replaces the record of a full run.
+// The last run of the related tests. Its own file: a related run never replaces the record of a full run.
 const RELATED_RECORD = path.join('.ultimate-workflow', 'verify-related.json');
 const LOCK = path.join('.ultimate-workflow', 'verify.lock');
 const LOG = path.join('.ultimate-workflow', 'verify.log');
@@ -75,7 +75,7 @@ function snapshot(cwd) {
 //          content is still that (autopilot.js leftOutOfCommit).
 //   other  a tracked file a test run changed, and what an earlier start recorded. Nothing here is ever deleted.
 // Both lists say what is not the user's or an agent's change (autopilot.js dirtyFiles, and --baseline). A record in
-// another form, or an entry with no hash, says nothing. A real run committed a report its own test suite wrote (2026-11-25).
+// another form, or an entry with no hash, says nothing. Without this a run committed a report its own tests wrote.
 const ARTIFACTS = path.join('.ultimate-workflow', 'test-artifacts.json');
 function readRecordedFiles(cwd) {
   const out = { files: new Map(), other: new Map() };
@@ -186,10 +186,9 @@ function noteArtifacts(cwd, before) {
 }
 
 /**
- * Files a test run rewrote that the plan does not yet list as volatile (4.2.1). A file that
+ * Files a test run rewrote that the plan does not yet list as volatile. A file that
  * every green run rewrites moves the fingerprint, so the experts' review and the full-run record
- * both look out of date after a run that changed no code; in the re-wash that cost rechecks of
- * 815k tokens with nothing to find. Said once after the run, with the line to add.
+ * both look out of date after a run that changed no code. Said once after the run, with the line to add.
  */
 function rewriteHint(cwd, before, data) {
   const after = snapshot(cwd);
@@ -223,6 +222,8 @@ const FAILURE_LINE = /\b(fail(ed|ure|ing)?|error|not ok|assert\w*)\b/i;
 const BASELINE = path.join('.ultimate-workflow', 'baseline.json');
 // What the last --baseline found and did not record: no record, so no full run reads it.
 const UNRECORDED = path.join('.ultimate-workflow', 'baseline-unrecorded.json');
+// Rule 33: the check command of the plan failed on the tree with none of the work.
+const CHECK_BASELINE = path.join('.ultimate-workflow', 'check-baseline.json');
 const SELF = `node "${__filename.split(path.sep).join('/')}"`;
 
 /** A test name as it compares: no timing in brackets, one space between words. */
@@ -297,7 +298,15 @@ function readJson(cwd, file) {
   }
 }
 
+function writeJson(cwd, file, rec) {
+  const full = path.join(cwd, file);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, `${JSON.stringify(rec, null, 2)}\n`);
+  return rec;
+}
+
 const readBaseline = (cwd) => readJson(cwd, BASELINE);
+const readRecord = (cwd) => readJson(cwd, RECORD);
 
 const gitLine = (cwd, args) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -356,6 +365,12 @@ const isPlanFile = (file) => Boolean(file) && /(^|[\\/])PLAN-[^\\/]+\.md$/i.test
 const knownTitle = (repo) => (repo ? `Known failures in ${repo}` : 'Known failures');
 const knownSection = (repo) => new RegExp(`^## ${knownTitle(repo)}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |(?![\\s\\S]))`, 'm');
 
+/** The names of the list of old failures that the plan text holds, sorted. */
+function knownListOf(planText, repo = '') {
+  const found = knownSection(repo).exec(planText);
+  return found ? found[0].split(/\r?\n/).filter((l) => l.startsWith('- ')).map((l) => l.slice(2).trim()).sort() : [];
+}
+
 /** The list in the plan follows the record. A plan that never had one gets none for a suite with nothing old. */
 function listInPlan(planFile, names, repo) {
   if (isPlanFile(planFile) && (names.length > 0 || knownSection(repo).test(fs.readFileSync(planFile, 'utf8')))) writeKnownFailures(planFile, names, repo);
@@ -370,7 +385,7 @@ function recordOld(cwd, { command, exit, names, planFile = '', repo = '' }) {
   const failures = names.filter((n) => !excluded.includes(n));
   const at = new Date().toISOString();
   const rec = { command, head: headSha(cwd), exit, failures, recognised: true, accepted: true, by: 'code', at, acceptedAt: at, ...(excluded.length ? { excluded } : {}), ...(planFile ? { plan: path.basename(planFile) } : {}) };
-  fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
+  writeJson(cwd, BASELINE, rec);
   listInPlan(planFile, failures, repo);
   if (failures.length > 0) {
     console.log(`verify: ${require('../lib/holds.js').rowOf(9).user}: ${failures.length} test${failures.length === 1 ? '' : 's'} recorded, and a full run passes while only these fail:`);
@@ -386,10 +401,7 @@ function recordOld(cwd, { command, exit, names, planFile = '', repo = '' }) {
 /** A shell answers these when it cannot run the command at all. */
 const cannotRun = (code) => code === 126 || code === 127 || (process.platform === 'win32' && code === 9009);
 
-function headSha(cwd) {
-  const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() : '';
-}
+const headSha = (cwd) => gitLine(cwd, ['rev-parse', 'HEAD']);
 
 /** Is commit `sha` the current commit, or an ancestor of it? */
 function onThisLine(cwd, sha) {
@@ -401,10 +413,9 @@ function onThisLine(cwd, sha) {
 /**
  * Whether an accepted baseline counts for a run: { applies, why }. It counts for the command it was accepted
  * for, for the plan it was accepted for, and on the line of work that holds the commit it was taken at.
- * Until 5.0.1 it counted at that one commit only. A run commits after each card, and run-start itself commits
- * a .gitignore line, so the next full run counted every known failure as new and the card parked. The plan
- * bounds its life instead: a new plan takes a new baseline. A baseline with no plan recorded (accepted before
- * 5.1.0) keeps the old rule. `why` is said to the user, so a list that silently stopped counting is explained.
+ * Not at one commit only: a run commits after each card, so the next full run would count every known failure as new.
+ * The plan bounds its life instead: a new plan takes a new baseline. A baseline with no plan recorded keeps the
+ * one-commit rule. `why` is said to the user, so a list that silently stopped counting is explained.
  */
 function baselineStatus(baseline, cwd, command, planName = '') {
   if (!baseline || baseline.accepted !== true || !Array.isArray(baseline.failures)) return { applies: false, why: '' };
@@ -450,11 +461,10 @@ function lenientFrontLine(text, key, value) {
 function writeKnownFailures(planFile, names, repo = '') {
   let text = fs.readFileSync(planFile, 'utf8');
   const eol = /\r\n/.test(text) ? '\r\n' : '\n';
-  // 5.2.0: another repository of the plan (--repo) has its own line and its own section, so its list never replaces
-  // the list of the main repository.
+  // Another repository of the plan (--repo) has its own line and section, so its list never replaces the main one.
   const title = knownTitle(repo);
   // A plan with no front matter still gets the section; the one shared writer throws on such a file.
-  if (stateLib.splitFrontMatter(text)) text = stateLib.setFrontLine(text, repo ? `known_failures@${repo}` : 'known_failures', names.length);
+  text = lenientFrontLine(text, repo ? `known_failures@${repo}` : 'known_failures', names.length);
   const section = `## ${title}${eol}${eol}Tests that failed before this change${repo ? ` in the repository ${repo}` : ''}. A full run passes while only these fail.${eol}${eol}${names.map((n) => `- ${n}`).join(eol)}${eol}`;
   const re = knownSection(repo);
   // When another heading follows, a blank line stays between the list and it.
@@ -465,7 +475,7 @@ function writeKnownFailures(planFile, names, repo = '') {
 }
 
 /**
- * How to run a test command (4.7.0, W7). `shell: true` is cmd.exe on Windows, and cmd.exe does not
+ * How to run a test command. `shell: true` is cmd.exe on Windows, and cmd.exe does not
  * know single quotes, so `bash -c 'npm test && npm run lint'` reached bash cut at every space and
  * failed on a quoting error, every time. A command that is exactly `bash -c '<script>'` or
  * `sh -c "<script>"` runs through that shell with the script as one argument; `test_shell: bash` in
@@ -488,10 +498,35 @@ function runShell(command, data, opts) {
   return sh ? spawnSync(sh.file, sh.args, opts) : spawnSync(command, { ...opts, shell: true });
 }
 
+const CAPTURE = { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 };
+
+/** The exit code, the output, and whether the run was cut short (killed by a signal, timed out, out of buffer). */
+const settled = (r) => ({ code: r.status === null ? 1 : r.status, abnormal: r.status === null || Boolean(r.error), output: `${r.stdout || ''}${r.stderr || ''}` });
+
+/** A captured run for which no list of failures can be trusted when it could not run at all (no such command). */
+function runCaptured(command, data, cwd) {
+  const out = settled(runShell(command, data, { cwd, ...CAPTURE }));
+  return { ...out, abnormal: out.abnormal || cannotRun(out.code) };
+}
+
+/** Run `fn` holding the test-run lock, with the files the run leaves recorded. Null when the lock could not be had. */
+function underLock(cwd, fn) {
+  const release = acquireLock(cwd);
+  if (!release) return null;
+  try {
+    const artifacts = beforeTests(cwd);
+    const result = fn();
+    noteArtifacts(cwd, artifacts);
+    return result;
+  } finally {
+    release();
+  }
+}
+
 /**
  * Files the host app writes for this machine only: the preview launch file, local settings, its worktrees.
- * They are not the project's source and no test reads them, so they do not stop a baseline (5.0.1: an
- * untracked .claude/launch.json parked a run at its start). Shared files under .claude (hooks, agents) still count.
+ * They are not the project's source and no test reads them, so they do not stop a baseline (an
+ * untracked .claude/launch.json would park a run at its start). Shared files under .claude (hooks, agents) still count.
  */
 const HOST_LOCAL = /^\.claude\/(launch\.json$|[^/]+\.local\.[^/]+$|worktrees\/)/;
 
@@ -505,6 +540,52 @@ function sourceChanges(cwd, data) {
   const isVolatile = experts.volatileMatcher(data.volatile_paths);
   const left = new Set([...unchangedTestFiles(cwd), ...heldEdits.fixEdits(cwd)]);
   return changes.files.filter((f) => !HOST_LOCAL.test(f) && !left.has(f) && !isVolatile(f) && !(isDocPath(f) && !ALWAYS_FULL.some((re) => re.test(f))));
+}
+
+const checkOf = (data) => String((data && data.check_command) || '').trim();
+
+/** One run of the check command of the plan (rule 33): `{ command, code, abnormal, output }`. */
+function runCheck(cwd, data) {
+  const command = checkOf(data);
+  // A run that could not run to its end is never a failure that was there before.
+  return { command, ...runCaptured(command, data, cwd) };
+}
+
+/** The record of a check command that failed before the work, or null. It counts as the record of the old tests does. */
+function oldCheck(cwd, command, planName = '') {
+  const rec = readJson(cwd, CHECK_BASELINE);
+  return rec && baselineStatus(rec, cwd, command, planName).applies ? rec : null;
+}
+
+/** Write that the check command failed on the tree with none of the work; with `failed` false, that no such record counts. */
+function recordOldCheck(cwd, { failed, command, planFile = '' }) {
+  const file = path.join(cwd, CHECK_BASELINE);
+  if (!failed) return fs.rmSync(file, { force: true });
+  writeJson(cwd, CHECK_BASELINE, { command, head: headSha(cwd), failures: [], accepted: true, at: new Date().toISOString(), ...(planFile ? { plan: path.basename(planFile) } : {}) });
+  console.log(`verify: the check command fails before this work (\`${command}\`). This is recorded as old and does not block. A new error of this command is not seen.`);
+}
+
+/**
+ * --baseline --check-only: rule 33 at a start that keeps the record of the old tests. The check command is tried all the
+ * same. A failure is recorded as old only on a tree with none of the work, and no record is removed on a tree with work.
+ */
+function tryCheck(cwd, data, { planFile = '', greenOnly = false } = {}) {
+  if (!checkOf(data)) return 0;
+  let holdsWork;
+  try {
+    holdsWork = greenOnly || holdsRunWork(cwd) || sourceChanges(cwd, data).length > 0;
+  } catch {
+    holdsWork = true;
+  }
+  const check = underLock(cwd, () => runCheck(cwd, data));
+  if (!check) return 3;
+  if (check.code !== 0) console.log(shortOutput(check.output, check.code));
+  if (check.abnormal) {
+    console.log(`verify: baseline: the check command could not run to its end: \`${check.command}\``);
+    return 1;
+  }
+  if (!holdsWork) recordOldCheck(cwd, { failed: check.code !== 0, command: check.command, planFile });
+  return 0;
 }
 
 /**
@@ -526,43 +607,39 @@ function captureBaseline(cwd, data, { planFile = '', repo = '', greenOnly = fals
     return 2;
   }
   const command = String(data.test_command).trim();
-  const release = acquireLock(cwd);
-  if (!release) return 3;
-  let code;
-  let output;
-  let abnormal = false;
-  try {
-    const artifacts = beforeTests(cwd);
-    const r = runShell(command, data, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
-    code = r.status === null ? 1 : r.status;
-    // Killed by a signal, timed out, out of buffer, or no command to run: no list can be trusted.
-    abnormal = r.status === null || Boolean(r.error) || cannotRun(r.status);
-    output = `${r.stdout || ''}${r.stderr || ''}`;
-    noteArtifacts(cwd, artifacts);
-  } finally {
-    release();
-  }
+  const ran = underLock(cwd, () => ({ ...runCaptured(command, data, cwd), check: checkOf(data) ? runCheck(cwd, data) : null }));
+  if (!ran) return 3;
+  const { code, output, abnormal, check } = ran;
   fs.mkdirSync(path.join(cwd, '.ultimate-workflow'), { recursive: true });
   fs.writeFileSync(path.join(cwd, LOG), output);
   const found = extractFailures(output, code);
   if (abnormal) found.recognised = false;
   console.log(`verify: baseline: ${command}`);
+  // Rule 33: with work in the tree, nothing shows that a failing check was there before it, so none is recorded.
+  const holdsWork = greenOnly || holdsRunWork(cwd);
+  if (check && check.abnormal) {
+    console.log(shortOutput(check.output, check.code));
+    writeJson(cwd, UNRECORDED, { command, head: headSha(cwd), exit: check.code, failures: [], recognised: false, abnormal: true, at: new Date().toISOString() });
+    console.log(`verify: baseline: the check command could not run to its end: \`${check.command}\`. No record is written.`);
+    return 1;
+  }
+  recordOldCheck(cwd, { failed: Boolean(check) && check.code !== 0 && !holdsWork, command: check ? check.command : '', planFile });
   if (code === 0) {
     // With the plan recorded a green record counts along the line of work: it excuses nothing, and a resume after the
     // cards must not take their failures as failures that were there before.
     const rec = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: true, accepted: true, at: new Date().toISOString(), ...(planName ? { plan: planName } : {}) };
-    fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
+    writeJson(cwd, BASELINE, rec);
     listInPlan(planFile, [], repo);
     console.log('verify: baseline: the suite passes before any change; no test is old.');
     return 0;
   }
-  const ownWork = found.recognised && (greenOnly || holdsRunWork(cwd));
+  const ownWork = found.recognised && holdsWork;
   if (found.recognised && !ownWork) {
     recordOld(cwd, { command, exit: code, names: found.names, planFile, repo });
     return 0;
   }
   const unrecorded = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: false, ...(abnormal ? { abnormal } : {}), ...(ownWork ? { ownWork } : {}), at: new Date().toISOString() };
-  fs.writeFileSync(path.join(cwd, UNRECORDED), `${JSON.stringify(unrecorded, null, 2)}\n`);
+  writeJson(cwd, UNRECORDED, unrecorded);
   if (ownWork) {
     console.log(`verify: baseline: the suite fails (exit ${code}) and the tree already holds work of the run, so nothing shows that these tests failed before it: ${found.names.join(', ')}. Nothing is recorded as old.`);
     return 1;
@@ -575,6 +652,12 @@ function captureBaseline(cwd, data, { planFile = '', repo = '', greenOnly = fals
   console.log(`verify: baseline: the suite fails (exit ${code}) and ${why} (${LOG.replace(/\\/g, '/')}). No record is written.`);
   if (!abnormal) console.log('verify: baseline: when the failing tests are old, read that file, write them one per line to a file, show them to the user, then run: ' + SELF + ' --accept-baseline --failures-file <file>');
   return 1;
+}
+
+/** The plan a call is for: the one named, else the one of the state; '' when there is none. */
+function planPath(cwd, plan) {
+  const named = plan || stateLib.readState(cwd).file || '';
+  return named ? path.resolve(cwd, named) : '';
 }
 
 /** --accept-baseline: the user names or confirms the list; it is recorded in the plan too. */
@@ -605,12 +688,12 @@ function acceptBaseline(cwd, opts) {
     console.error('verify: the failing tests were not recognised in the baseline output. Pass the list with --failures-file <file> (one test per line).');
     return 2;
   }
-  const planFile = opts.plan ? path.resolve(cwd, opts.plan) : (stateLib.readState(cwd).file ? path.resolve(cwd, stateLib.readState(cwd).file) : '');
+  const planFile = planPath(cwd, opts.plan);
   const isPlan = isPlanFile(planFile);
   // The plan the list is for: it bounds how long the list counts (baselineStatus).
   const rec = { ...b, failures, recognised: true, accepted: true, acceptedAt: new Date().toISOString(), ...(isPlan ? { plan: path.basename(planFile) } : {}) };
   delete rec.by;
-  fs.writeFileSync(path.join(cwd, BASELINE), `${JSON.stringify(rec, null, 2)}\n`);
+  writeJson(cwd, BASELINE, rec);
   fs.rmSync(path.join(cwd, UNRECORDED), { force: true });
   if (isPlan) {
     writeKnownFailures(planFile, failures, opts.repo || '');
@@ -647,8 +730,7 @@ function alive(pid) {
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /**
- * One test run at a time (4.1.2): in the re-wash a full suite overlapped another run and failed
- * two timing-sensitive tests. Waits while a live run holds the lock, takes over a lock whose
+ * One test run at a time: overlapping suites fail timing-sensitive tests. Waits while a live run holds the lock, takes over a lock whose
  * process is gone, and gives up after ULTIMATE_WORKFLOW_VERIFY_WAIT_S (default 1200). Covers runs
  * through verify.js only. Returns a release function, or null when it gave up.
  */
@@ -691,44 +773,31 @@ function acquireLock(cwd, env = process.env) {
   }
 }
 
-function readRecord(cwd) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(cwd, RECORD), 'utf8'));
-  } catch {
-    return null;
-  }
+/**
+ * Write the outcome of a run against the changes as they are after it ran. A full run also keeps `head`: with all the
+ * cards committed the fingerprint is the same at every commit, so the commit says which state the run was made on.
+ */
+function recordRun(cwd, mode, { passed, command }, more = {}) {
+  const full = mode === 'full';
+  const rec = { mode, passed: passed === true, fingerprint: experts.testFingerprint(cwd), ...(full ? { head: headSha(cwd) } : {}), command, at: new Date().toISOString(), ...more };
+  return writeJson(cwd, full ? RECORD : RELATED_RECORD, rec);
 }
 
-/** Write the outcome of a full run, against the changes as they are after it ran. */
-function recordFull(cwd, { passed, command, verdict = null, acceptedAt = '' }) {
-  const file = path.join(cwd, RECORD);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  // `head` (5.2.0): with all the cards committed the fingerprint of the changes is the same at every commit, so the
-  // commit says which state of the project the run was made on.
-  const rec = { mode: 'full', passed: passed === true, fingerprint: experts.testFingerprint(cwd), head: headSha(cwd), command, at: new Date().toISOString() };
+function recordFull(cwd, { passed, command, verdict = null, acceptedAt = '', check = null }) {
+  const more = {};
   // A pass that leans on the accepted baseline says so, so the commit check and the report show it.
   if (verdict && !verdict.unrecognised) {
-    rec.knownFailures = verdict.known.length;
-    rec.newFailures = verdict.newFailures;
-    rec.fixedFailures = verdict.fixed.length;
-    if (acceptedAt) rec.baselineAcceptedAt = acceptedAt;
+    more.knownFailures = verdict.known.length;
+    more.newFailures = verdict.newFailures;
+    more.fixedFailures = verdict.fixed.length;
+    if (acceptedAt) more.baselineAcceptedAt = acceptedAt;
   }
-  fs.writeFileSync(file, `${JSON.stringify(rec, null, 2)}\n`);
-  return rec;
+  if (check) more.check = check;
+  return recordRun(cwd, 'full', { passed, command }, more);
 }
 
-/**
- * Write the outcome of a run of the related tests, against the changes as they are after it ran (5.2.0). The
- * unattended run commits a card on this record and runs the full suite one time after all the cards; by hand a
- * commit still needs the full run.
- */
-function recordRelated(cwd, { passed, command }) {
-  const file = path.join(cwd, RELATED_RECORD);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const rec = { mode: 'related', passed: passed === true, fingerprint: experts.testFingerprint(cwd), command, at: new Date().toISOString() };
-  fs.writeFileSync(file, `${JSON.stringify(rec, null, 2)}\n`);
-  return rec;
-}
+/** A related run is recorded on its own: the unattended run commits a card on it, and by hand a commit still needs the full run. */
+const recordRelated = (cwd, run) => recordRun(cwd, 'related', run);
 
 /** What the commit check needs: the current fingerprint and the last full run, or why it does not apply. */
 function fullEvidence(cwd) {
@@ -753,10 +822,11 @@ function relatedTests(cwd, changes) {
 
 function parseArgs(argv) {
   // targetedFile: null when the flag is not there; '' when it is there with no path, which is refused.
-  const out = { full: false, ifStale: false, plan: '', baseline: false, greenOnly: false, acceptBaseline: false, failuresFile: '', repo: '', targetedFile: null, json: false };
+  const out = { full: false, ifStale: false, plan: '', baseline: false, greenOnly: false, acceptBaseline: false, failuresFile: '', repo: '', targetedFile: null, json: false, help: false, unknown: [], checkOnly: false };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--baseline') out.baseline = true;
     else if (argv[i] === '--green-only') out.greenOnly = true;
+    else if (argv[i] === '--check-only') out.checkOnly = true;
     else if (argv[i] === '--accept-baseline') out.acceptBaseline = true;
     else if (argv[i] === '--failures-file') out.failuresFile = argv[++i] || '';
     else if (argv[i] === '--full') out.full = true;
@@ -765,18 +835,30 @@ function parseArgs(argv) {
     else if (argv[i] === '--repo') out.repo = argv[++i] || '';
     else if (argv[i] === '--targeted-file') out.targetedFile = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : '';
     else if (argv[i] === '--json') out.json = true;
+    else if (argv[i] === '--help' || argv[i] === '-h') out.help = true;
+    else out.unknown.push(argv[i]);
   }
   return out;
 }
 
+const USAGE = 'usage: node verify.js [--full [--if-stale]] [--plan <file>] [--repo <name>] [--targeted-file <file>] [--baseline [--green-only] [--check-only]] [--accept-baseline [--failures-file <file>]] [--json]';
+
 function main(argv, startDir = process.cwd()) {
-  if (argv.includes('--json')) {
+  if (argv.includes('--json') && !argv.includes('--help') && !argv.includes('-h')) {
     // One JSON line after the usual output, for a step of the run that reads it.
     const code = main(argv.filter((a) => a !== '--json'), startDir);
     console.log(JSON.stringify({ ok: code === 0 }));
     return code;
   }
   const opts = parseArgs(argv);
+  if (opts.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  if (opts.unknown.length > 0) {
+    console.error(`verify: unknown argument ${opts.unknown.join(' ')}. Nothing was run.\n${USAGE}`);
+    return 2;
+  }
   // The plan, the record and the test command all belong to the project root: G7 reads the record
   // there, so a run started from a subfolder would otherwise leave one where nothing looks.
   let cwd = stateLib.projectRoot(startDir);
@@ -793,7 +875,7 @@ function main(argv, startDir = process.cwd()) {
   } else {
     data = stateLib.readState(cwd).data;
   }
-  // 5.2.0, a plan for several repositories (lib/repos.js): `--repo demo` runs the commands the plan's header gives
+  // A plan for several repositories (lib/repos.js): `--repo demo` runs the commands the plan's header gives
   // for that repository (`test_command@demo`, `test_related_command@demo`) in its folder, and the records are there.
   if (opts.repo) {
     if (!opts.plan) {
@@ -825,10 +907,13 @@ function main(argv, startDir = process.cwd()) {
     return 2;
   }
   // The plan of this call: it bounds how long a record counts, and a test it names is never recorded as old.
-  const planOfCall = () => {
-    const named = opts.plan || stateLib.readState(cwd).file || '';
-    return named ? path.resolve(cwd, named) : '';
-  };
+  const planOfCall = () => planPath(cwd, opts.plan);
+  // Alone it is refused: without --baseline it would run the tests, which it says it does not.
+  if (opts.checkOnly && !opts.baseline) {
+    console.error(`verify: --check-only goes with --baseline. Nothing was run.\n${USAGE}`);
+    return 2;
+  }
+  if (opts.baseline && opts.checkOnly) return tryCheck(cwd, data, { planFile: planOfCall(), greenOnly: opts.greenOnly });
   if (opts.baseline) return captureBaseline(cwd, data, { planFile: planOfCall(), repo: opts.repo, greenOnly: opts.greenOnly });
   if (opts.acceptBaseline) return acceptBaseline(cwd, opts);
 
@@ -867,7 +952,7 @@ function main(argv, startDir = process.cwd()) {
       return 0;
     }
     const r = ev.record;
-    if (r && r.mode === 'full' && r.passed === true && r.fingerprint === ev.hash && r.command === String(data.test_command).trim()) {
+    if (r && r.mode === 'full' && r.passed === true && r.fingerprint === ev.hash && r.command === String(data.test_command).trim() && ((r.check && r.check.command) || '') === checkOf(data)) {
       console.log(`verify: a passing full run (${r.at}) already covers these changes; nothing to run`);
       return 0;
     }
@@ -915,20 +1000,20 @@ function main(argv, startDir = process.cwd()) {
   let code;
   let fullOutput = '';
   let abnormal = false;
+  let check = null;
   try {
     const artifacts = beforeTests(cwd);
     if (process.env.ULTIMATE_WORKFLOW_VERIFY_FULL_OUTPUT === '1') {
       const r = runShell(choice.command, data, { cwd, stdio: 'inherit' });
       code = r.status === null ? 1 : r.status;
     } else {
-      // 4.2.0: a full suite prints thousands of lines, and whatever lands in the conversation is
-      // re-sent on every later turn. The whole output goes to a file; the conversation gets the
-      // failure lines and the tail.
-      const r = runShell(choice.command, data, { cwd, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 });
-      code = r.status === null ? 1 : r.status;
-      // Killed by a signal, timed out, out of buffer: the output is partial and is never judged.
-      abnormal = r.status === null || Boolean(r.error);
-      const output = `${r.stdout || ''}${r.stderr || ''}`;
+      // A full suite prints thousands of lines and the conversation re-sends them every turn, so the whole
+      // output goes to a file and the conversation gets the failure lines and the tail.
+      // A run cut short has partial output, which is never judged. Exit 127 is not counted here: it is a failed run.
+      const out = settled(runShell(choice.command, data, { cwd, ...CAPTURE }));
+      code = out.code;
+      abnormal = out.abnormal;
+      const output = out.output;
       fullOutput = output;
       console.log(shortOutput(output, code));
       try {
@@ -938,6 +1023,15 @@ function main(argv, startDir = process.cwd()) {
       } catch {
         console.log('verify: the full output could not be saved');
       }
+    }
+    // Rule 33: the check command of the plan is part of the full run.
+    if (choice.mode === 'full' && checkOf(data)) {
+      check = runCheck(cwd, data);
+      console.log(`verify: check command: ${check.command}`);
+      if (check.code !== 0) console.log(shortOutput(check.output, check.code));
+      try {
+        fs.appendFileSync(path.join(cwd, LOG), `\nverify: check command: ${check.command}\n${check.output}\nverify: check command exit ${check.code}\n`);
+      } catch {}
     }
     noteArtifacts(cwd, artifacts);
   } finally {
@@ -964,13 +1058,23 @@ function main(argv, startDir = process.cwd()) {
       baselineWhyNot = status.why;
     }
   }
-  const passedFull = code === 0 || Boolean(verdict && verdict.passed);
+  let checkState = '';
+  if (check) {
+    const checkPlan = planOfCall();
+    // By hand, the first full run of a tree with none of the work records a failing check, as it does a failing test.
+    if (mayRecord && !check.abnormal) recordOldCheck(cwd, { failed: check.code !== 0, command: check.command, planFile: checkPlan });
+    checkState = check.code === 0 ? 'passed' : !check.abnormal && oldCheck(cwd, check.command, path.basename(checkPlan)) ? 'old' : 'failed';
+  }
+  const testsPassed = code === 0 || Boolean(verdict && verdict.passed);
+  const passedFull = testsPassed && checkState !== 'failed';
   const passedRun = choice.mode === 'full' ? passedFull : code === 0;
   // A run that did not end printed only a part, so its names are not trusted. Output that was not captured names none.
-  noteFailure(cwd, passedRun ? null : { command: choice.command, ...(abnormal ? { recognised: false, failures: [] } : failedTests(code, fullOutput, verdict)) });
+  // A failing check has no test names, so the names of this run do not account for every failure (rule 11).
+  const named = abnormal || (checkState === 'failed' && testsPassed) ? { recognised: false, failures: [] } : failedTests(code, fullOutput, verdict);
+  noteFailure(cwd, passedRun ? null : { command: choice.command, ...named, ...(checkState === 'failed' ? { recognised: false } : {}) });
   if (choice.mode === 'full') {
     try {
-      recordFull(cwd, { passed: passedFull, command: choice.command, verdict, acceptedAt: acceptedBaseline ? acceptedBaseline.acceptedAt : '' });
+      recordFull(cwd, { passed: passedFull, command: choice.command, verdict, acceptedAt: acceptedBaseline ? acceptedBaseline.acceptedAt : '', ...(check ? { check: { command: check.command, state: checkState } } : {}) });
     } catch {
       console.error('verify: the result could not be recorded, so a commit will ask for a full run again');
     }
@@ -982,6 +1086,8 @@ function main(argv, startDir = process.cwd()) {
   }
   const hint = rewriteHint(cwd, before, data);
   if (hint) console.log(hint);
+  if (checkState === 'failed') console.log(`verify: the check command failed (exit ${check.code}), so the full run does not pass: \`${check.command}\`. Run it by itself to see and repair what it reports.`);
+  if (checkState === 'old') console.log(`verify: the check command still fails and was failing before this work, so it does not block. A new error of it is not seen: \`${check.command}\``);
   if (verdict && verdict.passed) {
     const fixed = verdict.fixed.length ? `; ${verdict.fixed.length} of the known failures now pass` : '';
     console.log(`verify: full run passed with ${verdict.known.length} known failure${verdict.known.length === 1 ? '' : 's'} (the accepted baseline) and 0 new${fixed}`);
@@ -989,7 +1095,7 @@ function main(argv, startDir = process.cwd()) {
     console.log(`verify: ${acceptedBaseline && acceptedBaseline.by === 'code' ? 'recorded as old' : 'accepted'}${acceptedBaseline && acceptedBaseline.acceptedAt ? ` on ${acceptedBaseline.acceptedAt}` : ''}; these tests were not run to green:`);
     for (const n of verdict.known.slice(0, 20)) console.log(`  - ${n}`);
     if (verdict.known.length > 20) console.log(`  ... and ${verdict.known.length - 20} more (see .ultimate-workflow/baseline.json)`);
-    return 0;
+    return checkState === 'failed' ? check.code || 1 : 0;
   }
   if (verdict && verdict.unrecognised) {
     console.log(`verify: full run failed (exit ${code}) and the failing tests could not be told apart from the accepted baseline, so it does not pass`);
@@ -997,13 +1103,13 @@ function main(argv, startDir = process.cwd()) {
     console.log(`verify: full run failed (exit ${code}): ${verdict.newFailures.length} failing test${verdict.newFailures.length === 1 ? ' is' : 's are'} not in the accepted baseline:`);
     for (const n of verdict.newFailures.slice(0, 20)) console.log(`  - ${n}`);
   } else {
-    console.log(`verify: ${choice.mode} run ${code === 0 ? 'passed' : `failed (exit ${code})`}`);
+    console.log(`verify: ${choice.mode} run ${code !== 0 ? `failed (exit ${code})` : checkState === 'failed' ? 'does not pass: the tests passed and the check command failed' : 'passed'}`);
     // A list the user accepted and that no longer counts is explained, with the step that takes a new one.
     if (baselineWhyNot) console.log(`verify: the accepted baseline does not apply: ${baselineWhyNot}. Every failure counts as new. To take a new record, on a tree with none of the work: ${SELF} --baseline`);
   }
-  return code;
+  return code !== 0 ? code : checkState === 'failed' ? check.code || 1 : 0;
 }
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED };
+module.exports = { readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED, CHECK_BASELINE, knownListOf };

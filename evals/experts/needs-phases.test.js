@@ -88,7 +88,7 @@ new: a feature
 - the proof runs
   proves: N1
 `;
-  const r = needsLib.testsCheck(plan, { readFile: () => '', makeRegExp: () => /$^/ });
+  const r = needsLib.testsCheck(plan, { readFile: () => '' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.reasons.includes('test "the part works" cites no need or plan line'), r.reasons.join('\n'));
 });

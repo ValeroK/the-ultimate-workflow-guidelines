@@ -1,6 +1,6 @@
 'use strict';
 
-// Uncommitted files the unattended run must not commit (PLAN-run-faults.md, card 4). `.ultimate-workflow/held-edits.json`
+// Uncommitted files the unattended run must not commit. `.ultimate-workflow/held-edits.json`
 // of each repository: `{ "files": { "<file>": { "why": "fix"|"before", "state": "<content>" } } }`.
 //   fix     edits of a fix that the run could not commit. They stay in the tree, and the run names them.
 //   before  a file that was uncommitted before a fix agent started: not the fix's, so its commit leaves it out.
@@ -10,7 +10,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const { git } = require('./git-fs.js');
 
 const RECORD = path.join('.ultimate-workflow', 'held-edits.json');
 
@@ -29,7 +29,7 @@ function stateOf(dir, file) {
 
 /** Every file git shows as uncommitted, or null when git cannot say. */
 function uncommittedFiles(dir) {
-  const r = spawnSync('git', ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'], { cwd: dir, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  const r = git(dir, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'], { allowFail: true });
   return r.status === 0 ? new Set(r.stdout.split('\0').filter(Boolean).map((l) => l.slice(3))) : null;
 }
 

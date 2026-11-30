@@ -1,6 +1,6 @@
 'use strict';
 
-// The folder of a run (PLAN-run-faults.md, card 6, goal G5). run-start records in `.ultimate-workflow/run/<feature>/run.json`
+// The folder of a run. run-start records in `.ultimate-workflow/run/<feature>/run.json`
 // of the folder it ran in the real path of that folder (`folder`) and its branch (`branch`). While the run is active, a run
 // command works only in that folder on that branch. This file is the one reader of the two fields.
 //
@@ -12,7 +12,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { git, real, worktreesOf } = require('./git-fs.js');
 
 const FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -20,17 +20,10 @@ const FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const activeFile = (dir) => path.join(dir, '.ultimate-workflow', 'run', 'active.json');
 const recordFile = (dir, feature) => path.join(dir, '.ultimate-workflow', 'run', feature, 'run.json');
 
-const real = (p) => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-};
 const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 
 const gitOut = (dir, args) => {
-  const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const r = git(dir, args, { allowFail: true });
   return r.status === 0 ? r.stdout.replace(/\r?\n$/, '') : '';
 };
 
@@ -92,7 +85,7 @@ function readRunFolder(home, feature) {
 
 /** This folder and every checkout of its repository, each once, as real paths. */
 function checkoutsOf(cwd) {
-  const listed = gitOut(cwd, ['worktree', 'list', '--porcelain']).split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length));
+  const listed = worktreesOf(gitOut(cwd, ['worktree', 'list', '--porcelain'])).map((w) => w.path);
   const out = [];
   for (const dir of [cwd, ...listed].map(real)) if (!out.some((d) => samePath(d, dir))) out.push(dir);
   return out;

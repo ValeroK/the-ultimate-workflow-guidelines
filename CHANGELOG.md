@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Fewer stops. The workflow is now built around the plan and the right tests. Each stop, warning and note was decided one at a time; the list is in `memory/holds.md` in the plugin.
 
+### Added: a check command
+
+- A plan can name `check_command:` (lint, format, types). You confirm it with the plan. It runs with each full test run. In a run, the run is not ready while it fails. By hand it is a warning. A check that failed before the work is recorded and does not block; its new errors are then not seen.
+- A check command that cannot run stops the start of a run, also on a resume. A test command typed directly then records no passing full run, and a later yes to the tests still names a changed check command.
+
+### Fixed after the first real runs
+
+- In Claude Code, the run folder of a plan with one repository is under `.claude/worktrees/`, so the move into it needs no approval just before the unattended run. Git ignores that place in your clone only.
+- At the first start of a run, the session asks once where the run works: on its new branch in this folder, or in a new folder on that branch. `run-place` says what it found and recommends one; a new folder is for a folder where other work goes on.
+- The plan moves into a new run folder instead of being copied, so a merge of the run branch no longer meets an old copy of the plan. A plan that is committed in the old folder stays there.
+- The plan confirmation shows the full check command, as it shows the setup command.
+- A verify card that writes no test file and only runs tests that exist is committed when they pass on the first run, with the usual note in the report. It was parked as "tests did not fail first", so the run was never reviewed. When such a card changes no file, it is recorded as verified with no commit (`status: verified`), the review goes on, and a card that depends on it can start.
+- After a resume, the report lists the cards an earlier session committed, and says whether a recorded full run covers the branch.
+- When the host refuses the confirm command, the session goes on only when the plan header shows the confirmation, not on a reply such as "done".
+- A fix after the review keeps its card's commit in the plan and gets its own commit title, so the report and the harvest name the right commit.
+- `verify.js` shows its usage for `--help` and refuses an unknown argument. Before, it ran tests.
+- `check --range`: a later review clears an old blocker of a general lens only when that lens answers again, and a blocker that a fix took no longer stays. The answer says that it covers the expert review only.
+- A first yes to the tests no longer approves `volatile_paths`. A `develop` key alone is approved only when the plan states it with its value.
+- A fix of a finding that asks only for a test changes no source; if it must, it is a major choice.
+- Report: a private Python name is not called exported, the resume line shows only when a card waits, and the recorded old failures are no longer noted at each card.
+
 **Before you update**
 
 - **An old confirmed plan may need to be confirmed again at commit** or at run start. A plan confirmed by an earlier version has no record of what you confirmed. It stands only while it has not changed since that confirmation.

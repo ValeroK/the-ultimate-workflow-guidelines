@@ -19,7 +19,7 @@ const agentName = (name) => (String(name).includes(':') ? name : AGENT_NAMESPACE
 
 // @@section reader-model
 // --- reader model (one section, used by plan and harvest) ---
-// 4.2.0: the agents that only search and read run on a smaller model, chosen in code. `experts.js
+// The agents that only search and read run on a smaller model, chosen in code. `experts.js
 // script` passes ULTIMATE_WORKFLOW_READER_MODEL as args.readerModel ("inherit" turns it off). A
 // reader that returns nothing with the override is asked once more on the session model, so an
 // install without that model loses nothing.
@@ -61,7 +61,7 @@ const takingPart = (available, selected, stage) =>
 // @@end lane-helpers
 
 // @@section build-model
-// --- build model (PLAN-run-records.md, W1) ---
+// --- build model ---
 // The agents that write the tests and the code run on Sonnet unless told otherwise, and the
 // diagnosis on the session model. `experts.js script` passes ULTIMATE_WORKFLOW_BUILD_MODEL as
 // args.implementerModel; a build.args.json value wins. "inherit" means the session model. Before
@@ -84,9 +84,9 @@ for (const [key, value] of [['implementerModel', IMPLEMENTER_MODEL], ['diagnoser
 // The tests, proven red, then implementation rounds with a fresh diagnosis after each failed one. One function so the
 // build phase and every card of the autopilot run share it: a hand copy would drift. It returns what the build phase
 // returns. `o.locate` says what to read, `o.brief` is the standing brief text, `o.label` and `o.phases` name the agents
-// and their phase, `o.setPhase` says whether to call phase(), and `o.commitRule` says who commits. `o.fullAtEnd` (5.2.0, a
+// and their phase, `o.setPhase` says whether to call phase(), and `o.commitRule` says who commits. `o.fullAtEnd` (a
 // card of the unattended run): the rounds run the related tests only and green needs no full run, because the run makes
-// the full run one time after all the cards. `o.loop` (5.3.0, `{ cli, feature, card, kind, steps }`): rules 10 to 13 of
+// the full run one time after all the cards. `o.loop` (`{ cli, feature, card, kind, steps }`): rules 10 to 13 of
 // memory/holds.md apply. The outcome of every round is the answer of `experts.js loop-step`, so code decides when to go
 // on and when to stop: there is no round limit, and every round that does not end the build goes through that command.
 // Without `o.loop` (a build by hand with no feature) the build stops after ROUND_CAP rounds or on a test dispute, and
@@ -125,7 +125,7 @@ const WROTE = {
   },
 }
 
-// A setup fault is the user's to fix: the third real run (2026-11-25) linked a worktree to the live folders to get green.
+// A setup fault is the user's to fix, not the agent's.
 // A plan with no command for related tests: `verify` alone would run the whole suite, so the agent names the tests.
 const targetedRule = (verify) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`.ultimate-workflow/run/targeted.txt\`, then run \`${verify} --targeted-file .ultimate-workflow/run/targeted.txt\`. Report green when that passed after your last change.`
 
@@ -229,7 +229,7 @@ const DIAGNOSIS = {
   },
 }
 
-// 5.2.0: what the tester reports when the run sends it the tests a diagnosis called wrong: a verdict for each one
+// What the tester reports when the run sends it the tests a diagnosis called wrong: a verdict for each one
 // named, and every test it changed, named or not.
 const CORRECTED = {
   type: 'object',
@@ -261,14 +261,14 @@ const CORRECTED = {
 const EXPERT_NOTE =
   'If the plan has an "Expert input" section, its constraints are requirements, not suggestions: meet each one, or stop and say which one you cannot meet and why. Do not drop one silently.'
 
-// 5.2.0: in two days of runs, ten failed full runs were each followed by the whole suite again (four minutes a time).
+// A failed full run is not followed by the whole suite again: it is slow.
 const FAILED_FIRST =
   "After a full run that fails, do not run the full suite again at once: correct the cause, run only the tests that failed (with the project's runner, by file or by name) until they pass, and then make the full run one more time."
 
 const TESTS_COMMIT_RULE ='Never stage or commit: the user commits the whole change after the experts check.'
 const IMPLEMENT_COMMIT_RULE = 'Never stage or commit, not even part of the work: the user commits the whole change after the experts check, and a partial commit is refused by the gates.'
 
-// 5.3.0: the commands of a card's loop. Code decides the outcome (experts.js loop-step); an answer that cannot be used ends
+// The commands of a card's loop. Code decides the outcome (experts.js loop-step); an answer that cannot be used ends
 // as `decision`, with the step that failed named, and is never read as `continue` or `resolved`.
 const STEPS = {
   type: 'object',
@@ -420,7 +420,9 @@ ${envRule(1)}`,
   let guarded = await snapshotTests(!o.resume)
 
   // The tests of a verify card that passed before its code, pinned ones apart: all of them, or some beside tests that failed.
-  const passedNow = isVerify && (tests.filesWritten || []).length > 0 ? unpinned(passing) : []
+  // Also when the card wrote no test file. A verify card may only run tests that exist, and it is not parked for that.
+  // It is not proven either: the report names each of its tests.
+  const passedNow = isVerify ? unpinned(passing) : []
   // A resumed card does not write its tests again: what the first build saw comes back with the resume.
   const unproven = o.resume ? o.resume.verifyPassedFirst || [] : passedNow
   const verifyPassedFirst = unproven.length > 0
@@ -509,7 +511,7 @@ ${envRule(1)}`,
   })
   // What the tester or the code round changed in the tests, for the result.
   let correction = null
-  // 5.2.0, the unattended run only (`o.correctTests`): one pass of the tester for each build.
+  // The unattended run only (`o.correctTests`): one pass of the tester for each build.
   let testerRan = false
   const testerRules = () => `Verify every one of these tests against the plan, all in this one pass. The plan is what the user confirmed, so it decides. A test that does not agree with the plan: correct it so that it asserts what the plan says. A test that is wrong where the plan does not settle it: correct it to what the goal of the plan asks for, and say that the plan does not settle it. A test the change does not need (the plan does not ask for what it checks, or it repeats another test): remove it. A test that agrees with the plan: leave it, and say so. While you are in these files, verify their other tests in the same way, so that the code is written one time against tests that are right. The aim is that these files hold the tests this change needs, and only those.
 
@@ -712,7 +714,7 @@ If the TEST looks wrong rather than the code, say so: that is a legitimate outco
     }
 
     // Rule 13: a dispute about a test never stops the build. The first time, the tests the diagnosis names go back to the
-    // tester in one pass (5.2.0), and the next code round gets the full account. When the tester changes nothing, and at
+    // tester in one pass, and the next code round gets the full account. When the tester changes nothing, and at
     // every later dispute, the code round gets the dispute and may repair the test. Each dispute is flagged. A dispute
     // that never settles ends as any failure does: the same tests fail again (rule 11). Code counts the tests and the
     // assertions before and after the tester (lib/test-guard.js) for the user to see; the counts stop nothing.
@@ -816,6 +818,21 @@ function escalationText(rounds, dx, hist, stop = '') {
 }
 // --- end build loop ---
 // @@end build-loop
+
+// @@section protocol-text
+// The workflow cannot read files, so experts.js sends the shared rules (experts/protocol.md) with the skills, under
+// `_protocol`, and they are pasted into each expert's prompt.
+const protocolText = args && args.skills && typeof args.skills === 'object' && typeof args.skills._protocol === 'string' ? args.skills._protocol.trim() : ''
+// @@end protocol-text
+
+// @@section skills-for
+// The skills code chose for an expert arrive as { <expert>: { skills: [{ name, text }], dropped } }; the text is
+// pasted into the expert's prompt.
+const skillsFor = (name) => {
+  const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
+  return (entry && Array.isArray(entry.skills) ? entry.skills : []).filter((x) => x && typeof x.name === 'string' && typeof x.text === 'string' && x.text.trim() !== '')
+}
+// @@end skills-for
 
 // @@section read-first
 // How an expert is told where its stage reference is: the protocol is pasted in when the command passed it
@@ -1037,7 +1054,7 @@ async function reviewRange(o) {
     )
     recheck = true
     if (asked.failed) {
-      // Decided 2026-11-13: a recheck that answers nothing does not refuse the commit. The planned experts review, and the
+      // A recheck that answers nothing does not refuse the commit. The planned experts review, and the
       // lane says the recheck failed, so it is named in the report and never read as "no areas touched".
       recheckFailed = true
       log('recheck failed; continuing with the planned experts only, and the report names the failed recheck')
@@ -1141,8 +1158,11 @@ ${NO_QUOTA}${o.runRecord || ''}`,
   const generalFindings = (list, status) => list.filter((f) => !reviewingNames.includes(f.lens)).map((f) => laneFinding(f, f.lens, status))
   // What an expert worried about without being able to call it a finding (a core lens's are ignored).
   const gathered = collectConcerns(lenses.map((lens, i) => [lens, reviewingNames.includes(lens) ? lensResults[i] : null]))
+  // The general lenses that answered. Only their earlier blockers may be cleared by this review.
+  const generalRan = lenses.filter((l) => !reviewingNames.includes(l) && !failedLenses.includes(l))
   const lane = (found = [], general = []) => ({
     ...(general.length ? { general } : {}),
+    ...(generalRan.length ? { generalRan } : {}),
     stage: 'review',
     available: available.map((e) => e.name),
     planned,
@@ -1326,7 +1346,7 @@ const PROPOSALS = {
 // Which files a card may change: its paths (globs, `dir/**`, `dir/`), and for a finding the test files its build wrote.
 // experts/cards.js `covers` is the same rule for code that can import; a test holds the two to the same answers.
 function covers(paths, file) {
-  // 5.2.0: `demo:src/a.js` is a file of the repository `demo` (lib/repos.js). A path of another repository, or of the
+  // `demo:src/a.js` is a file of the repository `demo` (lib/repos.js). A path of another repository, or of the
   // main one, never covers it, whatever its glob. The name is taken off both before the glob is tried.
   const split = (x) => {
     const v = String(x || '').replace(/\\/g, '/').replace(/^\.\//, '')

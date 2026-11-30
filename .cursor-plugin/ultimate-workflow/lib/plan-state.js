@@ -1,6 +1,6 @@
 'use strict';
 
-// What a plan has, and what the session's folder has, read by code (5.2.0).
+// What a plan has, and what the session's folder has, read by code.
 //
 // Two real sessions decided these from what they read themselves and got them wrong: one ran the whole tests phase on a
 // plan that already had a Tests section and left the plan with two; one was given `--resume <card>` in a folder with no
@@ -132,4 +132,4 @@ function resumeTarget(cwd, { card = '' } = {}) {
   return { ok: true, feature: open[0].feature, plan: open[0].plan, branch: open[0].branch, open: open[0].open, ...(open[0].repos.length ? { repos: open[0].repos } : {}) };
 }
 
-module.exports = { planState, replaceSection, sectionsNamed, runsHere, resumeTarget };
+module.exports = { planState, replaceSection, sectionsNamed, resumeTarget };

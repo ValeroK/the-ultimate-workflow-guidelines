@@ -30,14 +30,14 @@ export const meta = {
 
 const planFile = (args && args.plan) || ''
 const command = (args && args.command) || ''
-// 5.3.0: the feature and the command line of experts.js. With both, every round is judged by `experts.js loop-step`
+// The feature and the command line of experts.js. With both, every round is judged by `experts.js loop-step`
 // (the same as the unattended run); without them the loop stops after three rounds.
 const feature = String((args && args.feature) || '')
 const cli = String((args && args.cli) || '')
 if ((feature || cli) && !(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(feature) && cli)) {
   return { ok: false, error: 'args feature (letters, digits, dot, dash, underscore) and cli (the experts.js command) go together. Nothing was started.' }
 }
-// 4.1.1: the plugin's verify.js, set by experts.js script when the plan names its test_command.
+// The plugin's verify.js, set by experts.js script when the plan names its test_command.
 // Each round runs the tests related to the change; at green, the full suite once.
 const verify = (args && typeof args.verify === 'string' && args.verify.trim()) || ''
 // Standing briefs from the experts that declare the build stage, found by the command in code

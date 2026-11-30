@@ -52,7 +52,7 @@ const CURSOR_EVENTS = {
  * three independent runs on Cursor 3.17.19, 2026-08-25.
  *
  * Codex and Gemini are documented as supporting it and are marked true, but
- * neither has been measured -- record fixtures with hooks/dev/record.js and
+ * neither has been measured -- record fixtures with internal/hook-dev/record.js and
  * verify before relying on them.
  */
 const CAN_BLOCK_WRITE = {

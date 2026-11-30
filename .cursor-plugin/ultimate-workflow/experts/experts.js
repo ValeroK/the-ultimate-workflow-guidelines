@@ -16,31 +16,10 @@
 //
 // Standard library only, so the install stays one command with no dependencies.
 //
-//   node experts.js list                                    available experts, as JSON
-//   node experts.js brief   [--plan P]                      the standing brief of every expert that declares the build stage,
-//                                                           with the skills each one selects for the plan
-//   node experts.js card-add --plan P --name N --title T --paths G[,G] [--carried X[;X] | --carried-file F] [--title-file F] [--paths-file F] [--free-name]   add a card to the plan's Cards section (--free-name: the next free N, N-2, ...)
-//   node experts.js brief   --plan P --card N               the briefs for one card of the plan (its Cards entry, or a "Card N" heading)
-//   node experts.js scope   --plan P --card N [--result R]  a no-op since 5.3.0: prints an empty outOfScope
-//   node experts.js skills  --stage plan                    the skills each planning expert may be given, for the plan workflow to offer
-//   node experts.js skills  --stage tests --plan P          the skills chosen from the plan for each expert that joins the tests stage
-//   node experts.js read    --plan P                        the plan's experts
-//   node experts.js select  --plan P --add a,b              add experts to the plan (never removes)
-//   node experts.js prepare [--range working|A..B]          save the diff, fingerprint the tree
-//   node experts.js check --range A..B                       was that range reviewed, with no blocking finding open (before merging a run branch)
-//   node experts.js record  --stage S [--plan P] < result   record a workflow result as evidence
-//   node experts.js record  --stage S [--plan P] --result R  the same, read from the Workflow output file R (never retype the result)
-//   node experts.js present --result R --field F --out P [--append] [--confirm plan_confirmed|tests_confirmed]
-//   node experts.js present --from T --out P [--append] [--confirm ...]
-//                                                           write a text field of the Workflow output file R (or the text file T) to P, whole and
-//                                                           entity-decoded; --append adds it to the end of P; --confirm sets that front matter
-//                                                           line to true in the file written
-//   node experts.js code-confirm --plan P --result R        code confirms the tests of P from the tests phase result R, or says what stands
-//   node experts.js check   [--plan P]                    would the commit gate allow a commit now
-//   node experts.js findings                                blocking findings (high confidence and high severity), and which are dismissed
-//   node experts.js attribution                             per expert: skills loaded, findings by basis, skills never cited
-//   node experts.js resolve --id ID --reason "..."          dismiss one, on the user's word and in their words
-//   node experts.js fingerprint                             hash of the uncommitted changes
+// Subcommands (see `main` and `parseArgs` for the flags of each): list, brief, skills, read, select, prepare,
+// check, record, present, code-confirm, tests-check, card-add, scope, plan-state, resume-target, use, findings,
+// resolve, attribution, fingerprint, script, and the groups forwarded to their own module: usage, ledger, links,
+// memory and the autopilot steps (autopilot.js COMMANDS).
 //
 // Exit code 2 means the input was unusable, with the reason on stderr. `check` exits 1
 // when a commit would be blocked.
@@ -57,6 +36,8 @@ const runRules = require('../lib/run-rules.js');
 const confirmLib = require('../lib/confirm.js');
 const { rowOf } = require('../lib/holds.js');
 const { blocking } = require('../lib/blocking.js');
+const { globToRegExp } = require('./cards.js');
+const { basisKind, basisSkill, readJsonFile } = require('./ledger.js');
 
 const PLUGIN_ROOT = path.join(__dirname, '..');
 const STAGES = ['plan', 'tests', 'review'];
@@ -182,8 +163,8 @@ function briefs(pluginRoot = PLUGIN_ROOT, { planText = null } = {}) {
 
 // ---- skills, chosen in code ----
 //
-// A model told to "read the skill whose cue matches" did not read it, in two runs out of two. So
-// the choice is made here, where the files are, and the workflow pastes the text into the prompt.
+// A model told to "read the skill whose cue matches" did not read it, so the choice is made here, where
+// the files are, and the workflow pastes the text into the prompt.
 // Each expert lists its skills in `experts/<name>/skills.md`, read here and never by a model: one
 // `## <stage>` section per stage, one skill per line, each with a selector in parentheses:
 //
@@ -198,19 +179,10 @@ function briefs(pluginRoot = PLUGIN_ROOT, { planText = null } = {}) {
 // plan's text (build). The order of the list is the order of priority when the cap is reached.
 
 const SKILL_STAGES = ['review', 'build', 'tests'];
-// No cap on how many skills an expert gets, or on their total size, by decision (2026-11-07): an
-// expert gets every skill whose selector matches the change. This replaced a 40 KB per-expert,
-// per-stage byte cap (56 KB for frontend and developer) and, at review, a two-skill cap; both left
-// out skills a change needed, and the two kept were the first in the list, not the most relevant.
-// The selectors are what keep a skill out of a change it does not fit. Each skill file is still
-// held to 16 KB, and the build brief to BRIEF_BYTES.
+// No cap on how many skills an expert gets: it gets every skill whose selector matches the change, because
+// a cap left out skills a change needed. The selectors keep a skill out of a change it does not fit. Each
+// skill file is held to 16 KB, and the build brief to BRIEF_BYTES.
 const SKILLS_FILE_LINE = /^\s*-\s*([a-z][a-z0-9-]*)(?:\s+\((.*)\))?\s*$/;
-
-function globToRegExp(glob) {
-  // `*` stays inside one path segment; `**/` matches any number of directories, none included.
-  const segment = (g) => g.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*');
-  return new RegExp(`^${glob.split('**/').map(segment).join('(?:.*/)?')}$`);
-}
 
 /** One selector, or `{ error }`. */
 function parseSelector(text) {
@@ -294,21 +266,15 @@ function skillsAt(pluginRoot, expert, stage) {
  */
 function readSkill(pluginRoot, name) {
   const raw = fs.readFileSync(path.join(pluginRoot, 'experts', 'skills', name, 'skill.md'), 'utf8');
-  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(raw);
-  const meta = {};
-  if (m) for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([a-z]+):\s*(.*)$/.exec(line);
-    if (kv) meta[kv[1]] = kv[2].trim();
-  }
-  return { meta, text: (m ? raw.slice(m[0].length) : raw).trim() };
+  const fm = stateLib.parseFrontMatter(raw, { raw: true });
+  return { meta: fm.data, text: fm.body.trim() };
 }
 
 /** Changed paths and added lines, read from a unified diff. Works for any range, not only the working tree. */
 function parseDiff(diff) {
   const files = new Set();
   const added = [];
-  // Keywords count only in code (4.1.2): a document that mentions tenants, judges or embeddings
-  // loaded those skills on every review of a UI change in the re-wash, and none was ever cited.
+  // Keywords count only in code: a document that mentions tenants or embeddings must not load those skills.
   // Documentation files are still listed, so a file selector can match them.
   let inDoc = false;
   for (const line of String(diff).split(/\r?\n/)) {
@@ -417,11 +383,6 @@ function testsSkills(pluginRoot, planText) {
 }
 
 
-/** The experts that take part at a stage, in the order they were selected. */
-function expertsFor(available, selected, stage) {
-  return selected.map((n) => available.find((e) => e.name === n)).filter((e) => e && e.stages.includes(stage));
-}
-
 /** Union that can add and can never remove. Unknown additions are returned, not applied. */
 function mergeAdd(current, additions, availableNames) {
   const known = new Set(availableNames);
@@ -474,7 +435,7 @@ function looksEscaped(text) {
  * The plan as the user confirmed it, hashed: everything but the front matter (the gates' own state),
  * the run's state lines on the cards (status, committed, parked, carried, decision), the cards the
  * run adds itself (findings, fixup) and the `## Run status` block. A change to anything else after
- * the test plan was confirmed is a plan the user has not seen (2026-11-09).
+ * the test plan was confirmed is a plan the user has not seen.
  */
 const RUN_FIELD = /^[ \t]+(status|committed|parked|carried|decision|accepted):/i;
 function confirmedLines(text) {
@@ -516,7 +477,7 @@ function confirmedLines(text) {
 function confirmHash(text) {
   // Blank lines are not content: a card the run adds or removes moves them around.
   const norm = confirmedLines(text).filter((l) => l.trim() !== '').join('\n');
-  return require('node:crypto').createHash('sha256').update(norm).digest('hex').slice(0, 16);
+  return crypto.createHash('sha256').update(norm).digest('hex').slice(0, 16);
 }
 
 /**
@@ -525,8 +486,18 @@ function confirmHash(text) {
  * `experts` is named only when a confirmed expert was taken away (the review may add to the line).
  */
 const SETTING_KEYS = ['test_command', 'volatile_paths', 'known_failures', 'full_suite_paths'];
-const PER_REPO_KEY = /^(setup|test_command|test_related_command|volatile_paths|known_failures|full_suite_paths)@[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const sha8 = (value) => crypto.createHash('sha256').update(String(value === undefined || value === null ? '' : value).trim()).digest('hex').slice(0, 8);
+const PER_REPO_KEY = /^(setup|check_command|test_command|test_related_command|volatile_paths|known_failures|full_suite_paths)@[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const sha8 = confirmLib.hash;
+
+/** The plan's `confirmed_settings` as an object, or null (missing, not JSON, or not an object). */
+function confirmedSettings(text) {
+  try {
+    const was = JSON.parse(String(stateLib.parseFrontMatter(text).data.confirmed_settings || ''));
+    return was && typeof was === 'object' ? was : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The settings as they stand now, in the form `confirmed_settings:` records them. */
 function settingsNow(text) {
@@ -536,10 +507,9 @@ function settingsNow(text) {
   const parsed = readExperts(text);
   out.experts = (parsed.error ? [] : parsed.experts).slice().sort().join(',');
   out.cards = cardsNow(text);
-  // 5.2.0: the repositories of the plan and the commands of each (lib/repos.js). Recorded only when the plan has
-  // them, so a plan of one repository has the record it always had.
-  // 5.3.0: the command that makes a fresh checkout able to run the tests. Recorded only when the plan has one.
+  // The setup command, the check command and the repositories (lib/repos.js) are recorded only when the plan has them.
   if (String(data.setup || '').trim()) out.setup = sha8(data.setup);
+  if (String(data.check_command || '').trim()) out.check_command = sha8(data.check_command);
   const perRepo = {};
   for (const k of Object.keys(data)) if (k === 'repos' || PER_REPO_KEY.test(k)) perRepo[k] = sha8(data[k]);
   if (Object.keys(perRepo).length > 0) out.perRepo = perRepo;
@@ -558,14 +528,8 @@ function cardsNow(text) {
 
 /** The cards added since the confirmation and the cards whose paths or experts changed. A plan with no card record names none. */
 function cardsChanged(text) {
-  const data = stateLib.parseFrontMatter(text).data || {};
-  let was;
-  try {
-    was = JSON.parse(String(data.confirmed_settings || ''));
-  } catch {
-    return { added: [], changed: [] };
-  }
-  if (!was || typeof was !== 'object' || !was.cards || typeof was.cards !== 'object') return { added: [], changed: [] };
+  const was = confirmedSettings(text);
+  if (!was || !was.cards || typeof was.cards !== 'object') return { added: [], changed: [] };
   const now = cardsNow(text);
   return {
     added: Object.keys(now).filter((n) => !(n in was.cards)),
@@ -575,17 +539,12 @@ function cardsChanged(text) {
 
 /** Which recorded settings differ from now. A plan with no record (confirmed before this) names none. */
 function settingsChanged(text) {
-  const data = stateLib.parseFrontMatter(text).data || {};
-  let was;
-  try {
-    was = JSON.parse(String(data.confirmed_settings || ''));
-  } catch {
-    return [];
-  }
-  if (!was || typeof was !== 'object') return [];
+  const was = confirmedSettings(text);
+  if (!was) return [];
   const now = settingsNow(text);
   const changed = SETTING_KEYS.filter((k) => k in was && was[k] !== now[k]);
   if (was.setup !== now.setup) changed.push('setup');
+  if (was.check_command !== now.check_command) changed.push('check_command');
   const before = String(was.experts || '').split(',').filter(Boolean);
   const after = now.experts.split(',').filter(Boolean);
   if (before.some((n) => !after.includes(n))) changed.push('experts');
@@ -628,7 +587,7 @@ function userStanding(text) {
 /** The tests check that stands before code confirms a test plan: `{ ok, reasons }`. A plan with no Tests section fails it. */
 function testsReady(text, readFile) {
   if (require('../lib/plan-state.js').sectionsNamed(text, 'Tests').length === 0) return { ok: false, reasons: ['the plan has no Tests section'] };
-  return require('./needs.js').testsCheck(text, { readFile, makeRegExp: globToRegExp });
+  return require('./needs.js').testsCheck(text, { readFile });
 }
 
 const readerIn = (cwd) => (rel) => {
@@ -678,13 +637,9 @@ function checkConfirmed(text, { atCommit = false, readFile = () => null } = {}) 
  */
 function settingConfirmed(text, key) {
   const data = stateLib.parseFrontMatter(text).data || {};
-  try {
-    const was = JSON.parse(String(data.confirmed_settings || ''));
-    const record = key.includes('@') ? was.perRepo : was;
-    return Boolean(record) && record[key] === sha8(data[key]);
-  } catch {
-    return false;
-  }
+  const was = confirmedSettings(text);
+  const record = was && (key.includes('@') ? was.perRepo : was);
+  return Boolean(record) && record[key] === sha8(data[key]);
 }
 
 /** `record` with the `setup@<name>` hashes of `from` (a per-repository map) in the place of its own. */
@@ -703,13 +658,15 @@ function withRepoSetups(record, from) {
  */
 function recordByCode(now, was) {
   const record = { ...now };
-  for (const k of [...SETTING_KEYS, 'setup']) {
+  for (const k of [...SETTING_KEYS, 'setup', 'check_command']) {
     if (was && k in was) record[k] = was[k];
-    else if (k === 'volatile_paths' || k === 'setup') delete record[k];
+    // A check command added after the earlier record stays out of it, so it is named as changed.
+    else if (k === 'volatile_paths' || k === 'setup' || (k === 'check_command' && was)) delete record[k];
   }
   // An expert added since is expected from now on; one taken away is still named.
   record.experts = [...new Set([...String((was && was.experts) || '').split(','), ...now.experts.split(',')].filter(Boolean))].sort().join(',');
-  const perRepo = { ...Object.fromEntries(Object.entries(now.perRepo || {}).filter(([k]) => !/^(setup|volatile_paths)@/.test(k))), ...((was && was.perRepo) || {}) };
+  const never = was ? /^(setup|volatile_paths|check_command)@/ : /^(setup|volatile_paths)@/;
+  const perRepo = { ...Object.fromEntries(Object.entries(now.perRepo || {}).filter(([k]) => !never.test(k))), ...((was && was.perRepo) || {}) };
   if (Object.keys(perRepo).length > 0) record.perRepo = perRepo;
   else delete record.perRepo;
   return record;
@@ -727,12 +684,7 @@ function setConfirmed(text, key, { byCode = false } = {}) {
   const line = new RegExp(`^${key}[ \\t]*:[ \\t]*(true|false)[ \\t]*$`, 'm');
   if (!fm || !line.test(fm.block)) throw new Error(`the document has no \`${key}:\` line in its front matter to confirm`);
   const next = fm.bom + fm.open + fm.block.replace(line, `${key}: true`) + fm.after;
-  const data = stateLib.parseFrontMatter(next).data || {};
-  let was = null;
-  try {
-    was = JSON.parse(String(data.confirmed_settings || ''));
-  } catch {}
-  if (!was || typeof was !== 'object') was = null;
+  const was = confirmedSettings(next);
   const lines = confirmedLines(next);
   // The confirmation of the plan is the user's alone. It records what the user saw: the goals, the needs, the commands,
   // the open questions and the settings. `setup:` and each `setup@<name>:` run on the user's machine, so their hashes
@@ -741,6 +693,7 @@ function setConfirmed(text, key, { byCode = false } = {}) {
     const record = { ...(was || {}), ...settingsNow(next), user: confirmLib.userNow(next, lines), parts: confirmLib.partsOf(lines), lines: confirmLib.packed(confirmLib.lineHashes(lines)) };
     const now = settingsNow(next);
     if (!('setup' in now)) delete record.setup;
+    if (!('check_command' in now)) delete record.check_command;
     if (!('perRepo' in now)) delete record.perRepo;
     delete record.testsSeen;
     return setFrontLine(next, 'confirmed_settings', recordLine(record));
@@ -755,13 +708,18 @@ function setConfirmed(text, key, { byCode = false } = {}) {
     delete record.setup;
     if (was && was.setup) record.setup = was.setup;
     // The same for `volatile_paths`: at this confirmation the user is shown the tests, not which files are left out.
+    const seenBefore = was || {};
+    if ('volatile_paths' in seenBefore) record.volatile_paths = seenBefore.volatile_paths;
+    else delete record.volatile_paths;
+    // And for the check command, once a record exists.
     if (was) {
-      if ('volatile_paths' in was) record.volatile_paths = was.volatile_paths;
-      else delete record.volatile_paths;
-      const perRepo = Object.fromEntries([...Object.entries(record.perRepo || {}).filter(([k]) => !k.startsWith('volatile_paths@')), ...Object.entries(was.perRepo || {}).filter(([k]) => k.startsWith('volatile_paths@'))]);
-      if (Object.keys(perRepo).length > 0) record.perRepo = perRepo;
-      else delete record.perRepo;
+      if ('check_command' in was) record.check_command = was.check_command;
+      else delete record.check_command;
     }
+    const asBefore = (k) => k.startsWith('volatile_paths@') || Boolean(was && k.startsWith('check_command@'));
+    const perRepo = Object.fromEntries([...Object.entries(record.perRepo || {}).filter(([k]) => !asBefore(k)), ...Object.entries(seenBefore.perRepo || {}).filter(([k]) => asBefore(k))]);
+    if (Object.keys(perRepo).length > 0) record.perRepo = perRepo;
+    else delete record.perRepo;
   }
   const tests = confirmLib.testsHash(lines);
   if (was && was.user) record.user = was.user;
@@ -868,9 +826,8 @@ function present(opts) {
   if (replaceSection && append) throw new Error('present takes --replace-section or --append, not both');
   let outFile = (opts && opts.out) || '';
   const at = (p) => path.resolve(cwd, p);
-  // Confirm in place (5.1.0): --confirm with no source stamps the plan as it is on disk and changes nothing
-  // else. With no --out it is the chosen plan, so the hint the commit check prints runs as printed. Before,
-  // a confirmation needed a source file, and a session that gave an old draft wrote it over the plan.
+  // Confirm in place: --confirm with no source stamps the plan as it is on disk and changes nothing else.
+  // With no --out it is the chosen plan, so the hint the commit check prints runs as printed.
   const inPlace = Boolean(confirm) && !from && !resultFile && !field && !append;
   if (inPlace && !outFile) {
     const state = stateLib.readState(stateLib.projectRoot(cwd));
@@ -919,8 +876,7 @@ function present(opts) {
     const eol = existing.includes('\r\n') ? '\r\n' : '\n';
     text = `${existing.replace(/\s+$/, '')}${eol}${eol}${text.replace(/\r?\n/g, eol)}`;
   }
-  // 5.2.0: the text takes the place of the plan's section of that name. The tests phase added its Tests section to a
-  // plan that already had one, and the plan then had two with opposite values for one test.
+  // The text takes the place of the plan's section of that name, so a plan never holds two Tests sections.
   if (replaceSection) {
     let existing;
     try {
@@ -933,8 +889,8 @@ function present(opts) {
   if (confirm) text = setConfirmed(text, confirm);
   // Before anything is written: a refused plan leaves the file as it was.
   const planReports = confirm === 'plan_confirmed' ? checkBeforeConfirm(cwd, text) : [];
-  // A write over a plan must not lose a section the plan has (5.1.0): the Tests and Cards of a confirmed plan
-  // went this way. --append and confirm in place cannot lose one; --replace says the smaller text is meant.
+  // A write over a plan must not lose a section the plan has. --append and confirm in place cannot lose one;
+  // --replace says the smaller text is meant.
   if (!inPlace && !append && !replace && !replaceSection && /^PLAN-.+\.md$/i.test(path.basename(outFile)) && fs.existsSync(at(outFile))) {
     const sections = (t) => t.split(/\r?\n/).filter((l) => /^## \S/.test(l)).map((l) => l.trim());
     const has = new Set(sections(text));
@@ -966,7 +922,7 @@ function selectIntoPlan(planFile, additions, availableNames) {
 }
 
 /**
- * The experts this change is held to (item 7 of the re-wash review). The plan's `experts:` line is the
+ * The experts this change is held to. The plan's `experts:` line is the
  * default. A card in the plan's Cards section may carry its own `experts:` field, and that narrows the
  * set only when it is certain which card the change belongs to, worked out from the changed files at
  * the moment of use and never from a pointer that can go stale:
@@ -1002,7 +958,7 @@ function effectiveExperts(cwd, planFile, pluginRoot = PLUGIN_ROOT, files = null,
       name: options.card,
       changed,
       accepted: (cardList.find((c) => c.name.toLowerCase() === String(options.card).trim().toLowerCase()) || {}).accepted || [],
-      covers: (paths, f) => cardsLib.covers(paths, f, globToRegExp),
+      covers: (paths, f) => cardsLib.covers(paths, f),
       valid: (n) => installed.has(n) && planExperts.includes(n),
     });
     if (narrowed) return { experts: planExperts.filter((n) => narrowed.experts.includes(n)), source: 'card', cards: narrowed.cards, planExperts };
@@ -1011,7 +967,7 @@ function effectiveExperts(cwd, planFile, pluginRoot = PLUGIN_ROOT, files = null,
 
   const used = [];
   for (const f of changed) {
-    const covering = cardList.filter((c) => c.paths.length > 0 && cardsLib.covers(c.paths, f, globToRegExp));
+    const covering = cardList.filter((c) => c.paths.length > 0 && cardsLib.covers(c.paths, f));
     if (covering.length === 0) return plan(`no card covers ${f}`);
     for (const c of covering) if (!used.includes(c)) used.push(c);
   }
@@ -1035,8 +991,8 @@ function git(cwd, args) {
 
 // What the evidence is about must not change when the evidence is written, so the
 // evidence directory and the plan file (which gains an `experts:` line) are outside it.
-// The plan is left out wherever it is kept (4.7.1): `PLAN-*.md` alone matched at the root only, so
-// a plan in a subfolder moved the fingerprint when `record` wrote its experts line (Gate G6).
+// The plan is left out wherever it is kept: a plan in a subfolder would move the fingerprint when `record`
+// writes its experts line (Gate G6).
 const BASE_EXCLUDES = [':(exclude).ultimate-workflow', ':(exclude,glob)**/PLAN-*.md'];
 // The same diff text whatever the user's git config says (diff.noprefix, diff.mnemonicPrefix,
 // color.diff=always, an external diff tool): skill selection reads the a/ and b/ paths.
@@ -1054,7 +1010,7 @@ function hasHead(cwd) {
 
 /** The uncommitted changes as one diff, new files included, and the paths in it. */
 /**
- * `volatile_paths` from the active plan (4.1.2): files that tools rewrite on every run, such as a
+ * `volatile_paths` from the active plan: files that tools rewrite on every run, such as a
  * test-timing file or a live database. Left out of the changes, so they move no fingerprint (G6,
  * G7), reach no expert and pick no test. Comma-separated globs, `**` across folders.
  */
@@ -1156,7 +1112,7 @@ function volatileMatcher(value) {
 }
 
 /**
- * A merge that is about to be committed (4.2.1), described by what is new in it.
+ * A merge that is about to be committed, described by what is new in it.
  *
  * `git commit` finishing a merge commits the index. Most of that is the other branch's commits,
  * which were reviewed where they were made; asking the experts to review them again cost a card
@@ -1202,10 +1158,8 @@ function workingChanges(cwd, planFile = '') {
   // object a fresh repository has. What would be committed is the index, so use that.
   const heads = hasHead(cwd);
   const EXCLUDES = [...BASE_EXCLUDES, ...volatileExcludes(cwd, planFile)];
-  // 5.2.1: a file HEAD does not have is written in ONE form, read from the working tree, whether git knows it or
-  // not. Before, a file git did not know had the form below and a staged one came from `git diff`, so `git add`
-  // moved the fingerprint of content that had not changed, and the commit gate asked for a new full run and a new
-  // experts check. `--diff-filter=a` leaves the added files out of the tracked part; `--no-renames` keeps a staged
+  // A file HEAD does not have is written in ONE form, read from the working tree, whether git knows it or not,
+  // so `git add` does not move the fingerprint. `--diff-filter=a` leaves the added files out of the tracked part; `--no-renames` keeps a staged
   // rename as what it is before staging, a deleted file and a new one.
   const tracked = heads
     ? git(cwd, ['diff', ...DIFF_FORMAT, '--binary', '--no-renames', '--diff-filter=a', 'HEAD', '--', '.', ...EXCLUDES])
@@ -1257,7 +1211,7 @@ const testFingerprint = (cwd, planFile = '') => {
   return m ? `merge:${m.tree}` : fingerprint(cwd, planFile);
 };
 
-// ---- the changed-only recheck (decided 2026-10-29) ----
+// ---- the changed-only recheck ----
 //
 // After a small fix, /ultimate-workflow:experts gives an expert whose last review covers the
 // previous changes only the files that changed since, plus the files in the diff that depend on
@@ -1364,7 +1318,7 @@ function untrackedHeavy(changes) {
 
 /**
  * The experts of the last check, when the current changes are still the same work in progress:
- * the last check's snapshot and the current diff share at least one file (decided 2026-10-29). A
+ * the last check's snapshot and the current diff share at least one file. A
  * recheck then cannot drop them, as it cannot drop the plan's. After a commit and an unrelated new
  * change the two share no file, and nothing is kept.
  */
@@ -1457,10 +1411,9 @@ function writeJson(file, data) {
 // record replaces the old one. The second is a waiver, which only a person should write.
 
 /**
- * The file of a finding as the diff names it (5.2.1). An expert gives a path any way: absolute, with backslashes, or
- * with `./`. The record kept it as given, and a changed-only check compared it with the relative paths of the delta,
- * so a finding whose file was checked again was carried forward and held the commit. A path outside the project, and
- * a path with a repository name (`demo:src/a.js`), stay as given.
+ * The file of a finding as the diff names it. An expert gives a path any way: absolute, with backslashes, or
+ * with `./`, and a changed-only check compares it with the relative paths of the delta. A path outside the
+ * project, and a path with a repository name (`demo:src/a.js`), stay as given.
  */
 function findingFile(cwd, file) {
   const raw = String(file || '');
@@ -1502,7 +1455,7 @@ function allFindings(cwd, hash, names) {
     const r = readJson(evidenceFile(cwd, 'review', name));
     if (!r || !Array.isArray(r.findings)) continue;
     // A record counts for the working tree only when it was made of the working tree: not of a range, and not of an empty tree
-    // (which reviewed nothing; 5.0.0 wrote such records for range reviews on a clean tree).
+    // (which reviewed nothing).
     const ofWorkingTree = (!r.range || r.range === 'working') && r.hash !== EMPTY_HASH;
     for (const f of r.findings) out.push({ ...f, waived: Boolean(waivers[f.id]), current: ofWorkingTree && r.hash === hash, ...(r.range && r.range !== 'working' ? { range: r.range } : {}) });
   }
@@ -1522,8 +1475,9 @@ function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
   const lenses = readJson(rangeEvidenceFile(cwd, hash, GENERAL));
   const found = [...records, ...(lenses && lenses.hash === hash ? [lenses] : [])];
   const open = found.flatMap((r) => (Array.isArray(r.findings) ? r.findings : []).map((f) => ({ ...f, waived: Boolean(waivers[f.id]) }))).filter((f) => blocking(f) && !f.waived);
-  if (records.length === 0) return { ok: false, range, reviewed: false, open: [], reason: `the range ${range} was not reviewed by the experts (no review of exactly this range is on record)` };
-  return open.length === 0 ? { ok: true, range, reviewed: true, open: [], experts: records.map((r) => r.name) } : { ok: false, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
+  const covers = 'the expert review of this range only: it runs no test and no check command';
+  if (records.length === 0) return { ok: false, covers, range, reviewed: false, open: [], reason: `the range ${range} was not reviewed by the experts (no review of exactly this range is on record)` };
+  return open.length === 0 ? { ok: true, covers, range, reviewed: true, open: [], experts: records.map((r) => r.name) } : { ok: false, covers, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
 }
 
 /** The findings of every range review on record: a run records its review of its range, never of the working tree. */
@@ -1538,7 +1492,7 @@ function rangeFindings(cwd, names) {
   }));
 }
 
-const WHERE_IDS = 'experts.js findings lists the blocking findings of the working tree; for a finding of a run, take the id from experts.js check --range <base>..<head>, and which lists those of a general review lens too';
+const WHERE_IDS = 'experts.js findings lists the blocking findings of the working tree; for a finding of a run, take the id from experts.js check --range <base>..<head>, which also lists the findings of a general review lens';
 
 // The record of the blocking findings of the general review lenses, beside the records of the experts. The check of a
 // range reads it, so that it agrees with the run. No commit check reads it. It holds the ids that `resolve` takes.
@@ -1611,7 +1565,7 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   const memoryDone = delta && range === 'working' ? rebuildMemoryIndex(cwd) : {};
   const changes = workingChanges(cwd);
   let diff = range === 'working' ? changes.diff : git(cwd, ['diff', ...DIFF_FORMAT, range]);
-  // 5.2.0, a run of several repositories (lib/repos.js): one review reads the changes of all of them. The diff of
+  // A run of several repositories (lib/repos.js): one review reads the changes of all of them. The diff of
   // each other repository follows the main one under a line that names it, and its paths carry its name
   // (`demo:src/a.js`), so a finding names the file as the plan does. `--feature` says which run; its run.json holds
   // each repository's folder, the commit its run branch started from, and the commit the last review covered.
@@ -1666,7 +1620,7 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   const changedLines = countChangedLines(range === 'working' ? changes.diff : diff);
   return {
     changedLines,
-    // The files of the diff that was saved: for a range, the range's files, not whatever the working tree holds (fault 20).
+    // The files of the diff that was saved: for a range, the range's files, not whatever the working tree holds.
     hash, range, diffFile, files: range === 'working' ? changes.files : change.files, available, skills: { ...skills, _protocol: protocolText(pluginRoot) },
     ...(skillProblems.length > 0 ? { skillProblems } : {}),
     ...(d && d.delta ? { delta: d.delta, deltaFile: d.deltaFile } : {}),
@@ -1709,8 +1663,6 @@ function checkBasis(f, loaded, pluginRoot = PLUGIN_ROOT) {
   return normalise(text).includes(quote) ? 'ok' : 'quote-not-found';
 }
 
-const basisKind = (f) => (/^(skill|reference|general)\b/.exec(String(f.basis || '').trim()) || [])[1] || 'missing';
-const basisSkill = (f) => (basisKind(f) === 'skill' ? String(f.basis).trim().slice(6).split('#')[0].trim() : null);
 
 /**
  * Per expert, from the review records: the skills loaded, the findings by basis, the findings
@@ -1774,7 +1726,7 @@ function record(cwd, stage, result, { planFile = '', pluginRoot = PLUGIN_ROOT } 
   const at = new Date().toISOString();
   // Findings are kept only for experts that ran: an expert that failed has no review, so it has
   // no findings and no record, and the gate asks for the review again.
-  // 5.2.1: the path of the diff first, so the id is the same however the expert wrote the path.
+  // The path of the diff first, so the id is the same however the expert wrote the path.
   const identified = (f) => {
     const named = typeof f.file === 'string' ? { ...f, file: findingFile(cwd, f.file) } : f;
     return { ...named, id: findingId(named) };
@@ -1793,8 +1745,8 @@ function record(cwd, stage, result, { planFile = '', pluginRoot = PLUGIN_ROOT } 
     for (const name of delta.experts.filter((n) => (lane.ran || []).includes(n))) {
       const prev = readJson(evidenceFile(cwd, 'review', name));
       if (!prev || prev.hash !== delta.base) throw new Error(`${name}'s review on record is not the one this changed-only review builds on (${String(delta.base).slice(0, 12)}), so nothing was recorded; run the experts check again`);
-      // A record written before 5.2.1 may hold the path as the expert gave it: compare the path of the diff. The
-      // carried finding keeps its id, so a dismissal of it still applies.
+      // An older record may hold the path as the expert gave it: compare the path of the diff. The carried
+      // finding keeps its id, so a dismissal of it still applies.
       carried[name] = (prev.findings || []).filter((f) => !seen.has(findingFile(cwd, f.file))).map((f) => ({ ...f, carriedFrom: delta.base }));
     }
   }
@@ -1830,7 +1782,15 @@ function record(cwd, stage, result, { planFile = '', pluginRoot = PLUGIN_ROOT } 
   const general = (stage === 'review' && Array.isArray(lane.general) ? lane.general : [])
     .map((f, index) => ({ index, f, kept: identified(f) }))
     .filter((x) => blocking(x.f));
-  if (general.length > 0) writeJson(reviewedRange ? rangeEvidenceFile(cwd, hash, GENERAL) : evidenceFile(cwd, stage, GENERAL), { stage, name: GENERAL, at, hash, ...(reviewedRange ? { range: reviewedRange } : {}), findings: general.map((x) => x.kept) });
+  const answered = Array.isArray(lane.generalRan) ? lane.generalRan : [];
+  if (stage === 'review' && (general.length > 0 || answered.length > 0)) {
+    const file = reviewedRange ? rangeEvidenceFile(cwd, hash, GENERAL) : evidenceFile(cwd, stage, GENERAL);
+    const earlier = readJson(file);
+    // A lens that was not asked, or returned nothing, may be the only one that finds its earlier blocker, so that stays.
+    const kept = earlier && earlier.hash === hash && Array.isArray(earlier.findings) ? earlier.findings.filter((f) => !answered.includes(f.expert)) : [];
+    const findings = [...new Map([...kept, ...general.map((x) => x.kept)].map((f) => [f.id, f])).values()];
+    writeJson(file, { stage, name: GENERAL, at, hash, ...(reviewedRange ? { range: reviewedRange } : {}), findings });
+  }
   const generalAnswers = general.map(({ index, f, kept }) => ({ index, id: kept.id, file: f.file, line: f.line, ...(waivers[kept.id] ? { reason: waivers[kept.id].reason } : {}) }));
   const basisProblems = found.filter((f) => f.basisCheck && f.basisCheck !== 'ok').map((f) => `${f.id} ${f.expert} ${f.file}:${f.line}: basis ${f.basis ? `"${f.basis}"` : '(none)'} is ${f.basisCheck}`);
   const concerns = stage === 'review' ? (Array.isArray(lane.concerns) ? lane.concerns.filter((c) => c && (lane.ran || []).includes(c.expert)) : []) : [];
@@ -1927,10 +1887,9 @@ function testsPart(cwd, planFile, changes, options) {
     // The plan cannot be read, so the test command is unknown. The confirmation item says so too.
     return { command: '', script: options.script || '', unreadable: `the plan could not be read (${err.code || err.message})` };
   }
-  // No command to run the full suite with: a commit that needs a full run is refused (owner decision, 2026-11-13); one that
-  // needs none (documentation only, nothing to commit) still comes back with its skip.
-  // 5.2.0: a card of the unattended run is committed on a passing run of its related tests; the run makes the full run
-  // one time after all the cards.
+  // No command to run the full suite with: a commit that needs a full run is refused; one that needs none
+  // (documentation only, nothing to commit) still comes back with its skip.
+  // A card of the unattended run is committed on a passing run of its related tests; the run makes the full run once, after all the cards.
   const atEnd = options.fullAtEnd ? { fullAtEnd: true, related: readRelatedRecord(cwd) } : {};
   const own = options.run ? atEnd : { ...atEnd, ...handTests(cwd, String(command || ''), planFile) };
   if (!command) return { command: '', noCommand: true, script: options.script || '', ...own, ...testsEvidence(cwd, changes, planFile) };
@@ -2100,13 +2059,7 @@ function assemblePhase(pluginRoot, phaseName) {
 function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], merges = [] } = {}) {
   const src = path.join(pluginRoot, 'phases', `${phaseName}.js`);
   if (!/^[a-z]+$/.test(phaseName) || !fs.existsSync(src)) throw new Error(`no phase script phases/${phaseName}.js`);
-  const readJson = (p) => {
-    try {
-      return JSON.parse(fs.readFileSync(path.resolve(cwd, p), 'utf8').replace(/^﻿/, ''));
-    } catch (err) {
-      throw new Error(`${p} is not readable JSON (${err.message})`);
-    }
-  };
+  const readJson = (p) => readJsonFile(cwd, p);
   const args = { expertsDir: path.join(pluginRoot, 'experts') };
   for (const p of merges) {
     const v = readJson(p);
@@ -2123,27 +2076,24 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${argsFile} must hold a JSON object`);
     Object.assign(args, v);
   }
-  // 4.1.1: the build's rounds run the related tests and one full run at green, through the
-  // plugin's verify.js, when the plan names its test_command. Chosen here, in code, so a model
-  // never types the path (and a Windows path never reaches a JSON string with bare backslashes).
-  // 4.2.0: the model for the agents that only search and read (plan readers, harvest gatherers).
-  // 5.2.0: the tests phase writes one section for each card of the plan.
+  // The tests phase writes one section for each card of the plan.
   if (phaseName === 'tests' && typeof args.plan === 'string' && args.cards === undefined) {
     try {
       args.cards = require('./cards.js').parseCards(fs.readFileSync(path.resolve(cwd, args.plan), 'utf8')).map((c) => ({ name: c.name, title: c.title || '' }));
     } catch {}
   }
+  // The model for the agents that only search and read (plan readers, harvest gatherers).
   if (phaseName === 'plan' || phaseName === 'harvest') {
     const reader = process.env.ULTIMATE_WORKFLOW_READER_MODEL;
     if (typeof reader === 'string' && reader.trim()) args.readerModel = reader.trim();
     else delete args.readerModel;
   }
-  // The model for the build's test writer and implementer (PLAN-run-records.md, W1). A value
-  // in the arguments file wins; the environment only fills in when there is none.
-  if (phaseName === 'build') {
-    const impl = process.env.ULTIMATE_WORKFLOW_BUILD_MODEL;
-    if (args.implementerModel === undefined && typeof impl === 'string' && impl.trim()) args.implementerModel = impl.trim();
-  }
+  // A model named in the arguments file wins; the environment only fills in when there is none.
+  const modelFromEnv = (envName, key) => {
+    const v = process.env[envName];
+    if (args[key] === undefined && typeof v === 'string' && v.trim()) args[key] = v.trim();
+  };
+  if (phaseName === 'build') modelFromEnv('ULTIMATE_WORKFLOW_BUILD_MODEL', 'implementerModel');
   if (typeof args.plan === 'string') {
     try {
       stateLib.setActivePlan(cwd, args.plan);
@@ -2153,19 +2103,17 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
   // The command that runs the autopilot steps, with the path written in here so no model types it.
   if (phaseName === 'harvest') args.cli = `node "${path.join(pluginRoot, 'experts', 'experts.js').replace(/\\/g, '/')}"`;
   if (phaseName === 'build' || phaseName === 'run') {
-    const impl = process.env.ULTIMATE_WORKFLOW_BUILD_MODEL;
-    if (phaseName === 'run' && args.implementerModel === undefined && typeof impl === 'string' && impl.trim()) args.implementerModel = impl.trim();
-    const runner = process.env.ULTIMATE_WORKFLOW_RUNNER_MODEL;
-    if (phaseName === 'run' && args.runnerModel === undefined && typeof runner === 'string' && runner.trim()) args.runnerModel = runner.trim();
+    if (phaseName === 'run') {
+      modelFromEnv('ULTIMATE_WORKFLOW_BUILD_MODEL', 'implementerModel');
+      modelFromEnv('ULTIMATE_WORKFLOW_RUNNER_MODEL', 'runnerModel');
+    }
     delete args.verify;
     let planRel = typeof args.plan === 'string' ? args.plan : '';
     let data = {};
     try {
       if (planRel) data = stateLib.parseFrontMatter(fs.readFileSync(path.resolve(cwd, planRel), 'utf8')).data;
     } catch {}
-    // Arguments that name no plan (a build started with only a command, as in the re-wash) used to
-    // get no verify command at all, so the build's closing full run never happened. The active plan
-    // is the one the gates already follow.
+    // Arguments that name no plan: the active plan is the one the gates already follow.
     if (!planRel) {
       try {
         const active = stateLib.readState(cwd);
@@ -2175,6 +2123,8 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
         }
       } catch {}
     }
+    // The build's rounds run the related tests and one full run at green, through the plugin's verify.js. The
+    // path is chosen here so a model never types it (a Windows path would reach JSON with bare backslashes).
     if (data.test_command) {
       const fwd = (p) => p.replace(/\\/g, '/');
       args.verify = `node "${fwd(path.join(pluginRoot, 'hooks', 'verify.js'))}" --plan "${fwd(planRel)}"`;
@@ -2208,7 +2158,7 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
 
 /**
  * What the autopilot run's script needs, worked out here because the script can read nothing
- * (PLAN-autopilot.md, W1). For each card of the plan: its fields, its context pack and preflight
+ * For each card of the plan: its fields, its context pack and preflight
  * (`pack`), its build briefs and the review skills of the experts that may check it, both chosen
  * from the card's planned files and text (the card's diff does not exist yet), and the experts it is
  * held to. Skill texts go once into `skillTexts`; cards name them. `args` holds plan, feature and
@@ -2281,7 +2231,6 @@ function runArgs(pluginRoot, cwd, args) {
     available,
     planExperts,
     protocol: protocolText(pluginRoot),
-    planBriefs: briefs(pluginRoot, { planText }).briefs.map((x) => ({ name: x.name, text: x.text, skills: keep(x.skills || []) })),
     cli: `node "${fwdPath(path.join(pluginRoot, 'experts', 'experts.js'))}"`,
     command: stateLib.parseFrontMatter(planText).data.test_command || '',
   };
@@ -2305,23 +2254,10 @@ function cardAdd(o) {
     if (outside.length > 0) throw new Error(`${outside.join(', ')} is not in the plan's experts [${inPlan.experts.join(', ')}]. A card can only narrow the plan's list; add them to the plan first with select.`);
     cardExperts = names;
   }
-  // Text an agent wrote (a finding's file, a title, the carried items) comes in through a file, never the command line.
-  const fromFile = (f) => fs.readFileSync(path.resolve(o.cwd, f), 'utf8').trim();
-  if (o.titleFile) o.title = fromFile(o.titleFile);
-  if (o.pathsFile) o.paths = fromFile(o.pathsFile);
-  const carried = String(o.carriedFile ? fs.readFileSync(path.resolve(o.cwd, o.carriedFile), 'utf8') : o.carried || '').split(';').map((s) => s.trim()).filter(Boolean);
-  let name = o.name;
-  if (o.freeName) {
-    // The same request twice (a replayed step) returns the card it added, not a second one.
-    const again = runRules.reusableCard(cardsLib.parseCards(text), o.name, o.title, carried);
-    if (again) return { ok: true, plan: o.plan, card: again };
-    const free = runRules.freeName(o.name, (n) => cardsLib.findCard(text, n) !== null);
-    if (!free.ok) throw new Error(free.reason);
-    name = free.name;
-  }
+  const carried = String(o.carried || '').split(';').map((s) => s.trim()).filter(Boolean);
   const next = cardsLib.addCard(text, {
     experts: cardExperts,
-    name,
+    name: o.name,
     title: o.title,
     // Reviewers and builds often name files by absolute path; one inside the project is taken as
     // relative to it. One outside it still reaches addCard's refusal unchanged.
@@ -2336,7 +2272,7 @@ function cardAdd(o) {
     depends: String(o.depends || '').split(',').map((s) => s.trim()).filter(Boolean),
   });
   fs.writeFileSync(file, next);
-  return { ok: true, plan: o.plan, card: cardsLib.findCard(next, name) };
+  return { ok: true, plan: o.plan, card: cardsLib.findCard(next, o.name) };
 }
 
 // ---- command line ----
@@ -2345,6 +2281,15 @@ function fail(message) {
   process.stderr.write(`experts.js: ${message}\n`);
   process.exit(2);
 }
+
+// Each flag sets one option: a flag with a value, or a switch (`--append`).
+const VALUE_FLAGS = {
+  '--plan': 'plan', '--stage': 'stage', '--id': 'id', '--reason': 'reason', '--range': 'range', '--plugin-root': 'pluginRoot', '--cwd': 'cwd',
+  '--phase': 'phase', '--section': 'section', '--card': 'card', '--name': 'name', '--title': 'title', '--paths': 'paths', '--carried': 'carried',
+  '--depends': 'depends', '--experts': 'experts', '--result': 'result', '--field': 'field', '--out': 'out', '--confirm': 'confirm', '--from': 'from',
+  '--replace-section': 'replaceSection', '--from-heads': 'fromHeads', '--args-file': 'argsFile',
+};
+const SWITCH_FLAGS = { '--append': 'append', '--replace': 'replace', '--delta': 'delta' };
 
 function parseArgs(argv) {
   const o = { cmd: argv[0], plan: '', add: null, stage: '', id: '', reason: '', range: 'working', pluginRoot: PLUGIN_ROOT, cwd: process.cwd(), phase: '', argsFile: '', files: [], merges: [], section: '', delta: false };
@@ -2355,39 +2300,10 @@ function parseArgs(argv) {
       if (v === undefined) fail(`${a} needs a value`);
       return v;
     };
-    if (a === '--plan') o.plan = need();
+    if (Object.hasOwn(VALUE_FLAGS, a)) o[VALUE_FLAGS[a]] = need();
+    else if (Object.hasOwn(SWITCH_FLAGS, a)) o[SWITCH_FLAGS[a]] = true;
     else if (a === '--add') o.add = need().split(',').map((s) => s.trim()).filter(Boolean);
-    else if (a === '--stage') o.stage = need();
-    else if (a === '--id') o.id = need();
-    else if (a === '--reason') o.reason = need();
-    else if (a === '--range') o.range = need();
-    else if (a === '--plugin-root') o.pluginRoot = need();
-    else if (a === '--cwd') o.cwd = need();
-    else if (a === '--phase') o.phase = need();
-    else if (a === '--section') o.section = need();
-    else if (a === '--card') o.card = need();
-    else if (a === '--name') o.name = need();
-    else if (a === '--title') o.title = need();
-    else if (a === '--paths') o.paths = need();
-    else if (a === '--carried') o.carried = need();
-    else if (a === '--carried-file') o.carriedFile = need();
-    else if (a === '--title-file') o.titleFile = need();
-    else if (a === '--paths-file') o.pathsFile = need();
-    else if (a === '--depends') o.depends = need();
-    else if (a === '--experts') o.experts = need();
-    else if (a === '--free-name') o.freeName = true;
-    else if (a === '--result') o.result = need();
-    else if (a === '--field') o.field = need();
-    else if (a === '--out') o.out = need();
-    else if (a === '--confirm') o.confirm = need();
-    else if (a === '--from') o.from = need();
-    else if (a === '--append') o.append = true;
-    else if (a === '--replace-section') o.replaceSection = need();
-    else if (a === '--replace') o.replace = true;
-    else if (a === '--delta') o.delta = true;
     else if (a === '--feature' && argv[0] === 'prepare') o.feature = need();
-    else if (a === '--from-heads') o.fromHeads = need();
-    else if (a === '--args-file') o.argsFile = need();
     else if (a === '--file') o.files.push(need());
     else if (a === '--merge') o.merges.push(need());
     else fail(`unknown argument: ${a}`);
@@ -2397,44 +2313,30 @@ function parseArgs(argv) {
 
 function main(argv) {
   const out = (v) => process.stdout.write(`${JSON.stringify(v)}\n`);
-  if (argv[0] === 'usage') {
+  // One JSON line, a refusal included, and exit 1 when not ok: an agent does not see the exit code.
+  const verdictOut = (v) => {
+    out(v);
+    if (!v.ok) process.exitCode = 1;
+  };
+  // Subcommands that live in their own module: usage, ledger, links, memory (index|check|migrate).
+  const forwarded = {
+    usage: () => require('./usage.js').cli(argv.slice(1), process.cwd(), out, fail),
+    ledger: () => require('./ledger.js').cli(argv.slice(1), process.cwd(), out, fail),
+    links: () => (process.exitCode = require('../lib/links.js').cli(argv.slice(1), process.cwd(), (s) => process.stdout.write(s), fail)),
+    memory: () => (process.exitCode = require('../lib/memory.js').cli(argv.slice(1), process.cwd(), (s) => process.stdout.write(s), fail)),
+  };
+  if (Object.hasOwn(forwarded, argv[0])) {
     try {
-      return require('./usage.js').cli(argv.slice(1), process.cwd(), out, fail);
+      forwarded[argv[0]]();
+      return undefined;
     } catch (err) {
       return fail(err.message);
     }
   }
-  if (argv[0] === 'ledger') {
-    try {
-      return require('./ledger.js').cli(argv.slice(1), process.cwd(), out, fail);
-    } catch (err) {
-      return fail(err.message);
-    }
-  }
-  // The link check for the entry and memory files.
-  if (argv[0] === 'links') {
-    try {
-      process.exitCode = require('../lib/links.js').cli(argv.slice(1), process.cwd(), (s) => process.stdout.write(s), fail);
-      return;
-    } catch (err) {
-      return fail(err.message);
-    }
-  }
-  // The topical headers and the generated index in memory.md: memory index|check|migrate.
-  if (argv[0] === 'memory') {
-    try {
-      process.exitCode = require('../lib/memory.js').cli(argv.slice(1), process.cwd(), (s) => process.stdout.write(s), fail);
-      return;
-    } catch (err) {
-      return fail(err.message);
-    }
-  }
-  // The autopilot run's card steps (4.7.0): pack, handoff, park, unpark, journal, card-commit, ...
+  // The autopilot run's card steps: pack, handoff, park, unpark, journal, card-commit, ...
   if (require('./autopilot.js').COMMANDS.includes(argv[0])) {
     try {
-      // 5.2.0: a step agent that had changed into a card's folder under .ultimate-workflow ran `journal add` there, and
-      // the step's path, which is relative to the project, was looked for under that folder (ENOENT, four times in two
-      // days; the card's journal lines were lost).
+      // A step agent may have changed into a card's folder under .ultimate-workflow; its paths are relative to the project.
       const here = process.cwd();
       const inRunFolder = here.split(path.sep).indexOf('.ultimate-workflow');
       return require('./autopilot.js').cli(argv, inRunFolder > 0 ? here.split(path.sep).slice(0, inRunFolder).join(path.sep) : here, out, fail);
@@ -2443,7 +2345,7 @@ function main(argv) {
     }
   }
   const o = parseArgs(argv);
-  // The gates follow the plan the commands work on (4.1.2): record it whenever one is named.
+  // The gates follow the plan the commands work on: record it whenever one is named.
   if (o.plan) {
     try {
       stateLib.setActivePlan(process.cwd(), o.plan);
@@ -2563,29 +2465,11 @@ function main(argv) {
       return;
     }
     if (o.cmd === 'tests-check') {
-      // One JSON line, a refusal included, and exit 1 when not ok: an agent does not see the exit code.
       const planText = fs.readFileSync(path.resolve(o.cwd, needPlan()), 'utf8');
-      const readFile = (rel) => {
-        try {
-          return fs.readFileSync(path.resolve(o.cwd, rel), 'utf8');
-        } catch (err) {
-          if (err.code === 'ENOENT') return null;
-          throw err;
-        }
-      };
-      const verdict = require('./needs.js').testsCheck(planText, { readFile, makeRegExp: globToRegExp });
-      out(verdict);
-      if (!verdict.ok) process.exitCode = 1;
-      return undefined;
+      return verdictOut(require('./needs.js').testsCheck(planText, { readFile: readerIn(o.cwd) }));
     }
-    if (o.cmd === 'code-confirm') {
-      // One JSON line, a refusal included, and exit 1 when not ok: an agent does not see the exit code.
-      const answer = codeConfirm(o.cwd, { plan: needPlan(), result: o.result });
-      out(answer);
-      if (!answer.ok) process.exitCode = 1;
-      return undefined;
-    }
-    // A card is never held for a file outside its paths (5.3.0), so there is nothing to name; kept so an old script still runs.
+    if (o.cmd === 'code-confirm') return verdictOut(codeConfirm(o.cwd, { plan: needPlan(), result: o.result }));
+    // A card is never held for a file outside its paths, so there is nothing to name; kept so an old script still runs.
     if (o.cmd === 'scope') return out({ ok: true, card: o.card, outOfScope: [] });
     if (o.cmd === 'use') {
       if (!o.plan) return fail('use needs --plan <plan file>');
@@ -2593,18 +2477,13 @@ function main(argv) {
       return out({ ok: true, plan: o.plan });
     }
     if (o.cmd === 'check' && o.range && o.range !== 'working') {
-      const verdict = rangeCheck(o.cwd, o.range, o.pluginRoot);
-      out(verdict);
-      if (!verdict.ok) process.exit(1);
-      return undefined;
+      return verdictOut(rangeCheck(o.cwd, o.range, o.pluginRoot));
     }
     if (o.cmd === 'check') {
       const evidence = commitEvidence(o.cwd, o.plan, o.pluginRoot, o.plan ? { stage: 'feature', script: verifyScript(o.pluginRoot) } : {});
       const verdict = gates.commitGate(evidence);
       const extra = { ...(verdict.notices ? { notices: verdict.notices } : {}), ...(verdict.warnings ? { warnings: verdict.warnings } : {}) };
-      out(verdict.allow ? { ok: true, ...(verdict.outcome ? { outcome: verdict.outcome, why: verdict.why } : {}), ...extra } : { ok: false, reason: verdict.reason, open: evidence.open || [], missing: verdict.missing || [], ...extra });
-      if (!verdict.allow) process.exit(1);
-      return undefined;
+      return verdictOut(verdict.allow ? { ok: true, ...(verdict.outcome ? { outcome: verdict.outcome, why: verdict.why } : {}), ...extra } : { ok: false, reason: verdict.reason, open: evidence.open || [], missing: verdict.missing || [], ...extra });
     }
   } catch (err) {
     fail(err.message);
@@ -2645,7 +2524,6 @@ module.exports = {
   planSkills,
   testsSkills,
   ALWAYS_STAGES,
-  expertsFor,
   mergeAdd,
   readExperts,
   effectiveExperts,

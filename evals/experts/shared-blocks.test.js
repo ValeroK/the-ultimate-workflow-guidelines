@@ -38,7 +38,7 @@ const countOf = (text, needle) => text.split(needle).length - 1;
 const sections = experts.sharedSections(PLUGIN);
 
 test('shared block: lib/phase-shared.js is read by experts.js and holds every section the phases name', () => {
-  assert.deepStrictEqual(Object.keys(sections).sort(), ['agent-names', 'blocking-finding','build-loop', 'build-model', 'core-lenses', 'cover-rule', 'experts-check', 'harvest-proposals', 'hold-words', 'lane-helpers', 'plan-structure', 'read-first', 'reader-model', 'recheck', 'review-core', 'review-range', 'selection', 'small-question']);
+  assert.deepStrictEqual(Object.keys(sections).sort(), ['agent-names', 'blocking-finding','build-loop', 'build-model', 'core-lenses', 'cover-rule', 'experts-check', 'harvest-proposals', 'hold-words', 'lane-helpers', 'plan-structure', 'protocol-text', 'read-first', 'reader-model', 'recheck', 'review-core', 'review-range', 'selection', 'skills-for', 'small-question']);
   for (const f of fs.readdirSync(path.join(PLUGIN, 'phases')).filter((x) => x.endsWith('.js'))) {
     const text = fs.readFileSync(path.join(PLUGIN, 'phases', f), 'utf8');
     for (const m of text.matchAll(/^[ \t]*\/\/ @shared ([a-z-]+)/gm)) assert.ok(m[1] in sections, `${f} names ${m[1]}`);
@@ -137,7 +137,7 @@ test('cover rule: the run\'s shared cover rule and cards.covers give the same an
   const prefixed = table.filter(([, file]) => file.startsWith('demo:')).map(([globs, file]) => covers(globs, file));
   assert.ok(prefixed.includes(true) && prefixed.includes(false));
   assert.strictEqual(covers(['**/*.js'], 'demo:src/a.js'), false, 'a main path never covers a file of another repository');
-  for (const [globs, file] of table) assert.strictEqual(covers(globs, file), cards.covers(globs, file, experts.globToRegExp), `${JSON.stringify(globs)} vs ${file}`);
+  for (const [globs, file] of table) assert.strictEqual(covers(globs, file), cards.covers(globs, file), `${JSON.stringify(globs)} vs ${file}`);
 });
 
 // --- PLAN-needs-driven-flow.md, card 4: the scripts use loop-step, run.js has no scope step --------------------------------

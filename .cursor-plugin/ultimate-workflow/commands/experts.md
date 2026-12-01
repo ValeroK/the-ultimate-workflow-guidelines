@@ -7,7 +7,7 @@ argument-hint: "[--plan <plan file>]"
 
 This is the review command with only the domain experts running, which is fast enough to do before every commit. When the commit gate refuses a `git commit` with "Gate G6", this is the command it means; run it without asking the user, then commit again.
 
-**First, when the plan has a `test_command`, run the full tests:** `node "${CLAUDE_PLUGIN_ROOT}/hooks/verify.js" --full --if-stale`. It does nothing, and says so, when a passing full run (the build's last one, for example) already covers these exact changes. **A red result does not block** a commit by hand: show it to the user and go on with the check. The commit then shows a warning. Run the tests before the review, because a test run that rewrites files after the experts have reviewed makes their review stale and costs a whole recheck. Files a test run always rewrites belong in the plan's `volatile_paths`.
+**First, when the plan has a `test_command`, run the full tests:** `node "${CLAUDE_PLUGIN_ROOT}/hooks/verify.js" --full --if-stale`. (`verify.js --override` is only for the user's explicit instruction to override the full test check; never run it on your own.) It does nothing, and says so, when a passing full run (the build's last one, for example) already covers these exact changes. **A red result does not block** a commit by hand: show it to the user and go on with the check. The commit then shows a warning. Run the tests before the review, because a test run that rewrites files after the experts have reviewed makes their review stale and costs a whole recheck. Files a test run always rewrites belong in the plan's `volatile_paths`.
 
 Then read `${CLAUDE_PLUGIN_ROOT}/commands/review.md` and follow it exactly, with these differences:
 

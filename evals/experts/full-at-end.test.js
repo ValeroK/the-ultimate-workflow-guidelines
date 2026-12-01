@@ -149,7 +149,7 @@ test('the full suite runs one time, after the last card and after the review', a
   assert.ok(at > labels.indexOf('3:commit'), 'after the last card');
   assert.ok(at > labels.indexOf('review:record'), 'after the review, which is recorded first');
   const p = r.prompt('full-suite:run');
-  assert.match(p, /\n1\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full --json\n2\. node "\/p\/experts\/experts\.js" full-record\n?$/);
+  assert.match(p, /\n1\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full --json\n2\. node "\/p\/experts\/experts\.js" full-record --plan "PLAN-f\.md"\n?$/);
   assert.match(p, /can take many minutes[^\n]*wait for it to end/);
   assert.match(p, /do not fix anything they report/);
   assert.equal(result.fullSuite.text, 'Full suite: passed');
@@ -260,7 +260,7 @@ test('G7 for a card of the run: a related run that failed, is older than the cha
 });
 
 test('G7 for a card of the run: a passing full run on these changes counts too (verify chose the full suite)', () => {
-  const g = gates.commitGate(ev({ fullAtEnd: true, related: null, record: { mode: 'full', passed: true, fingerprint: 'h1' } }));
+  const g = gates.commitGate(ev({ fullAtEnd: true, related: null, record: { mode: 'full', passed: true, command: 'npm test', fingerprint: 'h1' } }));
   assert.equal(g.allow, true, g.reason);
 });
 
@@ -851,7 +851,7 @@ test('repos-end 1: the full run is made in each repository that got a commit, an
   const p = r.prompt('full-suite:run');
   assert.match(p, /\n1\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full --json\n2\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --repo demo --full --json\n/);
   assert.match(p, /Run every command one time, each also when an earlier one failed/);
-  assert.match(p, /experts\.js" full-record\n/);
+  assert.match(p, /experts\.js" full-record --plan "PLAN-f\.md"\n/);
   assert.match(p, /experts\.js" full-record --plan "PLAN-f\.md" --repo demo/);
   assert.equal(result.fullSuite.text, 'Full suite: passed');
   assert.deepStrictEqual(result.fullSuite.runs[0].repos, [{ repo: '', passed: true }, { repo: 'demo', passed: true }]);

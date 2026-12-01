@@ -911,7 +911,7 @@ async function fullSuiteCheck(tag, again = false) {
   // One step: the full run (every repository, each also when an earlier one failed), then its record. The verdict is the record verify.js wrote, read by code: what the agent says it saw is not proof.
   const lines = await runSteps(
     `${tag}:run`,
-    [...runs, cliCmd('full-record'), ...elsewhere.map((x) => cliCmd('full-record', '--plan', q(PLAN), '--repo', x.name)), ...(whole ? [prepareAndRecordCmd(RANGE, 'review-final', wholeFile)] : [])],
+    [...runs, cliCmd('full-record', '--plan', q(PLAN)), ...elsewhere.map((x) => cliCmd('full-record', '--plan', q(PLAN), '--repo', x.name)), ...(whole ? [prepareAndRecordCmd(RANGE, 'review-final', wholeFile)] : [])],
     whole ? [{ path: wholeFile, text: JSON.stringify({ ok: true, expertLane: whole }) }] : [],
     'The first commands run the whole test suite of the project and the check command of the plan: each can take many minutes. Give the Bash call its longest timeout, and when the call is moved to the background, wait for it to end and read its output; do not report a command before it has ended. Run every command one time, each also when an earlier one failed.'
   )
@@ -933,6 +933,9 @@ async function fullSuiteCheck(tag, again = false) {
   const output = recs.map((x, i) => (x.passed === true || !x.output ? '' : `${elsewhere.length ? `${where[i]}:\n` : ''}${x.output}`)).filter(Boolean).join('\n')
   const failedIn = recs.map((x, i) => (x.passed === true ? null : i === 0 ? '' : elsewhere[i - 1].name)).filter((x) => x !== null)
   entry.passed = failedIn.length === 0
+  // The user's override is for commits by hand: the run never counts it, and the report says it found one.
+  const ignored = recs.map((x, i) => (x && x.ignoredOverride ? `${elsewhere.length ? `${where[i]}: ` : ''}${x.ignoredOverride}` : '')).filter(Boolean)
+  if (ignored.length > 0) entry.ignoredOverride = ignored
   if (elsewhere.length > 0) entry.repos = recs.map((x, i) => ({ repo: i === 0 ? '' : elsewhere[i - 1].name, passed: x.passed === true }))
   recs.forEach((x) => noteHeld(x && x.held))
   if (entry.passed && uncommittedEdits.size > 0) {
@@ -1437,13 +1440,15 @@ await tellStop()
 const unstable = [...new Set(fullSuite.runs.flatMap((x) => x.unstable || []))]
 const unstableText = unstable.length > 0 ? `. UNSTABLE: failed one time and passed the next, nothing was changed for it: ${unstable.join('; ')}` : ''
 const lastFull = fullSuite.runs[fullSuite.runs.length - 1]
-const fullSuiteText = !VERIFY
+const ignoredText = [...new Set(fullSuite.runs.flatMap((x) => x.ignoredOverride || []))]
+const fullSuiteText = (!VERIFY
   ? 'Full suite: not run by the run (the plan has no test_command)'
   : !lastFull
     ? 'Full suite: not run (no card was committed in this run, or the run stopped)'
     : lastFull.passed
       ? `Full suite: passed${fixCounts['full-fix'] ? ` after ${fixCounts['full-fix']} fix round${fixCounts['full-fix'] === 1 ? '' : 's'}` : ''}${unstableText}`
-      : `FULL SUITE NOT GREEN: ${lastFull.reason || `${lastFull.failures.length} failing test(s)`}`
+      : `FULL SUITE NOT GREEN: ${lastFull.reason || `${lastFull.failures.length} failing test(s)`}`) +
+  (ignoredText.length > 0 ? `. An override was found and ignored: the run needs a passing full run (${ignoredText.join('; ')})` : '')
 // The tests the run corrected, said plainly: the user reads each one in the report.
 const passedFirstText = passedFirst.length > 0 ? ` VERIFY TESTS PASSED ON FIRST RUN (nothing proved they can fail): ${passedFirst.map((c) => `card ${c.card} (${c.tests.join('; ')})`).join('; ')}. Read them before you merge.` : ''
 const correctedText = testCorrections.length > 0 ? ` TESTS CORRECTED BY THE RUN: ${testCorrections.map((c) => `card ${c.card} (${c.citedPlan ? 'corrected by the code round, each with a plan line: ' : c.byCodeRound ? 'changed by the code round: ' : ''}${c.corrected.map((t) => `${t.verdict === 'removed' ? 'removed ' : t.verdict === 'agrees with the plan' ? 'kept ' : ''}${t.test}${t.planReference ? `, plan: ${t.planReference}` : ''}`).join('; ') || 'see its decisions'}${(c.counted || []).length > 0 ? `; counted: ${c.counted.join(', ')}` : ''})`).join('; ')}. Read them before you merge.` : ''

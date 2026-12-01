@@ -1040,3 +1040,54 @@ test('rule 7: the proof of the run folder reads the branch of that folder, not o
   const r = autopilot.runStart(s.main.dir, { plan: 'PLAN-f.md', feature: 'f', resume: true });
   assert.ok(r.ok === true && r.saved && /^uw\/saved\/f-/.test(r.saved.branch), JSON.stringify(r));
 });
+
+// ---- 5.5.1, card 2: one safe writer of the run's records (F5, F6) ---------------------------------------------------
+
+test('rule 7: a damaged record of the saved work stops the restart, is not written over, and nothing is saved or changed', () => {
+  const s = runFolder();
+  s.main.write('src/a.js', source(2));
+  const record = '.ultimate-workflow/run/f/saved.json';
+  s.main.write(record, '[{"branch": "uw/saved/f-1", "files"');
+  const r = s.world.cli(RESUME);
+  assert.deepStrictEqual([r.status !== 0, r.json.ok, r.json.needs], [true, false, 'unsafe-save'], said(r));
+  assert.match(r.json.reason, /\.ultimate-workflow\/run\/f\/saved\.json is damaged/);
+  assert.strictEqual(s.main.read(record), '[{"branch": "uw/saved/f-1", "files"', 'the damaged record is untouched');
+  assert.deepStrictEqual(savedBranches(s.main), [], 'no side branch is written');
+  assert.strictEqual(s.main.read('src/a.js'), source(2), 'the work stays in the folder');
+});
+
+test('drop-card: a damaged dropped.json stops the drop before the plan changes', () => {
+  const s = runFolder();
+  const record = '.ultimate-workflow/run/f/dropped.json';
+  s.main.write(record, '{"not": "a list"}');
+  const plan = s.main.read('PLAN-f.md');
+  const head = s.main.head();
+  const r = s.world.cli(['drop-card', '--plan', 'PLAN-f.md', '--card', 'a', '--feature', 'f']);
+  assert.strictEqual(r.json && r.json.ok, false, said(r));
+  assert.match(r.json.reason, /\.ultimate-workflow\/run\/f\/dropped\.json is damaged \(it holds no list\)/);
+  assert.match(r.json.reason, /the plan is unchanged/);
+  assert.strictEqual(s.main.read('PLAN-f.md'), plan, 'the plan is unchanged');
+  assert.strictEqual(s.main.head(), head, 'nothing is committed');
+  assert.strictEqual(s.main.read(record), '{"not": "a list"}');
+});
+
+// ---- 5.5.1, card 3: each card keeps its own restore note ------------------------------------------------------------
+
+test('records: two cards that each restore the same record keep a note each, through to the report', () => {
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  const records = require(path.join(h.PLUGIN, 'lib', 'records.js'));
+  const true_ = baselineOf(s.main);
+  for (const card of ['a', 'b']) {
+    s.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [] }));
+    assert.deepStrictEqual(records.guard(s.main.dir, { card }).map((n) => n.card), [card]);
+    assert.deepStrictEqual(baselineOf(s.main), true_);
+  }
+  // The same card again adds no second note.
+  s.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [] }));
+  records.guard(s.main.dir, { card: 'b' });
+  const notes = JSON.parse(s.main.read('.ultimate-workflow/run/f/records-restored.json'));
+  assert.deepStrictEqual(notes.map((n) => n.card), ['a', 'b']);
+  const report = reportNow(s);
+  for (const card of ['a', 'b']) assert.match(report, new RegExp(`^- card ${card}: an agent changed the record of old failures \\(baseline\\.json\\); code restored it$`, 'm'));
+});

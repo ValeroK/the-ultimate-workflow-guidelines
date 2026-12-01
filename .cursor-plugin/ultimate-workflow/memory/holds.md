@@ -36,7 +36,7 @@ updated: 2026-11-26
 | 4 | Code confirms the tests. Only a big question goes to the user. |
 | 5 | No size check of plan claims. A test covers a size goal. The agent repairs missing build input. |
 | 6 | Setup questions stay: the main repository, replacing a plan file, each bootstrap document. |
-| 33 | The plan can name a check command (`check_command:`: lint, format, types). The user confirms it as a command the run executes. Code runs it with each full test run. In a run, a failure goes to the repair of the full run, and the run is never ready while it fails. By hand it is a warning (rule 28). A command that failed before the work is recorded and does not block; the report says that its new errors are not seen. A command that cannot run stops the start of the run. |
+| 33 | The plan can name a check command (`check_command:`: lint, format, types). The user confirms it as a command the run executes. Code runs it with each full test run, and a full run counts only when it ran this command (rule 28). In a run, a failure goes to the repair of the full run, and the run is never ready while it fails. By hand it is a warning (rule 28). A command that failed before the work is recorded and does not block; the report says that its new errors are not seen. A command that cannot run stops the start of the run. |
 
 ## Start of a run
 
@@ -79,7 +79,7 @@ updated: 2026-11-26
 
 | # | Rule |
 |---|---|
-| 28 | By hand, a missing or old full test result is a warning. Run commits still need tests (rule 24). |
+| 28 | One check decides whether a full test run covers the changes. It counts only a passing run of the plan's test command, and of its check command when it has one, on the same tree. By hand, a missing or old full test result is a warning. Run commits still need tests (rule 24). By an explicit instruction the user may override the check for one tree, for a commit by hand only; the override is recorded and the commit check says so. A run never counts an override: it needs a passing full run, and its report notes an override it found. |
 | 29 | By hand, a commit needs an expert review of the exact changes. |
 | 30 | Only a finding with high confidence and high severity blocks. The agent can repair it without a question; it asks only to leave it open. It repairs or lists the others. |
 | 31 | The memory check never stops. Rebuild an old index, in a run and by hand. Warn about what cannot be repaired. |
@@ -102,3 +102,4 @@ Rules 11, 12 and 13 together let a build weaken a test until it passes. The repo
 - **Run folder:** in Claude Code a plan of one repository runs under `.claude/worktrees/` of the main checkout. A tool that looks in parent folders (Node package lookup, some lint and type settings) can then read files or installed packages of the main checkout, so a missing `setup:` step may not show. A tool of the main checkout that reads hidden folders can see the run's files. Delete a finished run folder with `git worktree remove`. A run can also work in the folder of the plan on its new branch, when the user chooses it at the first start: then `run-start` switches that folder to `uw/run/<feature>`, a stop can leave it there, and a resume with uncommitted work there stops. Code sees uncommitted files and an active run, not another agent that left no record: the user decides.
 - **Rule 33:** a check has no failure names. So an old failing check excuses the whole command, and a repeat is counted as unreadable under rule 11. `check --range` reads the expert review only: it runs no check and no test. With a check command in the plan, a test command that you type directly records no passing full run: run `verify.js --full`. A run start tries the check command also when it keeps the record of the old tests.
 - **Rules 28 to 31:** a commit by hand is not checked when no plan is open, or several are open and none is chosen. The hook does not see every commit that a script builds at run time.
+- **Rule 28:** only the main session runs the override (`verify.js --override --reason "<the user's words>"`), on the user's explicit instruction, and it refuses while a run is active in the folder. A run never counts an override. Code cannot tell who typed the command, so by hand an agent that sets out to cheat can still run it or write its record.

@@ -35,6 +35,7 @@ const { setFrontLine } = stateLib;
 const runRules = require('../lib/run-rules.js');
 const confirmLib = require('../lib/confirm.js');
 const { rowOf } = require('../lib/holds.js');
+const { fullRunCovers, OVERRIDE_FILE } = require('../lib/coverage.js');
 const { blocking } = require('../lib/blocking.js');
 const { globToRegExp } = require('./cards.js');
 const { basisKind, basisSkill, readJsonFile } = require('./ledger.js');
@@ -1856,6 +1857,36 @@ function readFullRecord(cwd) {
   }
 }
 
+/** The user's override of the full-run check (verify.js --override), or null. */
+function readOverride(cwd) {
+  try {
+    const o = JSON.parse(fs.readFileSync(path.join(cwd, '.ultimate-workflow', OVERRIDE_FILE), 'utf8'));
+    return o && typeof o === 'object' ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The commit `cwd` is at, or '' when git cannot say (a repository with no commit yet). */
+function headOf(cwd) {
+  try {
+    return git(cwd, ['rev-parse', 'HEAD']).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** The test and check commands of a plan (the pointed plan when none is given), `repo` for another repository's keys. */
+function planCommands(cwd, planFile = '', repo = '') {
+  let data = {};
+  try {
+    const file = planFile ? path.resolve(cwd, planFile) : stateLib.readState(cwd).file;
+    data = file ? stateLib.parseFrontMatter(fs.readFileSync(path.resolve(cwd, file), 'utf8')).data : {};
+  } catch {}
+  const key = (k) => (repo ? `${k}@${repo}` : k);
+  return { test: String(data[key('test_command')] || '').trim(), check: String(data[key('check_command')] || '').trim() };
+}
+
 /** The last run of the related tests (hooks/verify.js recordRelated), or null. Read only for a card of the unattended run. */
 function readRelatedRecord(cwd) {
   try {
@@ -1873,12 +1904,20 @@ function readRelatedRecord(cwd) {
  * commit, not on its combined diff (which is empty for a clean merge whose tree was never tested).
  * `planFile` makes the fingerprint use that plan's volatile_paths, not the pointed plan's.
  */
-function testsEvidence(cwd, changes = workingChanges(cwd), planFile = '') {
+function testsEvidence(cwd, changes = workingChanges(cwd), planFile = '', commands = null, { run = false } = {}) {
   const { ALWAYS_FULL } = require('../hooks/lib/selection.js');
   const onlyDocs = (files) => files.every((f) => gates.isDocPath(f) && !ALWAYS_FULL.some((re) => re.test(f)));
   const withRecord = () => {
     const { record, problem } = readFullRecord(cwd);
-    return { hash: testFingerprint(cwd, planFile), record, ...(problem ? { problem } : {}) };
+    const hash = testFingerprint(cwd, planFile);
+    const head = headOf(cwd);
+    const found = readOverride(cwd);
+    const own = commands || planCommands(cwd, planFile);
+    // The override is for commits by hand only: the unattended run never counts it, and says that it found one.
+    const override = run ? null : found;
+    const coverage = fullRunCovers({ record, problem, hash, head, testCommand: own.test, checkCommand: own.check, override });
+    const ignored = run && found ? fullRunCovers({ hash, head, testCommand: own.test, override: found }).overridden : '';
+    return { hash, head, record, ...(problem ? { problem } : {}), ...(override ? { override } : {}), ...(ignored ? { ignoredOverride: ignored } : {}), coverage };
   };
   if (changes.merge) {
     const m = changes.merge;
@@ -1896,8 +1935,11 @@ function testsEvidence(cwd, changes = workingChanges(cwd), planFile = '') {
 function testsPart(cwd, planFile, changes, options) {
   if (options.stage !== 'feature' || !planFile) return undefined;
   let command;
+  let check;
   try {
-    command = stateLib.parseFrontMatter(fs.readFileSync(path.resolve(cwd, planFile), 'utf8')).data.test_command;
+    const data = stateLib.parseFrontMatter(fs.readFileSync(path.resolve(cwd, planFile), 'utf8')).data;
+    command = data.test_command;
+    check = data.check_command;
   } catch (err) {
     // The plan cannot be read, so the test command is unknown. The confirmation item says so too.
     return { command: '', script: options.script || '', unreadable: `the plan could not be read (${err.code || err.message})` };
@@ -1907,8 +1949,9 @@ function testsPart(cwd, planFile, changes, options) {
   // A card of the unattended run is committed on a passing run of its related tests; the run makes the full run once, after all the cards.
   const atEnd = options.fullAtEnd ? { fullAtEnd: true, related: readRelatedRecord(cwd) } : {};
   const own = options.run ? atEnd : { ...atEnd, ...handTests(cwd, String(command || ''), planFile) };
-  if (!command) return { command: '', noCommand: true, script: options.script || '', ...own, ...testsEvidence(cwd, changes, planFile) };
-  return { command: String(command), script: options.script || '', ...own, ...testsEvidence(cwd, changes, planFile) };
+  const commands = { test: String(command || '').trim(), check: String(check || '').trim() };
+  if (!command) return { command: '', noCommand: true, script: options.script || '', ...own, ...testsEvidence(cwd, changes, planFile, commands, { run: Boolean(options.run) }) };
+  return { command: String(command), script: options.script || '', ...own, ...testsEvidence(cwd, changes, planFile, commands, { run: Boolean(options.run) }) };
 }
 
 /** What only a commit by hand is told of the tests: whether related tests ran, and the old failures on record (rule 9). */
@@ -2598,6 +2641,8 @@ module.exports = {
   planCommitEvidence,
   settingConfirmed,
   testsEvidence,
+  planCommands,
+  readOverride,
   assemblePhase,
   sharedSections,
   verifyScript,

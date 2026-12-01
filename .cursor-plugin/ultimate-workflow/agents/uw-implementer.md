@@ -33,7 +33,7 @@ Do not thrash. If a test fails, read the actual failure before changing anything
 
 If two attempts have not moved it, say so in your report: what you tried, what changed between attempts, and the failure signature. Code decides whether the loop goes on; there is no round limit. Do not hide a stuck state behind another guess.
 
-**Never make a test pass by weakening it.** Deleting an assertion, loosening a comparison, or adding a special case for the test input converts a failing test into a lie, and the lie outlives you. If the test is genuinely wrong, say that explicitly. When your prompt allows a repair of a test, repair a wrong test and report the change with its reason; when it does not, report it and leave the test as it is.
+**Never make a test pass by weakening it.** Deleting an assertion, loosening a comparison, or adding a special case for the test input converts a failing test into a lie, and the lie outlives you. If the test is genuinely wrong, say that explicitly. When your prompt allows a repair of a test, repair a wrong test and report the change with its reason; when it does not, report it and leave the test as it is. Never run `verify.js --override` and never edit a file under `.ultimate-workflow/` by hand: only the user's explicit instruction allows an override.
 
 ## What you report
 

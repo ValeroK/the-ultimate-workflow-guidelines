@@ -28,6 +28,7 @@ const heldLib = require('../lib/held-edits.js');
 const { git, who: authorEnv, worktreesOf, lstatOrNull, pruneEmpty } = require('../lib/git-fs.js');
 const { activeFile, folderFields, folderRefusal } = require('../lib/run-folder.js');
 const { blocking } = require('../lib/blocking.js');
+const runRecords = require('../lib/run-records.js');
 
 const FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const JOURNAL_CARD_LINES = 15;
@@ -77,11 +78,8 @@ const jsonFile = (file) => {
 /** The run record `run.json` of a feature, or null when it is missing or cannot be read. */
 const runRecord = (cwd, feature) => jsonFile(path.join(runDir(cwd, feature), 'run.json'));
 
-/** Write a JSON file, its folder made first. `pretty`: the indent of JSON.stringify. */
-function writeJson(file, value, pretty) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(value, null, pretty)}\n`);
-}
+/** Write a JSON file whole (lib/run-records.js: a temporary file renamed into place). `pretty`: the indent of JSON.stringify. */
+const writeJson = (file, value, pretty) => runRecords.write(file, value, pretty);
 
 const lines = (text) => String(text || '').split(/\r?\n/);
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -922,9 +920,7 @@ function logFiles(cwd, feature, card, how, lists) {
   const log = readFilesLog(cwd, feature);
   log.push({ card, how, ...lists });
   // Whole or not at all: a command that is killed here leaves the earlier record.
-  const next = `${filesLog(cwd, feature)}.next`;
-  writeJson(next, log, 1);
-  fs.renameSync(next, filesLog(cwd, feature));
+  writeJson(filesLog(cwd, feature), log, 1);
 }
 
 /** The report's part about the files: each file once, under its reason, with the cards it concerns. */
@@ -1716,6 +1712,14 @@ function dropCard(cwd, { plan, card: name, feature }) {
     const dirty = places.flatMap((r) => namedIn(r.name, dirtyFiles(r.dir, planText, r.name)));
     if (dirty.length > 0) return { ok: false, needs: 'uncommitted', files: dirty, reason: `card ${card.name} is ${card.status}, and the uncommitted changes (${dirty.join(', ')}) can be its work: park the card first, then drop it` };
   }
+  // Everything the drop needs is read before the plan changes: a damaged record stops it with the plan as it was.
+  const record = path.join(runDir(cwd, feature), 'dropped.json');
+  let earlier;
+  try {
+    earlier = runRecords.readList(record);
+  } catch (err) {
+    return { ok: false, needs: 'record', reason: `${err.message}, so card ${card.name} is not dropped and the plan is unchanged. Repair or move the file, then drop the card again` };
+  }
   const branches = [];
   const files = [];
   for (const r of places) {
@@ -1731,8 +1735,6 @@ function dropCard(cwd, { plan, card: name, feature }) {
   const gone = cardsLib.goneCards(cardsLib.parseCards(fs.readFileSync(path.resolve(cwd, plan), 'utf8')));
   const blocked = all.map((c) => c.name).filter((n) => n !== card.name && gone.has(n) && gone.get(n).root === card.name);
   for (const n of blocked) setStatus(cwd, plan, n, `blocked by ${gone.get(n).on}`);
-  const record = path.join(runDir(cwd, feature), 'dropped.json');
-  const earlier = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : [];
   writeJson(record, [...earlier, { card: card.name, branches, files, blocked, at: new Date().toISOString() }], 1);
   const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} dropped`);
   return { ok: true, card: card.name, branches, files, blocked, record: rel(cwd, record), planCommit };
@@ -1939,11 +1941,15 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
       const now = expertsLib.testFingerprint(r.dir);
       const covers = (rec) => Boolean(rec && rec.passed === true && rec.fingerprint === now);
       // verify.js writes no record for a change that needs no test (documentation only): the same question, asked here.
-      let needsNone = false;
+      // A full run counts by the one coverage answer, with this repository's commands of the plan.
+      let ev = null;
       try {
-        needsNone = Boolean(expertsLib.testsEvidence(r.dir).skip);
+        ev = expertsLib.testsEvidence(r.dir, undefined, '', expertsLib.planCommands(cwd, plan, r.name), { run: true });
       } catch {}
-      if (!needsNone && !(covers(readRec('verify.json')) || (fullAtEnd && covers(readRec('verify-related.json'))))) {
+      const needsNone = Boolean(ev && ev.skip);
+      const fullCovers = Boolean(ev && ev.coverage && ev.coverage.covers);
+      if (ev && !needsNone && ev.ignoredOverride) recordNotes(cwd, feature, card.name, { commit: [`repository ${r.name}: ${require('../lib/holds.js').rowOf(28).user}: ${require('../lib/coverage.js').OVERRIDE_IGNORED} (${ev.ignoredOverride})`] });
+      if (!needsNone && !(fullCovers || (fullAtEnd && covers(readRec('verify-related.json'))))) {
         const refusal = { ok: false, card: card.name, gate: 'G7', repo: r.name, reason: `Gate G7: no passing test run covers the changes in repository ${r.name}. Run \`verify.js --plan ${fwd(plan)} --repo ${r.name}${fullAtEnd ? '' : ' --full'}\` once, then commit again. Nothing was committed in any repository.` };
         const old = fullAtEnd ? outOfDateRecord(r.dir, now) : null;
         if (!old) return refusal;
@@ -2101,13 +2107,37 @@ function openHarvestBranches(cwd, feature) {
 /** Whether the committed files of a folder are those of commit `sha`; the plans and the plugin's folder do not count. */
 const sameWork = (dir, sha) => Boolean(sha) && git(dir, ['diff', '--quiet', String(sha), 'HEAD', '--', '.', ...EXCLUDES], { allowFail: true }).status === 0;
 
-/** Whether the record of the last full run shows a pass of the folder as it is now. */
-function fullProven(dir) {
-  const rec = require('../hooks/verify.js').readRecord(dir);
+/**
+ * The one coverage answer (lib/coverage.js) for the full run of one folder of the run, with the commands the plan gives
+ * that repository. `isCurrent` says which commit a record may be of; by default the commit now. The user's override is
+ * for commits by hand: the run passes none, and `ignoredOverride` names one it found for this tree.
+ * `{ record, covers, reason, ignoredOverride? }`.
+ */
+function fullCoverage(dir, { mainCwd = dir, plan = '', repo = '', isCurrent = null } = {}) {
+  const expertsLib = require('./experts.js');
+  const record = require('../hooks/verify.js').readRecord(dir);
+  const head = headOf(dir, { allowFail: true });
+  let hash = '';
   try {
-    return rec.mode === 'full' && rec.passed === true && sameWork(dir, rec.head) && rec.fingerprint === require('./experts.js').testFingerprint(dir);
+    hash = expertsLib.testFingerprint(dir);
   } catch {
-    return false;
+    return { record, covers: false, reason: 'the working tree could not be read' };
+  }
+  const commands = expertsLib.planCommands(mainCwd, plan, repo);
+  const { fullRunCovers } = require('../lib/coverage.js');
+  const current = isCurrent || ((sha) => sha === head);
+  const answer = fullRunCovers({ record, hash, head, isCurrent: current, testCommand: commands.test, checkCommand: commands.check });
+  const found = expertsLib.readOverride(dir);
+  const ignored = found ? fullRunCovers({ hash, head, isCurrent: current, testCommand: commands.test, override: found }).overridden : '';
+  return { record, ...answer, ...(ignored ? { ignoredOverride: ignored } : {}) };
+}
+
+/** Whether the last full run covers the folder as it is now: the plans committed after it do not count. */
+function fullProven(dir, { mainCwd = dir, plan = '', repo = '' } = {}) {
+  try {
+    return fullCoverage(dir, { mainCwd, plan, repo, isCurrent: (sha) => sameWork(dir, sha) });
+  } catch {
+    return { covers: false, reason: 'the record could not be checked' };
   }
 }
 
@@ -2158,7 +2188,7 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
   // A pass with uncommitted edits of a fix in the tree vouches for nothing the branch holds.
   const places = recordedPlaces(cwd, saved);
   const held = heldIn(places);
-  const fullOwed = held.length > 0 || !places.every((r) => fullProven(r.dir));
+  const fullOwed = held.length > 0 || !places.every((r) => fullProven(r.dir, { mainCwd: cwd, plan: saved.plan || '', repo: r.name }).covers);
   const flags = reviewRecordLines(cwd, feature);
   // The saved review stands only for the committed work it read. Its lane goes to a file that `record` reads.
   const saw = saved.heldReview;
@@ -2289,9 +2319,7 @@ function recordNotes(cwd, feature, card, { major, minor, check, commit, repair }
   const judged = !minor ? {} : repair ? { major: eachOnce([...(own.major || []), ...(major || [])]), minor: eachOnce([...(own.minor || []), ...minor]), check: eachOnce([...(own.check || []), ...(check || [])]), repair } : { major, minor, check };
   all[card] = { ...own, ...judged, ...(commit ? { commit: [...new Set([...(own.commit || []), ...commit])] } : {}) };
   // Whole or not at all, as the file record.
-  const next = `${notesFile(cwd, feature)}.next`;
-  writeJson(next, all, 1);
-  fs.renameSync(next, notesFile(cwd, feature));
+  writeJson(notesFile(cwd, feature), all, 1);
 }
 
 /**
@@ -2367,9 +2395,9 @@ function planNotes(cwd, feature) {
 function savedNotes(cwd, feature) {
   let saved = [];
   try {
-    saved = JSON.parse(fs.readFileSync(savedFile(cwd, feature), 'utf8'));
+    saved = runRecords.readList(savedFile(cwd, feature));
   } catch (err) {
-    if (err.code !== 'ENOENT') return [`- ${wordsOf(7)}: the record of the saved work could not be read, so look for the branches uw/saved/: ${inert(err.message)}`];
+    return [`- ${wordsOf(7)}: the record of the saved work could not be read, so look for the branches uw/saved/: ${inert(err.message)}`];
   }
   return saved.map((s) => `- ${wordsOf(7)}: uncommitted work was saved on ${codeSpan(s.branch)} before a restart (${s.files.length} file${s.files.length === 1 ? '' : 's'}: ${inert(s.files.slice(0, 10).join(', '))}${s.files.length > 10 ? ', ...' : ''})`);
 }
@@ -2513,13 +2541,14 @@ function runReport(cwd, { result: resultFile, out = '', patch = null }) {
   // The other repositories the run committed in: the branch there is the user's to merge too.
   const alsoIn = [...new Set(all.filter((c) => c.status === 'committed').flatMap((c) => (c.repos || []).map((x) => x.repo)).filter(Boolean))];
   const old = oldFailures(cwd, r.feature);
+  const proven = fullProven(cwd, { plan: (runRecord(cwd, r.feature) || {}).plan || '' });
   const lines2 = [
     `# Run report: ${inert(r.feature)}`,
     '',
     `Branch ${codeSpan(r.branch)} from ${inert(String(r.base || '').slice(0, 12))}. ${inert(r.summary)}`,
     ...(alsoIn.length ? ['', `The run also committed on ${codeSpan(r.branch)} in the ${alsoIn.length === 1 ? 'repository' : 'repositories'} ${inert(alsoIn.join(', '))}: merge that branch there too.`] : []),
     ...(r.stopped ? ['', `**The run stopped:** ${inert(r.stopped)}`] : []),
-    ...(r.fullSuiteRan === false && (r.earlier || []).some((e) => e.status === 'committed') ? ['', fullProven(cwd) ? 'The full suite did not run in this session. The record of the last full run (`.ultimate-workflow/verify.json`) shows a pass of the branch as it is now.' : 'The full suite did not run in this session, and no record shows a pass of the branch as it is now: run `verify.js --full` before you merge.'] : []),
+    ...(r.fullSuiteRan === false && (r.earlier || []).some((e) => e.status === 'committed') ? ['', ...(proven.ignoredOverride ? [`${inert(`Full suite: ${require('../lib/coverage.js').OVERRIDE_IGNORED} (${proven.ignoredOverride})`)}.`, ''] : []), proven.covers ? 'The full suite did not run in this session. The record of the last full run (`.ultimate-workflow/verify.json`) shows a pass of the branch as it is now.' : 'The full suite did not run in this session, and no record shows a pass of the branch as it is now: run `verify.js --full` before you merge.'] : []),
     '',
     ...((r.uncommittedEdits || []).length ? [`**Do not merge this branch yet.** Edits of a fix are uncommitted in the working tree, and no commit holds them: ${r.uncommittedEdits.map(codeSpan).join(', ')}. Commit or discard them, then run \`/ultimate-workflow:feature --resume\`.`, ''] : (r.notReady || []).length ? [`**Do not merge this branch yet.** ${r.notReady.map(inert).join('; ')}. Run \`/ultimate-workflow:feature --resume\`.`, ''] : []),
     `**${inert(r.reviewedText || (r.reviewed ? `Reviewed by the experts at ${r.reviewed.head}: ${r.reviewed.open} findings open` : 'NOT REVIEWED: the run result says nothing about a review'))}.**${(r.uncommittedEdits || []).length || (r.notReady || []).length ? '' : r.reviewed ?` Before merging: ${(r.reviewed.ranges || []).length ? r.reviewed.ranges.map((x) => codeSpan(`${SELF} check --range ${x}`)).join(' and ') : codeSpan(`${SELF} check --range <base>..<head>`)}.` : ' Do not merge this branch until it is reviewed: `/ultimate-workflow:feature --resume`, or `/ultimate-workflow:review`.'}`,
@@ -2759,13 +2788,17 @@ function fullRecord(mainCwd, { plan = '', repo = '' } = {}) {
     if (!found) return { ok: true, current: false, passed: false, repo, reason: `the plan declares no repository "${repo}" that can be used (full-record --repo needs --plan)` };
     cwd = found.dir;
   }
-  const rec = require('../hooks/verify.js').readRecord(cwd);
-  const head = headOf(cwd, { allowFail: true });
-  if (!rec || rec.mode !== 'full') return { ok: true, current: false, passed: false, reason: 'there is no record of a full run (.ultimate-workflow/verify.json)' };
-  const same = Boolean(head) && rec.head === head && rec.fingerprint === require('./experts.js').testFingerprint(cwd);
+  // The one coverage answer (lib/coverage.js): a pass counts only with the plan's test and check commands on this very tree.
+  const c = fullCoverage(cwd, { mainCwd, plan, repo });
+  const rec = c.record;
   const held = namedIn(repo, heldLib.fixEdits(cwd));
-  const failed = same && rec.passed !== true ? failureOfFullRun(cwd) : {};
-  return { ok: true, current: same, passed: same && rec.passed === true, ...(held.length ? { held } : {}), ...failed, at: rec.at, ...(same ? {} : { reason: `the last full run on record (${rec.at || 'no time'}) is not of the project as it is now` }) };
+  const heldPart = { ...(held.length ? { held } : {}), ...(c.ignoredOverride ? { ignoredOverride: c.ignoredOverride } : {}) };
+  if (c.covers) return { ok: true, current: true, passed: true, ...heldPart, ...(rec ? { at: rec.at } : {}) };
+  if (!rec || rec.mode !== 'full') return { ok: true, current: false, passed: false, ...heldPart, reason: 'there is no record of a full run (.ultimate-workflow/verify.json)' };
+  const head = headOf(cwd, { allowFail: true });
+  const same = Boolean(head) && rec.head === head && rec.fingerprint === require('./experts.js').testFingerprint(cwd);
+  if (same && rec.passed !== true) return { ok: true, current: true, passed: false, ...heldPart, ...failureOfFullRun(cwd), at: rec.at };
+  return { ok: true, current: false, passed: false, ...heldPart, at: rec.at, reason: same ? `the last full run on record (${rec.at || 'no time'}) does not count: ${c.reason}` : `the last full run on record (${rec.at || 'no time'}) is not of the project as it is now` };
 }
 
 const SETUP_TIMEOUT_MS = 15 * 60 * 1000;
@@ -2875,6 +2908,13 @@ function saveRunWork(cwd, { feature, places, files }) {
   const stop = (why) => ({ ok: false, needs: 'unsafe-save', branch: `uw/run/${feature}`, reason: `the uncommitted work of the run folder cannot be saved safely, so the run does not start: ${why}. No file was changed or deleted` });
   const unsafe = save.unsafe(cwd, files);
   if (unsafe) return { stop: stop(unsafe) };
+  // The record of the saves is read before anything is written: a damaged one is never written over.
+  let earlier;
+  try {
+    earlier = runRecords.readList(savedFile(cwd, feature));
+  } catch (err) {
+    return { stop: stop(`the record of the saved work, ${err.message}. Repair or move it, then start again`) };
+  }
   const side = save.nextBranch(places.map((p) => p.dir), feature);
   let made;
   try {
@@ -2886,7 +2926,6 @@ function saveRunWork(cwd, { feature, places, files }) {
   if (refused) return { stop: stop(`the side branch ${side} could not be written: ${refused}`) };
   const saved = { branch: side, files: files.map(fwd) };
   // Recorded for the report before a file changes.
-  const earlier = jsonFile(savedFile(cwd, feature)) || [];
   writeJson(savedFile(cwd, feature), [...earlier, saved], 1);
   try {
     save.putBack(cwd, made);
@@ -3775,17 +3814,7 @@ function testChangesOf(cwd, { card, feature, places, reasonsFile = '' }) {
 // so it never reads as empty, and nothing writes over it. What is added after that goes to `<file>.unsaved.json`.
 const unsavedFile = (file) => file.replace(/\.json$/, '.unsaved.json');
 
-function readList(file) {
-  let list;
-  try {
-    list = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (err) {
-    if (err.code === 'ENOENT') return [];
-    throw new Error(`${path.basename(file)} is damaged (${err.message})`);
-  }
-  if (!Array.isArray(list)) throw new Error(`${path.basename(file)} is damaged (it holds no list)`);
-  return list;
-}
+const readList = (file) => runRecords.readList(file);
 
 /** Add entries to a record, each once: to the record itself, or beside it when it is damaged. */
 function addToList(file, entries) {
@@ -3933,10 +3962,7 @@ function savedAnswer(cwd, o, name, make) {
   const file = path.join(dir, name);
   fs.rmSync(file, { force: true });
   const answer = make();
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(o.session ? { ...answer, session: String(o.session) } : answer)}\n`);
-  fs.renameSync(tmp, file);
+  runRecords.write(file, o.session ? { ...answer, session: String(o.session) } : answer);
   return answer;
 }
 

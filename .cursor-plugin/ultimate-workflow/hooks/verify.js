@@ -7,6 +7,8 @@
 //                                  when the narrow run cannot be trusted (hooks/lib/selection.js)
 //   node hooks/verify.js --full    the full suite (test_command), recorded for the commit check
 //   node hooks/verify.js --full --if-stale   the same, unless a passing full run already covers the current changes
+//   node hooks/verify.js --override --reason "<the user's words>"   only on the user's explicit instruction: the tree as
+//                                  it is now counts as covered, and every check says "overridden: <reason>"
 //   --plan <file>                  read this plan's front matter instead of the newest PLAN-*.md
 //
 // The model passes no file list: the changed files come from git, so a run always covers the
@@ -27,6 +29,7 @@ const experts = require('../experts/experts.js');
 const heldEdits = require('../lib/held-edits.js');
 
 const RECORD = path.join('.ultimate-workflow', 'verify.json');
+const OVERRIDE = path.join('.ultimate-workflow', require('../lib/coverage.js').OVERRIDE_FILE);
 // The last run of the related tests. Its own file: a related run never replaces the record of a full run.
 const RELATED_RECORD = path.join('.ultimate-workflow', 'verify-related.json');
 const LOCK = path.join('.ultimate-workflow', 'verify.lock');
@@ -828,10 +831,43 @@ function recordFull(cwd, { passed, command, verdict = null, acceptedAt = '', che
 /** A related run is recorded on its own: the unattended run commits a card on it, and by hand a commit still needs the full run. */
 const recordRelated = (cwd, run) => recordRun(cwd, 'related', run);
 
-/** What the commit check needs: the current fingerprint and the last full run, or why it does not apply. */
-function fullEvidence(cwd) {
+/**
+ * --override: the user's explicit instruction that the tree as it is now counts as covered by a full run (rules 28 and
+ * 33), for commits by hand only. One tree: a new change, or a new commit, makes it stale. Only the main session runs it,
+ * on the user's words; no command of the run calls it, and the run never counts it. An empty reason is refused.
+ */
+function recordOverride(cwd, opts, planRoot = cwd) {
+  const reason = String(opts.reason || '').trim();
+  // For commits by hand only: in a folder with an active run nothing is recorded, and the run would not count it anyway.
+  const { activeFile } = require('../lib/run-folder.js');
+  if ([cwd, planRoot].some((dir) => fs.existsSync(activeFile(dir)))) {
+    console.error('verify: a run is active in this folder, and the override is for commits by hand only: the run needs a passing full run. Nothing was recorded.');
+    return 2;
+  }
+  if (!opts.override || !reason) {
+    console.error(`verify: --override needs --reason "<the user's words>", and is run only when the user explicitly says to override the full test check. Nothing was recorded.\n${USAGE}`);
+    return 2;
+  }
+  if (opts.full || opts.ifStale || opts.baseline || opts.acceptBaseline || opts.targetedFile !== null || opts.checkOnly || opts.greenOnly) {
+    console.error(`verify: --override runs no tests and goes with no other mode. Nothing was recorded.\n${USAGE}`);
+    return 2;
+  }
+  let fingerprint;
   try {
-    return experts.testsEvidence(cwd);
+    fingerprint = experts.testFingerprint(cwd);
+  } catch (err) {
+    console.error(`verify: the working tree could not be read (${err.message}), so no override was recorded`);
+    return 2;
+  }
+  const rec = writeJson(cwd, OVERRIDE, { fingerprint, head: headSha(cwd), reason, by: 'user', at: new Date().toISOString() });
+  console.log(`verify: overridden: ${reason}. The tree as it is now counts as covered by a full run for a commit by hand, and the commit check says so; an unattended run never counts it. A new change makes the override stale.`);
+  return rec ? 0 : 1;
+}
+
+/** What the commit check needs: the current fingerprint and the last full run, or why it does not apply. */
+function fullEvidence(cwd, commands = null) {
+  try {
+    return experts.testsEvidence(cwd, undefined, '', commands);
   } catch {
     return { skip: 'the working tree could not be inspected' };
   }
@@ -851,7 +887,7 @@ function relatedTests(cwd, changes) {
 
 function parseArgs(argv) {
   // targetedFile: null when the flag is not there; '' when it is there with no path, which is refused.
-  const out = { full: false, ifStale: false, plan: '', baseline: false, greenOnly: false, acceptBaseline: false, failuresFile: '', repo: '', targetedFile: null, json: false, help: false, unknown: [], checkOnly: false };
+  const out = { override: false, reason: null, full: false, ifStale: false, plan: '', baseline: false, greenOnly: false, acceptBaseline: false, failuresFile: '', repo: '', targetedFile: null, json: false, help: false, unknown: [], checkOnly: false };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--baseline') out.baseline = true;
     else if (argv[i] === '--green-only') out.greenOnly = true;
@@ -860,6 +896,8 @@ function parseArgs(argv) {
     else if (argv[i] === '--failures-file') out.failuresFile = argv[++i] || '';
     else if (argv[i] === '--full') out.full = true;
     else if (argv[i] === '--if-stale') out.ifStale = true;
+    else if (argv[i] === '--override') out.override = true;
+    else if (argv[i] === '--reason') out.reason = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : '';
     else if (argv[i] === '--plan') out.plan = argv[++i] || '';
     else if (argv[i] === '--repo') out.repo = argv[++i] || '';
     else if (argv[i] === '--targeted-file') out.targetedFile = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : '';
@@ -870,7 +908,7 @@ function parseArgs(argv) {
   return out;
 }
 
-const USAGE = 'usage: node verify.js [--full [--if-stale]] [--plan <file>] [--repo <name>] [--targeted-file <file>] [--baseline [--green-only] [--check-only]] [--accept-baseline [--failures-file <file>]] [--json]';
+const USAGE = 'usage: node verify.js [--full [--if-stale]] [--override --reason "<the user\'s words>"] [--plan <file>] [--repo <name>] [--targeted-file <file>] [--baseline [--green-only] [--check-only]] [--accept-baseline [--failures-file <file>]] [--json]';
 
 function main(argv, startDir = process.cwd()) {
   if (argv.includes('--json') && !argv.includes('--help') && !argv.includes('-h')) {
@@ -934,6 +972,8 @@ function main(argv, startDir = process.cwd()) {
     return 2;
   }
 
+  if (opts.override || opts.reason !== null) return recordOverride(cwd, opts, stateLib.projectRoot(startDir));
+
   if (opts.baseline && opts.acceptBaseline) {
     console.error('verify: --baseline and --accept-baseline are two steps; run --baseline, show the user the list, then --accept-baseline.');
     return 2;
@@ -974,18 +1014,21 @@ function main(argv, startDir = process.cwd()) {
       return 2;
     }
   }
-  // --full --if-stale: a repeat of a run that already passed is not worth a second suite. Only a
-  // passing full run of this same command, made on exactly the current changes, counts; a skipped
-  // run writes nothing, so the record keeps saying when the suite really ran.
+  // --full --if-stale: a repeat of a run that already passed is not worth a second suite. The one coverage answer
+  // (lib/coverage.js) decides, as the commit check does; a skipped run writes nothing, so the record keeps saying
+  // when the suite really ran.
   if (opts.full && opts.ifStale) {
-    const ev = fullEvidence(cwd);
+    const ev = fullEvidence(cwd, { test: String(data.test_command).trim(), check: checkOf(data) });
     if (ev.skip) {
       console.log(`verify: nothing to run (${ev.skip})`);
       return 0;
     }
-    const r = ev.record;
-    if (r && r.mode === 'full' && r.passed === true && r.fingerprint === ev.hash && r.command === String(data.test_command).trim() && ((r.check && r.check.command) || '') === checkOf(data)) {
-      console.log(`verify: a passing full run (${r.at}) already covers these changes; nothing to run`);
+    if (ev.coverage.overridden) {
+      console.log(`verify: overridden: ${ev.coverage.overridden} (the user's override for these exact changes); nothing to run`);
+      return 0;
+    }
+    if (ev.coverage.covers) {
+      console.log(`verify: a passing full run (${ev.record.at}) already covers these changes; nothing to run`);
       return 0;
     }
   }
@@ -1144,4 +1187,4 @@ function main(argv, startDir = process.cwd()) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED, CHECK_BASELINE, knownListOf };
+module.exports = { OVERRIDE, readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED, CHECK_BASELINE, knownListOf };

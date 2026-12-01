@@ -302,10 +302,10 @@ test('gates: commitGate holds the full-suite check, so no caller needs fullSuite
   assert.match(never.reason, /^Gate G7: no passing full test suite run covers these changes/);
   assert.deepStrictEqual(never.missing.map((m) => m.kind), ['tests']);
   assert.strictEqual(never.missing[0].fix, 'node "v.js" --full');
-  assert.strictEqual(gates.commitGate(tests({ mode: 'full', passed: true, fingerprint: 'h1' })).allow, true);
-  const stale = gates.commitGate(tests({ mode: 'full', passed: true, fingerprint: 'old' }));
+  assert.strictEqual(gates.commitGate(tests({ mode: 'full', passed: true, command: 'npm test', fingerprint: 'h1' })).allow, true);
+  const stale = gates.commitGate(tests({ mode: 'full', passed: true, command: 'npm test', fingerprint: 'old' }));
   assert.match(stale.reason, /^Gate G7: the changes have changed since the last passing full test suite run/);
-  assert.strictEqual(gates.commitGate(tests({ mode: 'full', passed: false, fingerprint: 'h1' })).allow, false);
+  assert.strictEqual(gates.commitGate(tests({ mode: 'full', passed: false, command: 'npm test', fingerprint: 'h1' })).allow, false);
   assert.strictEqual(gates.commitGate({ skip: 'x', tests: { skip: 'only documentation changed', command: 'npm test' } }).allow, true);
 });
 

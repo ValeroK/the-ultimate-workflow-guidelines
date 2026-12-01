@@ -8,6 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+const runRecords = require('./run-records.js');
+
 const NAMES = ['baseline.json', 'check-baseline.json'];
 const folder = (dir) => path.join(dir, '.ultimate-workflow');
 
@@ -54,11 +56,8 @@ function saveStore(main, feature, records) {
 
 const noteFile = (main, feature) => path.join(main, '.ultimate-workflow', 'run', feature, 'records-restored.json');
 
-/** What a restore left for the report: `[{ card, file }]`. */
-const notesOf = (main, feature) => {
-  const list = readJson(noteFile(main, feature));
-  return Array.isArray(list) ? list : [];
-};
+/** What a restore left for the report: `[{ card, file }]`. A damaged record throws (lib/run-records.js). */
+const notesOf = (main, feature) => runRecords.readList(noteFile(main, feature));
 
 /** The card that is running now, or '' when it cannot be told. */
 function runningCard(main, plan) {
@@ -113,16 +112,33 @@ function guard(cwd, { card = '' } = {}) {
   }
   if (restored.length > 0) {
     const named = restored.map((r) => ({ ...r, card: r.card || runningCard(main, run.plan || '') }));
-    const earlier = notesOf(main, mark.feature);
-    const seen = new Set(earlier.map((n) => `${n.file}\0${Boolean(n.unchecked)}`));
-    const fresh = named.filter((n) => !seen.has(`${n.file}\0${Boolean(n.unchecked)}`));
-    if (fresh.length) fs.writeFileSync(noteFile(main, mark.feature), `${JSON.stringify([...earlier, ...fresh], null, 1)}\n`);
+    // Each card keeps its own note: one note for each card, file and kind, however often the guard runs.
+    const key = (n) => `${n.card || ''}\0${n.file}\0${Boolean(n.unchecked)}`;
+    let earlier = null;
+    try {
+      earlier = notesOf(main, mark.feature);
+    } catch {
+      // A damaged record of the notes is not written over; the report says it cannot be read.
+    }
+    if (earlier) {
+      const seen = new Set(earlier.map(key));
+      const fresh = named.filter((n, i) => !seen.has(key(n)) && named.findIndex((m) => key(m) === key(n)) === i);
+      if (fresh.length) runRecords.write(noteFile(main, mark.feature), [...earlier, ...fresh], 1);
+    }
     return named;
   }
   return restored;
 }
 
-/** The report lines of the restores. */
-const noteLines = (main, feature, say) => notesOf(main, feature).map((n) => `- ${n.card ? `card ${say(n.card)}: ` : ''}${n.unchecked ? `the record of old failures ${say(n.file)} could not be checked (git cannot read its saved copy)` : `an agent changed the record of old failures (${say(n.file)}); code restored it`}`);
+/** The report lines of the restores, each under its own card. */
+function noteLines(main, feature, say) {
+  let notes;
+  try {
+    notes = notesOf(main, feature);
+  } catch (err) {
+    return [`- the record of the restored records of old failures could not be read: ${say(err.message)}`];
+  }
+  return notes.map((n) => `- ${n.card ? `card ${say(n.card)}: ` : ''}${n.unchecked ? `the record of old failures ${say(n.file)} could not be checked (git cannot read its saved copy)` : `an agent changed the record of old failures (${say(n.file)}); code restored it`}`);
+}
 
 module.exports = { NAMES, save, saveAll, saveStore, guard, notesOf, noteLines };

@@ -54,9 +54,10 @@ function expertsReport(cwd, state) {
 }
 
 /**
- * The last full test run: 'never', 'fresh' (passed, at the current changes), 'stale' (passed, but the
- * changes moved since), 'failed', or 'n/a' (no test_command, or nothing that needs one). Computed by the same
- * code the commit check uses.
+ * The last full test run: 'never', 'fresh' (it covers the current changes), 'stale' (passed, but the
+ * changes moved since), 'failed', 'n/a' (no test_command, or nothing that needs one), or `{ state, reason }`
+ * for 'overridden' (the user's override) and 'other' (passed on these changes, with another test or check
+ * command). Computed by the same code the commit check uses.
  */
 function fullVerifyReport(cwd, state) {
   if (state.stage === 'none' || !state.data.test_command) return 'n/a';
@@ -67,10 +68,14 @@ function fullVerifyReport(cwd, state) {
     return 'n/a';
   }
   if (ev.skip) return 'n/a';
+  // The one coverage answer (lib/coverage.js), the same as the commit check's.
+  const c = ev.coverage;
+  if (c.overridden) return { state: 'overridden', reason: c.overridden };
+  if (c.covers) return 'fresh';
   const r = ev.record;
   if (!r || r.mode !== 'full') return 'never';
   if (r.passed !== true) return 'failed';
-  return r.fingerprint === ev.hash ? 'fresh' : 'stale';
+  return r.fingerprint === ev.hash ? { state: 'other', reason: c.reason } : 'stale';
 }
 
 /**
@@ -86,8 +91,10 @@ function report(cwd, env) {
     const shown = {};
     for (const k of SHOWN) if (state.data[k] !== undefined) shown[k] = state.data[k];
     let codeChanged = false;
-    const fullVerify = fullVerifyReport(cwd, state);
-    if (fullVerify === 'never' || fullVerify === 'stale' || fullVerify === 'failed') codeChanged = true;
+    const full = fullVerifyReport(cwd, state);
+    const fullVerify = typeof full === 'string' ? full : full.state;
+    const fullVerifyReason = typeof full === 'string' ? '' : full.reason;
+    if (fullVerify === 'never' || fullVerify === 'stale' || fullVerify === 'failed' || fullVerify === 'other') codeChanged = true;
     return {
       gates: disabled ? 'disabled' : 'enabled',
       stage: state.stage,
@@ -96,6 +103,7 @@ function report(cwd, env) {
       reminders: gates.reminders(state, { codeChanged, script: expertsLib.verifyScript() }),
       experts: expertsReport(cwd, state),
       fullVerify,
+      ...(fullVerifyReason ? { fullVerifyReason } : {}),
       lastCheck: stateLib.readCommitStamp(cwd),
       leftoverHeartbeat,
     };
@@ -149,6 +157,8 @@ function render(r) {
       fresh: 'passed, and covers the current changes',
       stale: 'passed, but the changes moved since -- a commit by hand warns until it runs again',
       failed: 'FAILED -- a commit by hand warns until it passes',
+      other: `does not cover the current changes: ${r.fullVerifyReason} -- a commit by hand warns until \`node hooks/verify.js --full\` passes`,
+      overridden: `overridden: ${r.fullVerifyReason} (the user's override for the current changes)`,
     };
     say('');
     say(`Full test run: ${says[r.fullVerify]}`);

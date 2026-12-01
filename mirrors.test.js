@@ -236,7 +236,7 @@ test('the bootstrap skill and its rule mirror both describe the generated index'
   assert.match(skill, /memory index/, 'the workflow skill never says the index is generated');
 });
 
-test('plugin manifests and the CHANGELOG say 5.5.0', () => {
+test('plugin manifests and the CHANGELOG say 5.5.1', () => {
   const versions = [
     JSON.parse(pread('.claude-plugin/plugin.json')).version,
     JSON.parse(pread('.cursor-plugin/plugin.json')).version,
@@ -244,8 +244,8 @@ test('plugin manifests and the CHANGELOG say 5.5.0', () => {
     JSON.parse(read('.claude-plugin/marketplace.json')).plugins[0].version,
     JSON.parse(read('.cursor-plugin/marketplace.json')).plugins[0].version,
   ];
-  assert.deepEqual(versions, ['5.5.0', '5.5.0', '5.5.0', '5.5.0', '5.5.0']);
-  assert.match(read('CHANGELOG.md'), /^## \[5\.5\.0\] - \d{4}-\d{2}-\d{2}$/m);
+  assert.deepEqual(versions, ['5.5.1', '5.5.1', '5.5.1', '5.5.1', '5.5.1']);
+  assert.match(read('CHANGELOG.md'), /^## \[5\.5\.1\] - \d{4}-\d{2}-\d{2}$/m);
   assert.match(read('docs/gates.md'), /Staging does not move the fingerprint/);
   // 5.1.1 was prepared and never released: its entries are under 5.2.0, and it has no heading of its own.
   assert.doesNotMatch(read('CHANGELOG.md'), /^## \[5\.1\.1\]/m);
@@ -935,7 +935,9 @@ test('one decision: commitGate is called from exactly dispatch.js, autopilot.js,
 test('gates: gates.js requires only the table of checks (it was only ./state.js, for the round cap)', () => {
   const src = fs.readFileSync(path.join(root, '.cursor-plugin', 'ultimate-workflow', 'hooks', 'lib', 'gates.js'), 'utf8');
   const requires = [...src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
-  assert.deepStrictEqual(requires, ['../../lib/holds.js'], 'gates.js is pure: it requires the data of lib/holds.js alone, so state.js cannot reach back into it');
+  assert.deepStrictEqual(requires, ['../../lib/holds.js', '../../lib/coverage.js'], 'gates.js is pure: it requires the data of lib/holds.js and the coverage answer alone, so state.js cannot reach back into it');
+  const coverage = fs.readFileSync(path.join(root, '.cursor-plugin', 'ultimate-workflow', 'lib', 'coverage.js'), 'utf8');
+  assert.deepStrictEqual([...coverage.matchAll(/require\(/g)], [], 'lib/coverage.js requires nothing');
 });
 
 // ---- PLAN-simplify, card reminders: the removed names are gone from everything that ships ----

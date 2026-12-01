@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.1] - 2026-12-01
+
+One check for full-run coverage, safe run records, and the restore notes of each card. Rules 28 and 33 of `memory/holds.md` changed, by the user's decision (2026-12-01): one check decides coverage, and the user may override it.
+
+### Changed: one check for full-run coverage (rules 28 and 33)
+
+- `lib/coverage.js fullRunCovers` is the only answer to "does a passing full run cover this tree?". The commit check (G7), `verify.js --full --if-stale`, `status.js`, and the run's `card-commit` (other repositories), `full-record` and the report all call it. A full run counts only when it passed, ran the plan's own `test_command` and, when the plan has one, its `check_command`, on the same tree. Before, G7 took any passing full run on the same tree, whatever its command.
+- `verify.js --override --reason "<the user's words>"` records the user's override for the tree and commit as they are, for commits by hand only. The commit check then counts that tree as covered and says `overridden: <reason>`. A new change makes it stale, and an empty reason is refused. An unattended run never counts an override: it needs a passing full run, its report notes "an override was found and ignored", and `--override` refuses while a run is active in the folder. Only the user's explicit instruction allows it; `SKILL.md`, `commands/experts.md`, `phases/run.md` and the implementer say so.
+- A `test_command` typed directly is recorded as the plan's test command, so it still counts.
+- `status.js` shows a full run that passed with another command, and an override.
+
+### Fixed
+
+- A damaged `saved.json` (the side branches a restart saved) stopped nothing and was written over. Now the restart stops, names the file and changes nothing (F5).
+- `drop-card` read `dropped.json` after it had changed the plan, so a damaged file left a half-done drop. Now it reads everything first, and a damaged file stops it with the plan unchanged (F6).
+- One reader and writer for the run's records (`lib/run-records.js`): a damaged file stops with its name and never reads as empty; every write is a temporary file renamed into place.
+- When two cards each restored a record of old failures, the second card's note was merged into the first's. Each card now keeps its own note, through to the report.
+
+### Known limit
+
+- The records guard can still be defeated by an agent that sets out to cheat, for example by editing `.ultimate-workflow/run/active.json` or files inside `.git`. The user accepted this risk; `memory/hooks-and-gates.md` and `docs/run.md` say so.
+
 ## [5.5.0] - 2026-12-01
 
 Smaller contexts and a cleaner plan stage. A run does the same work; no rule in `memory/holds.md` changed (rule 33 moved to a table under "Plan and tests", with its words as they were).

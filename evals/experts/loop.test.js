@@ -524,7 +524,7 @@ test('inCard is kind-based', () => {
 });
 
 test('the report lists a card an earlier session committed, and says whether a full run covers the branch', () => {
-  const w = world();
+  const w = world({ plan: PLAN.replace('phase: build', 'phase: build\ntest_command: node --test') });
   const extra = { summary: '0 committed (and 1 committed earlier), 0 parked, 0 blocked, 1 dropped.', counts: { dropped: 1 }, fullSuiteRan: false,
     cards: [{ card: 'v1', title: 'verify', status: 'dropped', reason: 'dropped (drop-card)' }],
     earlier: [{ card: '1', status: 'committed', earlierRun: true, title: 'adder', commit: '09eae65dd1385abc' }] };
@@ -534,7 +534,7 @@ test('the report lists a card an earlier session committed, and says whether a f
   assert.match(text, /no record shows a pass of the branch as it is now: run `verify\.js --full` before you merge/);
   const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: w.dir, encoding: 'utf8' }).stdout.trim();
-  write(w.dir, '.ultimate-workflow/verify.json', JSON.stringify({ mode: 'full', passed: true, head, fingerprint: experts.testFingerprint(w.dir) }));
+  write(w.dir, '.ultimate-workflow/verify.json', JSON.stringify({ mode: 'full', passed: true, head, command: 'node --test', fingerprint: experts.testFingerprint(w.dir) }));
   assert.match(resultFor(w, extra), /The record of the last full run \(`\.ultimate-workflow\/verify\.json`\) shows a pass of the branch as it is now/);
   assert.doesNotMatch(resultFor(w), /committed earlier|The full suite did not run/, 'a run that built its cards says neither');
 });

@@ -43,11 +43,11 @@ const ROWS = [
   row(25, 'note', null, 'Extra file in the fix of the full run', 'The fix of the full test run has no file limit. Give the reason of each extra file.'),
   row(26, 'stop', null, 'Final review waiting for held cards', 'The final review and the harvest wait until no card is held.'),
   row(27, 'stop', null, 'Uncommitted repair at the end of the run', 'Never show a run as ready with red tests or uncommitted repairs.'),
-  row(28, 'stop', 'warning', 'Missing or old full test result', 'By hand, a missing or old full test result is a warning. A commit of the run needs tests.'),
+  row(28, 'stop', 'warning', 'Missing or old full test result', 'One check decides whether a full test run covers the changes: only a passing run of the test command of the plan, and of its check command when it has one, on the same tree. By hand, a missing or old full test result is a warning. A commit of the run needs tests. Only an explicit instruction of the user may override it, for a commit by hand (verify.js --override); the override is recorded and shown. A run never counts an override.'),
   row(29, null, 'stop', 'Expert review of the exact changes', 'A commit by hand needs an expert review of the exact changes.'),
   row(30, 'stop', 'stop', 'Blocking finding of a review', 'Only a finding with high confidence and high severity blocks. Repair it, or ask the user before you leave it open.'),
   row(31, 'repair', 'warning', 'Memory problem', 'The memory check never stops the work. Rebuild an old index, and warn about what cannot be repaired.'),
-  row(33, 'stop', 'warning', 'Check command of the plan', 'The check command of the plan (check_command) runs with each full test run. In a run, a failure is repaired, and the run is not ready while it fails. By hand it is a warning. A command that failed before the work is recorded and does not block.'),
+  row(33, 'stop', 'warning', 'Check command of the plan', 'The check command of the plan (check_command) runs with each full test run, and a full run counts only when it ran it. In a run, a failure is repaired, and the run is not ready while it fails. By hand it is a warning. A command that failed before the work is recorded and does not block.'),
   row(32, null, 'stop', 'Question that only you can answer', 'Ask whether the user wants a plan for a feature, ask for approval of the harvest proposals, and commit only when the user asks.'),
 ];
 

@@ -255,7 +255,7 @@ test('T15 only a real full run counts as full; narrowed runs are related, others
 });
 
 const tested = feature({ plan_confirmed: true, tests_confirmed: true, experts: '[security]', test_command: 'npm test' });
-const fresh = { hash: 'h1', record: { mode: 'full', passed: true, fingerprint: 'h1' } };
+const fresh = { hash: 'h1', record: { mode: 'full', passed: true, command: 'npm test', fingerprint: 'h1' } };
 // The tests part of the commit evidence, as experts.commitEvidence gathers it for feature work with a test_command
 // (PLAN-simplify, card commit-check: the full-suite check is part of the one commit decision).
 const withTests = (evidence, tests, script = '', command = 'npm test') => (command ? { ...evidence, tests: { command, script, ...tests } } : evidence);

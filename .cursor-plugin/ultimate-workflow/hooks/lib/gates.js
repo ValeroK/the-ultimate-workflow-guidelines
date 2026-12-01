@@ -2,13 +2,14 @@
 
 // Gate predicates. Pure functions of (state, input) -> decision.
 //
-// Nothing here touches the filesystem, the environment, or stdout. The one module it reads is the table of
-// checks (lib/holds.js), which is data. That is what
+// Nothing here touches the filesystem, the environment, or stdout. It reads the table of checks (lib/holds.js),
+// which is data, and the one full-run coverage answer (lib/coverage.js), which requires nothing. That is what
 // makes the gate table in PRD-graph-orchestration.md sections 5 and 5.1
 // testable row by row, and it keeps the vendor adapters trivial: they translate
 // wire formats, these decide.
 
 const { rowOf } = require('../../lib/holds.js');
+const { fullRunCovers, OVERRIDE_IGNORED } = require('../../lib/coverage.js');
 
 /**
  * The command that runs the plugin's experts.js, with its full path (5.0.2). A hint that gave the path
@@ -243,6 +244,10 @@ function commitGate(ev) {
   const old = (byHand && ev && ev.tests && !ev.tests.skip && ev.tests.old) || [];
   if (old.length > 0) warned.push(`${rowOf(9).user}: ${old.join(', ')}`);
   const tests = testsItem(ev);
+  const overridden = !exemptAll && ev && ev.tests && !ev.tests.skip && ev.tests.command ? coverageOf(ev.tests).overridden : '';
+  if (overridden) warned.push(`Commit check, ${rowOf(28).user}: overridden: ${overridden} (the user's override of the full test run for these exact changes, verify.js --override)`);
+  const ignored = !byHand && ev && ev.tests && !ev.tests.skip ? ev.tests.ignoredOverride : '';
+  if (ignored) warned.push(`Commit check, ${rowOf(28).user}: ${OVERRIDE_IGNORED} (${ignored})`);
   if (tests) {
     if (rowOf(28)[byHand ? 'hand' : 'run'] === 'stop') missing.push(tests);
     else warned.push(`Commit check warning, ${rowOf(28).user}: ${tests.found}. This does not block a commit by hand. To check the changes: ${tests.fix}${/is old:/.test(tests.found) ? `. ${VOLATILE_HINT}` : ''}`);
@@ -296,14 +301,10 @@ function confirmationItem(ev) {
   return { kind: 'confirmation', text: `Confirmation: ${c.reason}. Once the user agrees: ${fix}`, fix };
 }
 
-/** What stands in the way of a full test result, in words for the warning by hand. */
-function testsFound(t, r) {
-  if (t.problem) return `no full test result can be read (${t.problem})`;
-  const full = r && r.mode === 'full';
-  if (full && r.passed !== true) return 'the last full test run failed';
-  if (full && typeof r.fingerprint === 'string') return 'the last passing full test run is old: the changes have changed since';
-  if (!r && t.related) return 'only the related tests ran: no full test run is on record';
-  return 'no full test run is on record';
+/** The one coverage answer (lib/coverage.js) for the tests evidence: what experts.js gathered, or asked here from its parts. */
+function coverageOf(t) {
+  if (t.coverage) return t.coverage;
+  return fullRunCovers({ record: t.record, problem: t.problem, hash: t.hash, head: t.head, testCommand: t.command, checkCommand: t.check, override: t.override });
 }
 
 /**
@@ -318,9 +319,8 @@ function testsItem(ev) {
   if (t.unreadable) return { kind: 'tests', text: `Gate G7: ${t.unreadable}, so the test command is unknown. Fix the plan, then run ${run}.`, found: `${t.unreadable}, so the test command is unknown`, fix: 'fix the plan, then run the full suite' };
   if (t.noCommand) return { kind: 'tests', text: "Gate G7: the plan has no test_command, so no full test run can cover these changes. Fix: set test_command in the plan's front matter, then run the full suite with the verify script, then commit again.", found: 'the plan has no test_command, so no full test run can cover these changes', fix: "set test_command in the plan's front matter, then run the full suite" };
   if (!t.command) return null;
-  const r = t.record;
-  const full = r && r.mode === 'full' && r.passed === true;
-  if (full && typeof r.fingerprint === 'string' && r.fingerprint === t.hash) return null;
+  const c = coverageOf(t);
+  if (c.covers) return null;
   // A card of the unattended run (5.2.0): a passing run of the related tests on exactly these changes is enough here,
   // because the run makes one full run after all the cards. A run that chose the full suite wrote the full record above.
   if (t.fullAtEnd) {
@@ -329,10 +329,10 @@ function testsItem(ev) {
     const once = t.script ? `\`${t.script}\`` : `\`${t.command}\``;
     return { kind: 'tests', text: `Gate G7: no passing test run covers these changes (the related tests did not run after the last change, or they failed). Run ${once} once, then commit again. ${VOLATILE_HINT}`, fix: t.script || t.command };
   }
-  const why = t.problem ? ` (${t.problem})` : '';
-  const found = testsFound(t, r);
-  if (full && typeof r.fingerprint === 'string') return { kind: 'tests', text: `Gate G7: the changes have changed since the last passing full test suite run. Run ${run} once, then commit again. ${VOLATILE_HINT}`, found, fix };
-  return { kind: 'tests', text: `Gate G7: no passing full test suite run covers these changes (only related tests ran, or none, or the last full run failed)${why}. Run ${run} once, then commit again.`, found, fix };
+  const r = t.record;
+  const found = !r && !t.problem && t.related ? 'only the related tests ran: no full test run is on record' : c.reason;
+  if (/is old:/.test(c.reason)) return { kind: 'tests', text: `Gate G7: the changes have changed since the last passing full test suite run. Run ${run} once, then commit again. ${VOLATILE_HINT}`, found, fix };
+  return { kind: 'tests', text: `Gate G7: no passing full test suite run covers these changes (${found}). Run ${run} once, then commit again.`, found, fix };
 }
 
 /**

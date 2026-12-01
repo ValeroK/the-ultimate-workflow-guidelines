@@ -247,8 +247,9 @@ function recordTypedRun(ev, from) {
     if (/hooks[\\/]verify\.js\b/.test(ev.command || '')) return;
     // Rule 33: the typed command ran no check command, so its pass is not a full run. A failure still counts.
     if (result.verified.passed && String(state.data.check_command || '').trim()) return;
+    // Recorded as the plan's test command, which the typed line ran at its end: coverage compares it with the plan's.
     try {
-      verify.recordFull(root, { passed: result.verified.passed, command: String(ev.command) });
+      verify.recordFull(root, { passed: result.verified.passed, command: String(state.data.test_command).trim() });
     } catch {
       // Not recorded means the commit asks for a full run again; never a block from here.
     }

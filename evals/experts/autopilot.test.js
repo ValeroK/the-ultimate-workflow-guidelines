@@ -1309,7 +1309,7 @@ test('full-record: no record, a record of this commit, and a record of another c
   assert.equal(none.current, false);
   assert.equal(none.passed, false);
   const ex = require(path.join(PLUGIN, 'experts', 'experts.js'));
-  const rec = (over) => write(dir, '.ultimate-workflow/verify.json', JSON.stringify({ mode: 'full', passed: true, fingerprint: ex.testFingerprint(dir), head: git(dir, 'rev-parse', 'HEAD'), at: '2026-11-18T10:00:00.000Z', ...over }));
+  const rec = (over) => write(dir, '.ultimate-workflow/verify.json', JSON.stringify({ mode: 'full', passed: true, command: 'node --test "test/**/*.test.js"', fingerprint: ex.testFingerprint(dir), head: git(dir, 'rev-parse', 'HEAD'), at: '2026-11-18T10:00:00.000Z', ...over }));
   rec({});
   assert.deepStrictEqual([json(cli(dir, 'full-record')).current, json(cli(dir, 'full-record')).passed], [true, true]);
   rec({ passed: false });

@@ -1,10 +1,10 @@
 'use strict';
 
 // The confirmation of a plan by the user's answer in the plan dialog (ExitPlanMode). The only source is the host's
-// PostToolUse event of that dialog; a command that a session types never confirms. The session names, before the
-// dialog, what to write: `.ultimate-workflow/run/confirm-target.json` with `from` (the plan file it shows), `out`
-// (PLAN-<name>.md) and optionally `run_folder` (here or new). The event confirms only when the answer is an approval
-// of that same file.
+// PostToolUse event of that dialog; a command that a session types never confirms. The session names, before plan
+// mode (where nothing else can be written), what to write: `.ultimate-workflow/run/confirm-target.json` with `out`
+// (PLAN-<name>.md), optionally `run_folder` (here or new) and optionally `from` (the plan file it shows). Without
+// `from` the plan file of the dialog is written; with it, the event confirms only an approval of that same file.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -44,14 +44,14 @@ function confirmFromDialog(ev, root) {
   }
   const from = target && typeof target.from === 'string' ? target.from : '';
   const out = target && typeof target.out === 'string' ? target.out : '';
-  if (!from || !out) return no('the confirm target has no `from` or no `out`');
+  if (!out) return no('the confirm target has no `out`');
   if (!shown) return no('the answer names no plan file');
-  if (path.resolve(root, from) !== path.resolve(root, shown)) return no(`the plan that was shown (${shown}) is not the plan the target names (${from})`);
+  if (from && path.resolve(root, from) !== path.resolve(root, shown)) return no(`the plan that was shown (${shown}) is not the plan the target names (${from})`);
   if (path.basename(out) !== out || !/^PLAN-.+\.md$/i.test(out)) return no(`the target's out (${out}) is not a PLAN-<name>.md file name`);
   const runFolder = target.run_folder === undefined ? '' : String(target.run_folder);
   if (runFolder && !/^(here|new)$/.test(runFolder)) return no(`run_folder is "${runFolder}", not here or new`);
   try {
-    require('../../experts/experts.js').present({ from, out, confirm: 'plan_confirmed', runFolder, cwd: root });
+    require('../../experts/experts.js').present({ from: from || shown, out, confirm: 'plan_confirmed', runFolder, cwd: root });
   } catch (err) {
     return no(`the write was refused (${err.refusal && err.refusal.reason ? err.refusal.reason : err.message}). Nothing was written`);
   }

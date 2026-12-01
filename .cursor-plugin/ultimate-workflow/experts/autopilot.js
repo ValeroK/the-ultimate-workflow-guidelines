@@ -2714,7 +2714,9 @@ function movePlan(root, file, folder) {
  */
 function runPlace(cwd, { plan, feature }) {
   checkFeature(feature);
-  const file = planFileOf(cwd, plan, 'run-place', 'takes one plan file of this repository');
+  // Before plan mode the plan is only the draft that step 1 of plan.md writes.
+  const draft = path.join('.ultimate-workflow', 'run', 'plan.draft.md');
+  const file = plan && path.resolve(cwd, plan) === path.resolve(cwd, draft) ? draft : planFileOf(cwd, plan, 'run-place', 'takes one plan file of this repository, or its draft');
   const text = fs.readFileSync(path.join(cwd, file), 'utf8');
   const several = require('../lib/repos.js').declared(text).list.length > 0;
   const files = dirtyFiles(cwd, text, '', { firstStart: true });

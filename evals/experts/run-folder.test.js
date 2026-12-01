@@ -605,6 +605,17 @@ test('run-place asks as before when the plan has no run_folder', () => {
   assert.strictEqual(place.recommend, 'here');
 });
 
+test('run-place reads the plan draft, before plan mode, and no other file under .ultimate-workflow', () => {
+  const world = h.createWorld({ files: FILES });
+  world.main.write('.ultimate-workflow/run/plan.draft.md', planOf());
+  const place = succeeds(world, ['run-place', '--plan', '.ultimate-workflow/run/plan.draft.md', '--feature', 'f']);
+  assert.strictEqual(place.ask, true);
+  assert.strictEqual(place.recommend, 'here');
+  world.main.write('.ultimate-workflow/run/other.md', planOf());
+  const r = world.cli(['run-place', '--plan', '.ultimate-workflow/run/other.md', '--feature', 'f']);
+  assert.notStrictEqual(r.status, 0);
+});
+
 test('a run in the folder of the plan works on its new branch with one plan file', () => {
   const world = h.createWorld({ files: FILES });
   world.main.write('PLAN-f.md', planOf());

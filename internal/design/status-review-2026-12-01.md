@@ -179,3 +179,15 @@ The first review raised five gaps, which were fixed before the commit:
 - **6:** structure, such as splitting `autopilot.js`. No token saving.
 - **Text left:** the Cursor rule (T10, F7), T18, H11; P8 (skip the experts check right after a review, 82–98k each time); P12.
 - **Older items:** Run 3 (Telegram), the-ceo schedule branch, PLAN-lighter-flow still not marked done, and a merge or release.
+
+## 7. Your decisions on the open items (2026-12-01)
+
+1. **F4, full-run coverage:** one piece of code decides it. A full run counts only when it covers the change and the existing tests (no regressions), with the plan's own test and check commands. An explicit instruction from you can override it by hand.
+2. **F5 and F6:** fix both now with one safe writer for run records (A11). It stops on a damaged file, and `drop-card` checks everything before it changes the plan.
+3. **The records guard:** accept the risk, and write it down as a known limit.
+4. **Medium items:** fix (a), each card keeps its own restore note. (b), the store key and cleanup, and (c), a rule 33 behaviour test, stay open.
+5. **Installed plugin:** install 5.5.0 now, so this repo's own checks get the F11 fix.
+6. **Verification f, g, h:** automated tests only, with no live check.
+7. **Fault J:** dropped. It is the test project's bug, and a test run judges only the plugin.
+   The real run on the new version comes after these fixes, so one run measures everything.
+8. **After that run:** R15 (no verify card that only runs the full suite and checks) and P8 (skip the experts check right after a review of the same changes). Batches 4 and 5 are not chosen.

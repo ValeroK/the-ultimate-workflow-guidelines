@@ -2410,6 +2410,7 @@ const VALUE_FLAGS = {
   '--phase': 'phase', '--section': 'section', '--card': 'card', '--name': 'name', '--title': 'title', '--paths': 'paths', '--carried': 'carried',
   '--depends': 'depends', '--experts': 'experts', '--result': 'result', '--field': 'field', '--out': 'out', '--confirm': 'confirm', '--from': 'from',
   '--replace-section': 'replaceSection', '--from-heads': 'fromHeads', '--args-file': 'argsFile',
+  '--run-folder': 'runFolder',
 };
 const SWITCH_FLAGS = { '--append': 'append', '--replace': 'replace', '--delta': 'delta' };
 
@@ -2551,7 +2552,7 @@ function main(argv) {
     }
     if (o.cmd === 'present') {
       try {
-        out(present({ result: o.result, field: o.field, out: o.out || (o.confirm && !o.from && !o.result && o.plan ? o.plan : o.out), from: o.from, confirm: o.confirm, append: o.append, replace: o.replace, replaceSection: o.replaceSection || '', cwd: o.cwd }));
+        out(present({ result: o.result, field: o.field, out: o.out || (o.confirm && !o.from && !o.result && o.plan ? o.plan : o.out), from: o.from, confirm: o.confirm, append: o.append, replace: o.replace, replaceSection: o.replaceSection || '', runFolder: o.runFolder || '', cwd: o.cwd }));
       } catch (err) {
         if (!err.refusal) throw err;
         // One JSON line for a refused plan, and the same words on stderr as every other refusal.

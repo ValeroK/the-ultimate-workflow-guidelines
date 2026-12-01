@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.6.1] - 2026-12-01
+
+A fix from a real Full-tier run on Claude Code. No rule of `memory/holds.md` changed.
+
+### Fixed: the plan dialog confirms the plan again
+
+- Claude Code's plan mode allows writing only its plan file, so the confirm target that `commands/plan.md` wrote right before `ExitPlanMode` was never written, and the dialog confirmed nothing. `plan.md` now writes the draft, asks the run-folder question (`run-place` reads `.ultimate-workflow/run/plan.draft.md`) and writes `.ultimate-workflow/run/confirm-target.json` before `EnterPlanMode`, while writing is still allowed. `feature.md`, `phases/run.md` and `docs/gates.md` say so.
+- The target's `from` is optional (`hooks/lib/plan-confirm.js`). With none, the hook writes the plan file the dialog shows; with one, it still confirms only that same file. Approval only, the `out` check and the `run_folder` check stay.
+- `experts.js present` takes `--run-folder here|new`, and the fallback command in `plan.md` step 5 passes it, so the user's run-folder answer is not lost.
+
 ## [5.6.0] - 2026-12-01
 
 Two savings chosen by the user (status review 2026-12-01, item 8). No rule of `memory/holds.md` changed.

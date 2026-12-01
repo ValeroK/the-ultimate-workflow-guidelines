@@ -16,12 +16,12 @@ const CARDS = [{ name: 'a', paths: ['src/a.js'] }];
 const FRONT = { test_command: 'node suite.js' };
 const TARGET = path.join('.ultimate-workflow', 'run', 'confirm-target.json');
 
-function setup({ target = {}, writeTarget = true } = {}) {
+function setup({ target = {}, writeTarget = true, noFrom = false } = {}) {
   const world = h.createWorld({ files: { 'suite.js': '', 'src/a.js': '' } });
   const shown = path.join(world.root, 'plans', 'draft.md');
   fs.mkdirSync(path.dirname(shown), { recursive: true });
   fs.writeFileSync(shown, h.planText({ feature: 'f', front: FRONT, cards: CARDS }));
-  if (writeTarget) world.main.write(TARGET, JSON.stringify({ from: shown, out: 'PLAN-f.md', ...target }));
+  if (writeTarget) world.main.write(TARGET, JSON.stringify({ ...(noFrom ? {} : { from: shown }), out: 'PLAN-f.md', ...target }));
   return { world, shown };
 }
 
@@ -78,6 +78,40 @@ test('a plan file that is not the target does not confirm', () => {
   assert.ok(!fs.existsSync(plan));
 });
 
+test('a target written before plan mode has no from: the plan the dialog shows is confirmed', () => {
+  const { world, shown } = setup({ noFrom: true, target: { run_folder: 'here' } });
+  const { said, plan } = dialog(world, shown, approved);
+  assert.match(said, /confirmed by your answer; PLAN-f\.md written/);
+  const data = front(plan);
+  assert.strictEqual(data.plan_confirmed, true);
+  assert.strictEqual(data.run_folder, 'here');
+});
+
+test('a target with no from and an answer with no file path uses the event plan file', () => {
+  const { world, shown } = setup({ noFrom: true });
+  const { said, plan } = dialog(world, shown, 'User has approved your plan. You can now start coding.');
+  assert.match(said, /confirmed by your answer/);
+  assert.strictEqual(front(plan).plan_confirmed, true);
+});
+
+test('a target with a from that is not the plan shown still confirms nothing', () => {
+  const { world, shown } = setup({ target: { from: path.join(require('node:os').tmpdir(), 'uw-no-such-plan', 'elsewhere.md') } });
+  const { said, plan } = dialog(world, shown, approved);
+  assert.match(said, /not confirmed by your answer.*not the plan the target names/);
+  assert.ok(!fs.existsSync(plan));
+});
+
+test('present --run-folder on the command line puts run_folder in the header', () => {
+  const { world, shown } = setup({ writeTarget: false });
+  const r = world.cli(['present', '--from', shown, '--out', 'PLAN-f.md', '--confirm', 'plan_confirmed', '--run-folder', 'here']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const data = front(path.join(world.main.dir, 'PLAN-f.md'));
+  assert.strictEqual(data.run_folder, 'here');
+  assert.strictEqual(data.plan_confirmed, true);
+  const bad = world.cli(['present', '--from', shown, '--out', 'PLAN-g.md', '--run-folder', 'elsewhere']);
+  assert.notStrictEqual(bad.status, 0);
+});
+
 test('no confirm target confirms nothing and says why', () => {
   const { world, shown } = setup({ writeTarget: false });
   const { said, plan } = dialog(world, shown, approved);
@@ -110,4 +144,15 @@ test('hooks.json registers gate.js for PostToolUse of ExitPlanMode', () => {
   const config = JSON.parse(fs.readFileSync(path.join(h.PLUGIN, 'hooks', 'hooks.json'), 'utf8'));
   const group = config.hooks.PostToolUse.find((g) => g.matcher === 'ExitPlanMode');
   assert.ok(group && group.hooks.some((x) => x.command.includes('gate.js')));
+});
+
+test('plan.md writes the confirm target before EnterPlanMode, with no from, and the fallback keeps the run folder', () => {
+  const text = fs.readFileSync(path.join(h.PLUGIN, 'commands', 'plan.md'), 'utf8');
+  const place = text.indexOf('run-place --plan .ultimate-workflow/run/plan.draft.md');
+  const target = text.indexOf('write `.ultimate-workflow/run/confirm-target.json`');
+  const enter = text.indexOf('call `EnterPlanMode`');
+  assert.ok(place !== -1 && target > place && enter > target, `order: run-place ${place}, target ${target}, EnterPlanMode ${enter}`);
+  assert.match(text, /Nothing can be written in plan mode/);
+  assert.match(text, /\{ "out": "PLAN-<feature>\.md", "run_folder": "here" \}/);
+  assert.match(text, /present --from <the file shown> --out PLAN-<feature>\.md --confirm plan_confirmed --run-folder <here\|new>/);
 });

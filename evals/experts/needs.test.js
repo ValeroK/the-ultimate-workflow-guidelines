@@ -193,3 +193,44 @@ test('the plan hash covers the Needs and Situation text', () => {
   assert.notStrictEqual(confirmHash(plan({ situation: SITUATION.replace('change', 'bugfix') })), base, 'the situation word');
   assert.notStrictEqual(confirmHash(plan({ situation: SITUATION.replace('already', 'now') })), base, 'one word of the reason');
 });
+
+// R15 (status review 2026-12-01): a card that only runs the full suite and the checks is redundant with the run's own
+// full run at its end; a verify card that checks something real is kept.
+const { redundantCards } = require(path.join(PLUGIN, 'experts', 'needs.js'));
+const withCards = (cardsText, tests = '### 1: the button\n- the button shows\n  proves: N1\n') => `## Needs\n\n- N1: a user sees the button\n  tasks: 1\n  verify: v1\n\n## Cards\n\n- 1: the button\n  paths: src/button.js, test/button.test.js\n${cardsText}\n## Tests\n\n${tests}`;
+const COMMANDS = { testCommand: 'npm test', checkCommand: 'npm run lint' };
+
+test('R15: a card that only runs the full suite and the checks is redundant, with the reason', () => {
+  for (const title of ['Run the full suite and the checks', 'Verify: run the whole unit suite, ruff and mypy', 'run all tests']) {
+    const plan = withCards(`- v1: ${title}\n  depends: 1\n`);
+    const found = redundantCards(plan, COMMANDS);
+    assert.deepStrictEqual(found.map((r) => r.card), ['v1'], title);
+    assert.match(found[0].reason, /only runs the full suite.*the run's own full run at its end/, title);
+  }
+  // A glob is no file of its own.
+  assert.deepStrictEqual(redundantCards(withCards('- v1: run the full suite and the checks\n  paths: tests/**\n'), COMMANDS).map((r) => r.card), ['v1']);
+});
+
+test('R15: a verify card with a check of its own is kept', () => {
+  const keep = (cardText, tests, commands = COMMANDS, extra = '') => assert.deepStrictEqual(redundantCards(withCards(cardText, tests) + extra, commands), [], cardText + extra);
+  // A named test of its own under ## Tests.
+  keep('- v1: run the full suite and the checks\n', '### 1: the button\n- the button shows\n  proves: N1\n\n### v1: the proof\n- the button answers end to end\n  proves: N1\n');
+  // A file of its own: a doc, a test.
+  keep('- v1: run the full suite and the checks\n  paths: docs/run.md\n');
+  keep('- v1: run the full suite\n  paths: test/e2e.test.js\n');
+  // A behaviour or a goal of its own: a size goal, a named test.
+  keep('- v1: check the bundle stays under 50 KB\n');
+  keep('- v1: run test_login and the suite\n');
+  // The checks with no check_command, and no test command at all, are not covered by the run's end.
+  keep('- v1: run the full suite and the checks\n', undefined, { testCommand: 'npm test' });
+  keep('- v1: run the full suite\n', undefined, { testCommand: '' });
+  // A card another card depends on, and one the run already started.
+  keep('- v1: run the full suite\n- 2: the answer\n  paths: src/answer.js\n  depends: v1\n');
+  keep('- v1: run the full suite\n  status: committed abc1234\n');
+  // A card no need names under verify: (a work card), and a card with carried work.
+  keep('- 2: make ruff and mypy clean\n  paths: src/**\n');
+  keep('- v1: run the full suite\n  carried: finish the retry path from card 1\n');
+  // Other text under its own ### Card heading.
+  assert.deepStrictEqual(redundantCards(withCards('- v1: run the full suite\n') + '\n### Card v1\nRun the suite and the checks.\n', COMMANDS).map((r) => r.card), ['v1']);
+  keep('- v1: run the full suite\n', undefined, COMMANDS, '\n### Card v1\nAlso open the dashboard and compare the totals.\n');
+});

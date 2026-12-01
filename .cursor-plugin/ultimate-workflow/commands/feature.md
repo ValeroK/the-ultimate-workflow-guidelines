@@ -48,7 +48,7 @@ At each stop for the user, follow what `plan.md` and `tests.md` say: the documen
 
 **The build is always the build phase.** When the user wants the cards built in one go with the tests at the end, or the unattended run cannot start, run `build.md` one time for the whole plan: its test writer and its implementer run on Sonnet by default, and it ends with one full run. Never give the build to a general-purpose agent, and never start an agent for it with no model named: such an agent runs on the session model, which on an Opus session is the most costly way to write the code. If you must call an agent directly for build work, it is `uw-implementer` with the model `sonnet`.
 4. `review.md` on the whole change.
-5. `experts.md`, the check before a commit.
+5. `experts.md`, the check before a commit. When nothing changed since the review, its prepare says `upToDate` and the check runs no experts again: it only runs `check`.
 6. `harvest.md`. Its proposals wait for the user, as that command says.
 
 ## 3. When to stop

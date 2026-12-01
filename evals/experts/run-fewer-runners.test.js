@@ -848,3 +848,34 @@ test('same output: the report and the notices of the scenario are those of the g
   const file = path.join(__dirname, 'fixtures', 'run-report-golden.md');
   assert.strictEqual(text, fs.readFileSync(file, 'utf8'), `the report differs from ${file}; when the change is meant, check each line by hand, then replace the file with the text this test built`);
 });
+
+// ---- R15: a card that only runs the full suite and the checks ----
+
+test('R15: a card that only runs the full suite and the checks is dropped at run-start, runs no runner, and the report says why', async () => {
+  const front = { ...FRONT, check_command: 'node -e 0' };
+  const cards = [card('a'), { name: 'v', title: 'Run the full suite and the checks', paths: [], depends: ['a'] }];
+  const plan = h.planText({ front, cards }).replace('### v: Run the full suite and the checks\n- card v works', '').replace('## Cards', '## Needs\n\n- N1: card a works\n  tasks: a\n  verify: v\n\n## Situation\n\nchange: card a exists already\n\n## Cards');
+  const world = h.createWorld({ files: FILES, plan });
+  const started = world.start();
+  assert.deepStrictEqual(started.answer.droppedAtStart.map((r) => r.card), ['v']);
+  const done = await world.run(started, h.standardModels({ cards: { a: work('a') } }));
+  // Before: v:tests-before and v:close (2 runners, plus its writer agents); now none.
+  assert.deepStrictEqual(runnersOf(done, 'v:'), []);
+  assert.deepStrictEqual(done.calls.filter((c) => c.label.startsWith('v:')).map((c) => c.label), []);
+  const v = done.result.cards.find((c) => c.card === 'v');
+  assert.strictEqual(v.status, 'dropped', done.result.summary);
+  assert.match(v.reason, /dropped at run-start: it only runs the full suite and the checks, which the run's own full run at its end does/);
+  assert.match(done.result.fullSuite.text, /^Full suite: passed/, done.result.summary);
+  const report = finish(world, done);
+  assert.match(report, /\| v \| Run the full suite and the checks \| dropped \|.*at run-start: it only runs the full suite and the checks/);
+});
+
+test('R15: a verify card with a test of its own is kept and built', async () => {
+  const front = { ...FRONT, check_command: 'node -e 0' };
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front, cards: [card('a'), { name: 'v', title: 'Run the full suite and the checks', paths: ['test/v.test.js'], depends: ['a'] }] }) });
+  const started = world.start();
+  assert.strictEqual(started.answer.droppedAtStart, undefined);
+  const done = await world.run(started, h.standardModels({ cards: { a: work('a'), v: work('v') } }));
+  assert.notStrictEqual(done.result.cards.find((c) => c.card === 'v').status, 'dropped', done.result.summary);
+  assert.ok(runnersOf(done, 'v:').length > 0, done.result.summary);
+});

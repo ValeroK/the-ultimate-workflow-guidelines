@@ -1393,6 +1393,31 @@ function computeDelta(cwd, changes) {
   return { delta: { base, files, changed, dependents, removed, chain: chain + 1, experts }, deltaFile };
 }
 
+/**
+ * Whether the experts check has nothing to do: the last recheck and every expert it selected, and every effective
+ * expert of the plan, already reviewed exactly these changes (the gate's own test, rule 29). A review right before the
+ * check is that evidence. Null when anything is missing, so the check runs.
+ */
+function reviewUpToDate(cwd, changes, planFile, pluginRoot) {
+  if (changes.merge || changes.files.length === 0) return null;
+  const hash = sha(changes.diff);
+  const recheck = readJson(evidenceFile(cwd, 'review', '_recheck'));
+  if (!recheck || recheck.hash !== hash || recheck.recheckFailed) return null;
+  const final = recheck.final || [];
+  let planned = [];
+  if (planFile) {
+    try {
+      planned = effectiveExperts(cwd, path.resolve(cwd, planFile), pluginRoot, changes.files).experts;
+    } catch {
+      return null;
+    }
+  }
+  if (planned.some((n) => !final.includes(n))) return null;
+  if (final.some((n) => { const r = readJson(evidenceFile(cwd, 'review', n)); return !r || r.hash !== hash || (r.range && r.range !== 'working'); })) return null;
+  const who = final.length ? `every expert it selected (${final.join(', ')})` : 'it selected no expert';
+  return { hash, experts: final, reason: `nothing changed since the review of ${hash.slice(0, 12)}: its recheck and ${who} already cover these exact changes` };
+}
+
 // ---- evidence ----
 
 const evidenceFile = (cwd, stage, name) => path.join(cwd, EVIDENCE, stage, `${name}.json`);
@@ -1575,9 +1600,12 @@ function rebuildMemoryIndex(cwd) {
   return { ...(rebuilt ? { memoryIndex: 'rebuilt' } : {}), ...(warnings.length ? { memoryWarnings: warnings } : {}) };
 }
 
-function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = false, feature = '', fromHeads = {} } = {}) {
+function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = false, feature = '', fromHeads = {}, plan = '' } = {}) {
   const memoryDone = delta && range === 'working' ? rebuildMemoryIndex(cwd) : {};
   const changes = workingChanges(cwd);
+  // The experts check right after a review of the same changes: nothing to run and nothing new to record.
+  const upToDate = delta && range === 'working' ? reviewUpToDate(cwd, changes, plan, pluginRoot) : null;
+  if (upToDate) return { upToDate: true, reason: upToDate.reason, hash: upToDate.hash, range, experts: upToDate.experts, ...memoryDone };
   let diff = range === 'working' ? changes.diff : git(cwd, ['diff', ...DIFF_FORMAT, range]);
   // A run of several repositories (lib/repos.js): one review reads the changes of all of them. The diff of
   // each other repository follows the main one under a line that names it, and its paths carry its name
@@ -2315,7 +2343,7 @@ function runArgs(pluginRoot, cwd, args) {
         preflight = { ok: false, reason: `missing input: ${err.message}` };
       }
     }
-    return { name: c.name, title: c.title, paths: c.paths, depends: c.depends || [], carried: c.carried, experts, ownExperts: Array.isArray(c.experts), briefs: b, reviewSkills, preflight, ...(Array.isArray(args.verifyCards) && args.verifyCards.includes(c.name) ? { verify: true } : {}), ...(c.committed ? { committed: c.committed } : {}), ...(c.parked ? { parked: c.parked } : {}), ...(cardsLib.statusKind(c.status) === 'dropped' ? { dropped: true } : {}) };
+    return { name: c.name, title: c.title, paths: c.paths, depends: c.depends || [], carried: c.carried, experts, ownExperts: Array.isArray(c.experts), briefs: b, reviewSkills, preflight, ...(Array.isArray(args.verifyCards) && args.verifyCards.includes(c.name) ? { verify: true } : {}), ...(c.committed ? { committed: c.committed } : {}), ...(c.parked ? { parked: c.parked } : {}), ...(cardsLib.statusKind(c.status) === 'dropped' ? { dropped: true, dropReason: String(c.status).replace(/^dropped;?\s*/, '') } : {}) };
   });
   const fwdPath = (p) => p.replace(/\\/g, '/');
   return {
@@ -2500,7 +2528,7 @@ function main(argv) {
       if (o.add === null) fail('select needs --add a,b (use --add "" to record that none apply)');
       return out(selectIntoPlan(needPlan(), o.add, list(o.pluginRoot).experts.map((e) => e.name)));
     }
-    if (o.cmd === 'prepare') return out(prepare(o.cwd, o.range, o.pluginRoot, { delta: o.delta, feature: o.feature || '', fromHeads: Object.fromEntries(String(o.fromHeads || '').split(',').map((s) => s.split('=').map((x) => x.trim())).filter((x) => x.length === 2 && x[0] && /^[0-9a-f]{7,40}$/.test(x[1]))) }));
+    if (o.cmd === 'prepare') return out(prepare(o.cwd, o.range, o.pluginRoot, { delta: o.delta, plan: o.plan, feature: o.feature || '', fromHeads: Object.fromEntries(String(o.fromHeads || '').split(',').map((s) => s.split('=').map((x) => x.trim())).filter((x) => x.length === 2 && x[0] && /^[0-9a-f]{7,40}$/.test(x[1]))) }));
     if (o.cmd === 'fingerprint') return out({ hash: fingerprint(o.cwd) });
     if (o.cmd === 'record') {
       if (!o.stage) fail('record needs --stage plan|tests|review');

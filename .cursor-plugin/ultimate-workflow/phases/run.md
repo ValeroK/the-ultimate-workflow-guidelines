@@ -41,6 +41,8 @@ Raise any open question one at a time, each with the issue, what each answer cha
 
 `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" run-start --plan <plan file> --feature <feature>` (add `--implementer-model` / `--diagnoser-model` if the user asked, as in `build.md`, and `--runner-model` for the agents that only run a command of the run that reads or checks (a step that commits, parks, records or notifies stays on the build model, because it cannot run a second time): they are on Haiku by default, `ULTIMATE_WORKFLOW_RUNNER_MODEL` changes it, and `inherit` is the session model; `ULTIMATE_WORKFLOW_BUILD_MODEL` also applies, and every role of the run uses them). Run it as one command and do nothing between it and the Workflow call. When it answers `needs: "other-run"`, another run is not finished in this folder: tell the user which one and stop. Two runs at the same time in one folder are not supported. Add `--take-over` only when the user says that the other run is stopped and will not continue. It:
 
+A card that only runs the full suite and the checks (no file of its own, no test of its own under `## Tests`, and a title that says nothing else) is dropped by `run-start`, because the run's full run at its end does exactly that (the test command, and the check command when the title names checks). `run-start` lists it in `droppedAtStart` with the reason, its `status:` line says why, and the report lists it as dropped with that reason; tell the user in one line. A card that names a file, a test or a goal of its own is built as usual.
+
 `run-start` answers with `needs:` when it cannot go on. Tell the user the cause, change nothing yourself, and run the same command again when it is gone:
 
 | `needs` | What to do |

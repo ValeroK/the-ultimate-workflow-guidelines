@@ -189,10 +189,50 @@ function fileReasons(tests, cardName, { cards, map, planText, readFile }) {
   return reasons;
 }
 
+// The words of a card that only runs the full suite and the checks. Anything else in its text is work of its own.
+const SUITE_ONLY = /\b(?:the|a|an|all|and|or|plus|then|with|of|on|in|for|to|it|its|is|are|be|that|again|still|once|final|last|end|step|card|whole|full|entire|complete|project|repo|repository|everything|run|runs|running|rerun|execute|verify|verification|confirm|ensure|make|sure|pass|passes|passing|green|clean|unit|integration|test|tests|testing|suite|suites|test_command|command|commands|ci|check|checks|checking|check_command|lint|linter|linting|ruff|mypy|pyright|eslint|tsc|type|types|typecheck|typechecks|static|analysis|format|formatting|formatter|prettier|black)\b/gi;
+const NAMES_CHECKS = /\b(?:check|checks|checking|check_command|lint|linter|linting|ruff|mypy|pyright|eslint|tsc|types?|typechecks?|static|format|formatting|formatter|prettier|black)\b/i;
+const NAMES_SUITE = /\b(?:suites?|tests?|testing|test_command)\b/i;
+
+/**
+ * The cards that only run the full suite and the checks, which the run's own full run at its end does (test_command,
+ * and check_command when the plan has one): `[{ card, reason }]`. Such a card names no file (a glob names none), has no
+ * test of its own under `## Tests`, and its title and `### Card <name>` text hold only words of running the suite and the
+ * checks. Only a verify card (one a need names under `verify:`) is dropped. A card with carried work, a card another card
+ * depends on, a card the run already started, and the only card are kept.
+ */
+function redundantCards(planText, { testCommand = '', checkCommand = '' } = {}) {
+  if (!String(testCommand).trim()) return [];
+  const all = lines(planText);
+  const cards = parseCards(planText);
+  if (cards.length < 2) return [];
+  const range = testsRange(all);
+  const verifyCards = new Set(parseNeeds(planText).map.flatMap((m) => m.verify));
+  const out = [];
+  for (const card of cards) {
+    if (!verifyCards.has(card.name) || (card.carried || []).length > 0) continue;
+    if (card.committed || card.parked || !['none', 'pending'].includes(cardsLib.statusKind(card.status))) continue;
+    if (cards.some((c) => (c.depends || []).includes(card.name))) continue;
+    if (card.paths.some((p) => !/[*?{]/.test(p) && !cardsLib.cleanPath(p).endsWith('/'))) continue;
+    if (range) {
+      const own = cardTests(all, range, card.name);
+      if (own.tests.length > 0 || own.cases.length > 0) continue;
+    }
+    const detail = (cardsLib.headingCardText(planText, card.name) || '').split(/\r?\n/).slice(1).join(' ');
+    const text = `${card.title} ${detail}`;
+    if (text.replace(/[-*#`>]/g, ' ').replace(SUITE_ONLY, ' ').replace(/[\s.,;:()/'"!&+]+/g, '') !== '') continue;
+    const checks = NAMES_CHECKS.test(text);
+    if (!checks && !NAMES_SUITE.test(text)) continue;
+    if (checks && !String(checkCommand).trim()) continue;
+    out.push({ card: card.name, reason: `it only runs the full suite${checks ? ' and the checks' : ''}, which the run's own full run at its end does (test_command${checks ? ' and check_command' : ''})` });
+  }
+  return out;
+}
+
 /** The values of a plan line `key: value` (an optional bullet before it), in order. */
 const lineValues = (planText, key) => [...String(planText || '').matchAll(new RegExp(`^\\s*(?:[-*]\\s+)?${key}:[ \\t]*(.+?)\\s*$`, 'gim'))].map((m) => m[1]);
 
 /** The test ids of the plan's `pinned:` lines. */
 const pinnedIds = (planText) => lineValues(planText, 'pinned').flatMap((v) => v.split(/[\s,;]+/));
 
-module.exports = { testsCheck, testsRange, pinnedIds };
+module.exports = { testsCheck, testsRange, pinnedIds, redundantCards };

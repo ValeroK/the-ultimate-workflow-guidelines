@@ -236,7 +236,7 @@ test('the bootstrap skill and its rule mirror both describe the generated index'
   assert.match(skill, /memory index/, 'the workflow skill never says the index is generated');
 });
 
-test('plugin manifests and the CHANGELOG say 5.5.1', () => {
+test('plugin manifests and the CHANGELOG say 5.6.0', () => {
   const versions = [
     JSON.parse(pread('.claude-plugin/plugin.json')).version,
     JSON.parse(pread('.cursor-plugin/plugin.json')).version,
@@ -244,8 +244,8 @@ test('plugin manifests and the CHANGELOG say 5.5.1', () => {
     JSON.parse(read('.claude-plugin/marketplace.json')).plugins[0].version,
     JSON.parse(read('.cursor-plugin/marketplace.json')).plugins[0].version,
   ];
-  assert.deepEqual(versions, ['5.5.1', '5.5.1', '5.5.1', '5.5.1', '5.5.1']);
-  assert.match(read('CHANGELOG.md'), /^## \[5\.5\.1\] - \d{4}-\d{2}-\d{2}$/m);
+  assert.deepEqual(versions, ['5.6.0', '5.6.0', '5.6.0', '5.6.0', '5.6.0']);
+  assert.match(read('CHANGELOG.md'), /^## \[5\.6\.0\] - \d{4}-\d{2}-\d{2}$/m);
   assert.match(read('docs/gates.md'), /Staging does not move the fingerprint/);
   // 5.1.1 was prepared and never released: its entries are under 5.2.0, and it has no heading of its own.
   assert.doesNotMatch(read('CHANGELOG.md'), /^## \[5\.1\.1\]/m);

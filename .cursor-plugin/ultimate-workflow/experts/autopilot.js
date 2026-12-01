@@ -3008,6 +3008,9 @@ function commitIgnore(dir) {
   return c.status === 0 ? null : (c.stderr || '').trim();
 }
 
+// The start of the status line of a card run-start dropped as redundant; run.js names it so in the report.
+const REDUNDANT = 'at run-start: ';
+
 function startRun(cwd, { plan, feature, resume = null, implementerModel = '', diagnoserModel = '', runnerModel = '', takeOver = false, gitVersion = installedGit() }, done) {
   if (!plan) throw new Error('run-start needs --plan');
   checkFeature(feature);
@@ -3280,8 +3283,11 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
     const file = path.resolve(cwd, plan);
     fs.writeFileSync(file, require('./experts.js').setConfirmed(fs.readFileSync(file, 'utf8'), 'tests_confirmed', { byCode: true }));
   }
+  // A card that only runs the full suite and the checks is dropped: the run's full run at its end does exactly that.
+  const redundant = require('./needs.js').redundantCards(fs.readFileSync(path.resolve(cwd, plan), 'utf8'), { testCommand: planCommand, checkCommand: String(front.check_command || '') });
+  for (const r of redundant) setStatus(cwd, plan, r.card, `dropped; ${REDUNDANT}${r.reason}`);
   for (const c of planCards) {
-    if (c.committed || c.parked || c.status) continue;
+    if (c.committed || c.parked || c.status || redundant.some((r) => r.card === c.name)) continue;
     setStatus(cwd, plan, c.name, 'pending');
   }
   for (const r of started) {
@@ -3336,7 +3342,7 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
     if (pre.overBudget) notify(cwd, { feature, kind: 'over-budget', card: c.name, reason: `the context pack is about ${pre.tokens} tokens, over its budget of ${pre.budget}: the required entries alone are too large` });
   }
   const failed = embedded.cards.filter((c) => c.preflight && c.preflight.ok === false).map((c) => ({ card: c.name, reason: c.preflight.reason }));
-  return { ok: true, branch: branch.branch, created: branch.created, ...(started.length ? { repos: started } : {}), warnings, ...(ignoreCommit ? { ignoreCommit } : {}), ...(setupRan ? { setup: 'ran' } : {}), baseline, scriptPath: s.scriptPath, cards: embedded.cards.map((c) => c.name), preflightFailed: failed, ...(interrupted.length ? { interrupted } : {}), ...(resumeNotice ? { resumeNotice } : {}) };
+  return { ok: true, branch: branch.branch, created: branch.created, ...(started.length ? { repos: started } : {}), warnings, ...(ignoreCommit ? { ignoreCommit } : {}), ...(setupRan ? { setup: 'ran' } : {}), baseline, scriptPath: s.scriptPath, cards: embedded.cards.map((c) => c.name), preflightFailed: failed, ...(redundant.length ? { droppedAtStart: redundant } : {}), ...(interrupted.length ? { interrupted } : {}), ...(resumeNotice ? { resumeNotice } : {}) };
 }
 
 /**

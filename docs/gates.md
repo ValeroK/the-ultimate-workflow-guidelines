@@ -69,6 +69,8 @@ A passing `verify.js --full` is recorded with the fingerprint of the changes it 
 
 Committing a merge used to ask the experts to review everything the other branch brought in, which was reviewed where it was made: 36 files and about a million tokens on one card, or a stop for the user. Now, while a merge is being committed (`MERGE_HEAD` exists, no unresolved conflicts, tracked files in the working tree equal to the index), the changes the gates look at are the merge's **combined diff**: what is in neither parent. A clean merge has none, so G6 has nothing to review; a hand-resolved conflict shows only the resolution. If anything is unclear (an unresolved conflict, an edit not yet staged), the whole diff against HEAD is used, so doubt means reviewing more. A changed-only recheck is refused during a merge.
 
+The experts check right after a review of the same changes runs no experts again: when the last recheck and every expert the commit needs already reviewed exactly this fingerprint, `prepare --delta` says `upToDate` and the check only runs `experts.js check`. Any change after the review makes it run as usual.
+
 G7 still applies, on the **tree** that will be committed: a merge's combined diff can be empty while its tree has never been tested. A merge whose tree equals HEAD's, or differs only in documents, needs no run.
 
 To see what is new in a merge before committing, in PowerShell with the merge staged:

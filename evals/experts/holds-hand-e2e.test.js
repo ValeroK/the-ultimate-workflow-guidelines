@@ -58,11 +58,15 @@ async function lightWork() {
 
 /**
  * The experts check of the uncommitted changes: prepare with --delta, the plan's experts, the review script with experts
- * only, and record from its output file. `findings` are what the fake security reviewer reports.
+ * only, and record from its output file; nothing when prepare says the changes are reviewed already (upToDate). `findings` are
+ * what the fake security reviewer reports.
  */
 async function expertsCheck(world, findings = []) {
-  const prepared = world.sh(`node "${h.fwd(h.CLI)}" prepare --range working --delta > .ultimate-workflow/run/prepare.json`);
+  const prepared = world.sh(`node "${h.fwd(h.CLI)}" prepare --range working --delta --plan ${world.planFile} > .ultimate-workflow/run/prepare.json`);
   assert.strictEqual(prepared.status, 0, said(prepared));
+  // A review of these exact changes is on record: commands/experts.md skips the workflow and the record, and runs check.
+  const answer = JSON.parse(world.main.read('.ultimate-workflow/run/prepare.json'));
+  if (answer.upToDate) return answer;
   const experts = succeeds(world, ['read', '--plan', world.planFile]).json.effective.experts;
   const review = await runPhase(world, 'review', { range: 'working', experts, plan: world.planFile, expertsOnly: true }, (agent) => {
     const required = agent.call.schema.required;
@@ -128,8 +132,8 @@ test('rule 30: N7 a high and high finding blocks until the repaired change is re
   const first = await expertsCheck(world, [blocking]);
   assert.strictEqual(first.open.length, 1, JSON.stringify(first.open));
   refused(world, /1 blocking finding/, /MARK-blocking-finding/);
-  // The same change, reviewed again, is still blocked.
-  await expertsCheck(world, [blocking]);
+  // The same change, checked again, runs no review (it is on record) and is still blocked.
+  assert.strictEqual((await expertsCheck(world, [blocking])).upToDate, true);
   refused(world, /1 blocking finding/);
   // The repair alone is not enough: the repaired change has to be reviewed.
   world.main.write('src/a.js', source(2));

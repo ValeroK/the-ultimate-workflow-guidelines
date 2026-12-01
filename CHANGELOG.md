@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.6.0] - 2026-12-01
+
+Two savings chosen by the user (status review 2026-12-01, item 8). No rule of `memory/holds.md` changed.
+
+### Changed: no card that only runs the full suite and the checks (R15)
+
+- The plan prompt tells the planner never to write a verify card whose only work is to run the full suite and the checks: the run ends with one full run of the test command and the check command, which does exactly that. In Run 1 such a card cost about 100k tokens (8 agents).
+- `run-start` drops such a card when the plan has one anyway (`needs.js redundantCards`): no file of its own (a glob names none), no test of its own under `## Tests`, nothing else in its title or `### Card` text, nothing that depends on it, and a test command (and a check command when it names checks). Its `status:` line, `droppedAtStart` in the answer of `run-start`, and the report say it was dropped at run-start and why. A card that names a file, a test or a goal of its own is built as before. No user turn is needed.
+
+### Changed: no second experts pass right after a review of the same changes (P8)
+
+- `experts.js prepare --delta [--plan <plan file>]` answers `upToDate: true` with the reason, and writes nothing, when the last recheck and every expert it selected, and every effective expert of the plan, already reviewed exactly this fingerprint. `commands/experts.md` then skips the workflow, the record and the ledger step and runs `check`; `commands/feature.md` and `docs/gates.md` say so. A change after the review, an expert with no review at this fingerprint, or a recheck that had no answer makes the check run as before. Rule 29 still holds: the review on record is the expert review of the exact changes. The unattended run needs no change: its experts check after the review runs only after a fix was committed.
+
 ## [5.5.1] - 2026-12-01
 
 One check for full-run coverage, safe run records, and the restore notes of each card. Rules 28 and 33 of `memory/holds.md` changed, by the user's decision (2026-12-01): one check decides coverage, and the user may override it.

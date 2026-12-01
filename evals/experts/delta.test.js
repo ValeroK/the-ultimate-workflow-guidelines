@@ -259,3 +259,63 @@ test('plan and tests commands write the document with experts.js present, which 
     assert.match(text, /decodes the five HTML entities/, c);
   }
 });
+
+// P8 (status review 2026-12-01): the experts check right after a review of the same changes runs no workflow.
+const prepared = (dir) => fs.readFileSync(path.join(dir, '.ultimate-workflow', 'experts', 'prepared.json'), 'utf8');
+const planWith = (dir, experts) => {
+  write(path.join(dir, 'PLAN-p8.md'), `---\nexperts: [${experts.join(', ')}]\n---\n\n# Plan\n`);
+  return 'PLAN-p8.md';
+};
+
+test('P8: a review on record at this fingerprint makes prepare --delta upToDate, and it records nothing new', () => {
+  const dir = card();
+  fullReview(dir);
+  const before = prepared(dir);
+  const p = ex.prepare(dir, 'working', PLUGIN, { delta: true, plan: planWith(dir, ['frontend']) });
+  assert.equal(p.upToDate, true);
+  assert.match(p.reason, /nothing changed since the review of .*frontend/);
+  assert.deepStrictEqual(p.experts, ['frontend']);
+  assert.equal(p.delta, undefined);
+  assert.equal(p.diffFile, undefined, 'no diff for a workflow to read');
+  assert.equal(prepared(dir), before, 'prepared.json is not written again');
+  // The commit gate agrees that the review is the evidence of these exact changes (rule 29); `check` still names the open finding.
+  const verdict = gates.commitGate(ex.commitEvidence(dir, '', PLUGIN));
+  assert.doesNotMatch(verdict.reason, /re-checked|no review from/);
+  assert.match(verdict.reason, /1 blocking finding is still open/);
+});
+
+test('P8: one file changed since the review is not upToDate', () => {
+  const dir = card();
+  fullReview(dir);
+  fix(dir);
+  const p = ex.prepare(dir, 'working', PLUGIN, { delta: true });
+  assert.equal(p.upToDate, undefined);
+  assert.deepStrictEqual(p.delta.changed, ['src/focus.ts']);
+});
+
+test('P8: an effective expert with no review at this fingerprint is not upToDate', () => {
+  // The recheck selected security, whose review failed.
+  let dir = card();
+  ex.prepare(dir, 'working', PLUGIN, { delta: true });
+  ex.record(dir, 'review', lane({ selected: ['frontend', 'security'], ran: ['frontend'], failed: ['security'] }), { pluginRoot: PLUGIN });
+  let p = ex.prepare(dir, 'working', PLUGIN, { delta: true });
+  assert.equal(p.upToDate, undefined);
+  assert.ok(p.diffFile);
+  // The plan names security, which the review did not run.
+  dir = card();
+  fullReview(dir);
+  p = ex.prepare(dir, 'working', PLUGIN, { delta: true, plan: planWith(dir, ['frontend', 'security']) });
+  assert.equal(p.upToDate, undefined);
+  // A recheck that had no answer is no base either.
+  dir = card();
+  ex.prepare(dir, 'working', PLUGIN, { delta: true });
+  ex.record(dir, 'review', lane({ recheckFailed: true }), { pluginRoot: PLUGIN });
+  assert.equal(ex.prepare(dir, 'working', PLUGIN, { delta: true }).upToDate, undefined);
+});
+
+test('P8: the experts command skips the workflow on upToDate and still runs check', () => {
+  const text = fs.readFileSync(path.join(PLUGIN, 'commands', 'experts.md'), 'utf8');
+  assert.match(text, /`upToDate`/);
+  assert.match(text, /skip the workflow/i);
+  assert.match(fs.readFileSync(path.join(PLUGIN, 'commands', 'feature.md'), 'utf8'), /upToDate/);
+});

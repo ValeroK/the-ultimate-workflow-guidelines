@@ -668,7 +668,7 @@ for (const c of CARDS) {
   if (gone.has(c.name)) {
     const { on, root } = gone.get(c.name)
     status[c.name] = on ? 'blocked' : 'dropped'
-    report.push({ card: c.name, title: c.title, status: status[c.name], reason: on ? `depends on ${on}; card ${root} was dropped (drop-card)` : 'dropped (drop-card): no run builds it, and its held work stays on its branches' })
+    report.push({ card: c.name, title: c.title, status: status[c.name], reason: on ? `depends on ${on}; card ${root} was dropped (drop-card)` : /^at run-start: /.test(c.dropReason || '') ? `dropped ${c.dropReason}` : 'dropped (drop-card): no run builds it, and its held work stays on its branches' })
   } else if (c.committed) status[c.name] = c.committed === 'verified' ? 'verified' : 'committed'
   else if (c.parked && !(RESUME && RESUME.card === c.name) && !(RESUME && RESUME.all)) status[c.name] = 'parked'
 }

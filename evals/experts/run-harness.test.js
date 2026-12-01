@@ -255,3 +255,22 @@ test('harness: an agent label that is no known model role and no command step fa
   await assert.rejects(stepOf('Context.\n\nFirst:\n1. Write the file ran.txt with the Write tool. Its whole content is between the markers, exactly, nothing added:\n<<<CONTENT\nx'), unreadable(/not closed/));
   assert.ok(!fs.existsSync(marker), 'nothing of a step that cannot be read is done');
 });
+
+test('briefs by role: the test writer gets the test brief and test skills, the code writer the code brief and code skills', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') } }));
+  assert.strictEqual(done.result.ok, true, JSON.stringify(done.result));
+  const prompt = (label) => String(done.calls.find((c) => c.label === label).prompt);
+  const tests = prompt('a:write-tests');
+  const code = prompt('a:attempt-1');
+  const SKILL = (name) => new RegExp(`SKILLS for this card \\([^)]*\\b${name}\\b`);
+  assert.match(tests, /STANDING BRIEF, from quality\./);
+  assert.match(tests, SKILL('test-craft'));
+  assert.doesNotMatch(tests, /from [^.]*developer/);
+  assert.doesNotMatch(tests, SKILL('typescript-craft'));
+  assert.doesNotMatch(tests, SKILL('surgical-change'));
+  assert.match(code, /STANDING BRIEF, from developer\./);
+  assert.match(code, SKILL('typescript-craft'));
+  assert.doesNotMatch(code, /from [^.]*quality/);
+  assert.doesNotMatch(code, SKILL('test-craft'));
+});

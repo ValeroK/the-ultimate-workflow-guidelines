@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const { briefs } = require(path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'experts', 'experts.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const build = () => loadWorkflow(path.join(PLUGIN, 'phases', 'build.js'));
@@ -115,7 +116,7 @@ test('brief --section: a card is read alone, so another card\'s CI job loads no 
   const fs = require('node:fs');
   const os = require('node:os');
   const { spawnSync } = require('node:child_process');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-section-'));
+  const dir = tmpDirs.make('uw-section-');
   const plan = path.join(dir, 'PLAN-x.md');
   fs.writeFileSync(plan, [
     '# Plan', '', '## Card 1: tokens', '', 'Change `web/src/app/globals.css` and `web/src/components/Sidebar.tsx`.', '',

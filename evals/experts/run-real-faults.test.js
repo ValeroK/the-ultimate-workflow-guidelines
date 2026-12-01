@@ -26,10 +26,11 @@ const write = (dir, rel, text) => {
 
 // The suite writes a report and rewrites its timing file, as the real project's suite did.
 const SUITE = "const fs = require('fs'); fs.mkdirSync('reports', { recursive: true }); fs.writeFileSync('reports/check.md', 'report'); fs.writeFileSync('times.json', String(Math.random())); fs.writeFileSync('src/new.snap', 'snap'); fs.mkdirSync('test/__snapshots__', { recursive: true }); fs.writeFileSync('test/__snapshots__/a.snap', 'snap');\n";
+const tmpDirs = require('./lib/tmp-dirs.js');
 const PLAN = '---\nphase: plan\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node suite.js\nvolatile_paths: times.json\n---\n\n# Plan: x\n\n## Cards\n\n- 1: change a\n  paths: src/**\n\n## Tests\n\n### 1: change a\n- a works\n';
 
 function repo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-stray-'));
+  const dir = tmpDirs.make('uw-stray-');
   git(dir, 'init', '-q', '-b', 'uw/run/x');
   git(dir, 'config', 'user.email', 't@localhost');
   git(dir, 'config', 'user.name', 't');

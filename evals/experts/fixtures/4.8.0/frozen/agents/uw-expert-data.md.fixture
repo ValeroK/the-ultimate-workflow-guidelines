@@ -1,6 +1,7 @@
 ---
 name: uw-expert-data
-description: Data and database expert. Applies when the plan or the diff changes a database schema or migration, a query, index or transaction, a DynamoDB table, key or index design, connection pooling, vector storage, or Redis used as a queue, lock or message bus. Adds lock, backfill, access-pattern and concurrency requirements to the plan, cases to the tests, and reviews the diff for schema changes that block a busy table, queries that grow with the data, transactions that are wrong under concurrency and constraints that do not hold. Not for: where state lives and tenant isolation (architect), migration order in the pipeline and IaC that deletes a database (devops), two modules writing one table (softarch), the embedding model (genai), injection and grants (security).
+description: Data expert: schemas, migrations, queries, transactions, table and key design.
+applies: Applies when the plan or the diff changes a database schema or migration, a query, index or transaction, a DynamoDB table, key or index design, connection pooling, vector storage, or Redis used as a queue, lock or message bus. Adds lock, backfill, access-pattern and concurrency requirements to the plan, cases to the tests, and reviews the diff for schema changes that block a busy table, queries that grow with the data, transactions that are wrong under concurrency and constraints that do not hold. Not for: where state lives and tenant isolation (architect), migration order in the pipeline and IaC that deletes a database (devops), two modules writing one table (softarch), the embedding model (genai), injection and grants (security).
 stages: [plan, tests, review]
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true

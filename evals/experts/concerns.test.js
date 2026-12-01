@@ -97,7 +97,7 @@ test('concerns are optional in the schema, and each needs text and a reason', ()
   const schema = /const FINDINGS = \{[\s\S]*?\r?\n\}\r?\n/.exec(src)[0];
   assert.match(schema, /concerns:/);
   assert.match(schema, /required: \['text', 'reason'\]/);
-  assert.match(schema, /required: \['findings', 'lensVerdict'\]/, 'the array itself is not required');
+  assert.match(schema, /required: \['findings', 'lensVerdict', 'diffMarker'\]/, 'the array itself is not required');
 });
 
 // --- evidence, ledger, gate ---------------------------------------------------------------------

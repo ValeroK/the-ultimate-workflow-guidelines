@@ -106,6 +106,7 @@ return await reviewRange({
   deltaFile: args && args.deltaFile,
   recheck: args && args.recheck,
   diffFile: args && args.diffFile,
+  marker: args && args.marker,
   expertsDir: args && args.expertsDir,
   plan: args && args.plan,
   deps: args && args.deps,

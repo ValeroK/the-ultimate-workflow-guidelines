@@ -27,10 +27,10 @@ const input = (over = {}) => ({ summary: 'Needs a check on the new route.', cons
 // ---- plan ---------------------------------------------------------------------
 
 const PLAN_MD = '---\nplan_confirmed: false\n---\n# Plan\n\nBody of the plan.\n';
+// The experts are named in the synthesis answer; `select` is that part of the answer.
 const planResponder = (select, consult = () => input()) => (call) => {
-  if (call.label === 'select-experts') return typeof select === 'function' ? select(call) : select;
   if (call.label.startsWith('plan:')) return consult(call);
-  if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: [], deviations: [] };
+  if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: [], deviations: [], ...(typeof select === 'function' ? select(call) : select) };
   return SLICE;
 };
 const planArgs = (over = {}) => ({ feature: 'add an orders route', available: AVAILABLE, ...EXP, ...over });
@@ -57,11 +57,10 @@ test('plan: nothing installed means no question is asked', async () => {
   assert.ok(!result.expertLane.skipped);
 });
 
-test('plan: the question shows the request, the draft plan and every expert with its description', async () => {
+test('plan: the synthesis prompt shows the request and every expert with its description', async () => {
   const { calls } = await wf('plan')(planArgs({ available: [...AVAILABLE, ui] }), planResponder(answer()));
-  const ask = calls.find((c) => c.label === 'select-experts');
+  const ask = calls.find((c) => c.label === 'synthesise');
   assert.ok(ask.prompt.includes('add an orders route'));
-  assert.ok(ask.prompt.includes('Body of the plan.'));
   for (const e of [...AVAILABLE, ui]) assert.ok(ask.prompt.includes(`- ${e.name}: ${e.description}`));
 });
 
@@ -85,7 +84,7 @@ test('plan: a selected expert is consulted as its own agent type, pointed at its
 
 test('plan: an expert\'s questions for the user join the open questions, labelled with who asked', async () => {
   const respond = planResponder(answer('security'), () => input({ questions: ['Accept a shared admin token?'] }));
-  const { result } = await wf('plan')(planArgs(), (call) => (call.label === 'synthesise' ? { planMarkdown: PLAN_MD, openQuestions: ['An existing question'], deviations: [] } : respond(call)));
+  const { result } = await wf('plan')(planArgs(), (call) => (call.label === 'synthesise' ? { ...respond(call), openQuestions: ['An existing question'] } : respond(call)));
   assert.ok(result.openQuestions.includes('An existing question'));
   assert.ok(result.openQuestions.includes('[security] Accept a shared admin token?'));
   assert.match(result.planMarkdown, /\*\*Questions for you\*\*\n- Accept a shared admin token\?/);
@@ -111,13 +110,6 @@ test('plan: a consult that fails says so in the plan itself, and the expert is n
   assert.deepStrictEqual(result.expertLane.failed, ['security']);
   assert.deepStrictEqual(result.expertLane.ran, []);
   assert.match(result.planMarkdown, /### security\n\nThe consult failed, so there is no input from this expert/);
-});
-
-test('plan: a failed selection is visible and consults nobody', async () => {
-  const { result, calls } = await wf('plan')(planArgs({ experts: ['security'] }), planResponder(() => null));
-  assert.strictEqual(result.expertLane.selectionFailed, true);
-  assert.deepStrictEqual(result.expertLane.selected, ['security']);
-  assert.strictEqual(calls.filter((c) => c.label.startsWith('plan:')).length, 0);
 });
 
 test('plan: an expert that does not take part in planning is selected but not consulted', async () => {

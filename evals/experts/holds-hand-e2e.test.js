@@ -66,7 +66,7 @@ async function expertsCheck(world, findings = []) {
   const experts = succeeds(world, ['read', '--plan', world.planFile]).json.effective.experts;
   const review = await runPhase(world, 'review', { range: 'working', experts, plan: world.planFile, expertsOnly: true }, (agent) => {
     const required = agent.call.schema.required;
-    if (required.includes('lensVerdict')) return { lensVerdict: 'read', findings: /(^|:)security$/.test(agent.label) ? findings : [] };
+    if (required.includes('lensVerdict')) return { lensVerdict: 'read', diffMarker: JSON.parse(world.main.read('.ultimate-workflow/run/prepare.json')).marker, findings: /(^|:)security$/.test(agent.label) ? findings : [] };
     if (required.includes('verdicts')) return { verdicts: [...agent.prompt.matchAll(/^\s*"index": (\d+),?$/gm)].map((m) => ({ index: Number(m[1]), verdict: 'confirmed', reason: 'the failure is reachable' })) };
     if (required.includes('experts')) return { experts: [] };
     return undefined;

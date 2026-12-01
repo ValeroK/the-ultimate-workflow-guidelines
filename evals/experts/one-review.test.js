@@ -41,7 +41,7 @@ test('fault 20: prepare --range lists files from the saved diff, not the working
   assert.strictEqual(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.deepStrictEqual([...out.files].sort(), ['gone.js', 'in-range.js']);
-  assert.ok(fs.existsSync(path.join(dir, out.diffFile)), 'one saved diff location, which is the one named');
+  assert.ok(fs.existsSync(out.diffFile), 'one saved diff location, which is the one named');
 });
 
 test('one review: the by-hand review and the run use one list of core lenses', () => {
@@ -119,7 +119,7 @@ test('concern 11: a finding the refuter could not rule on is named unverified, n
 
 test('saved diff: one location is written and read: prepare names .ultimate-workflow/review.diff and the run reads that same path', () => {
   const run = experts.assemblePhase(PLUGIN, 'run');
-  assert.ok(run.includes("diffFile: '.ultimate-workflow/review.diff'"));
+  assert.ok(run.includes("abs('.ultimate-workflow/review.diff')"));
   assert.ok(!/delta.diff|review.[a-z]+.diff/.test(run));
 });
 

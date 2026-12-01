@@ -28,5 +28,5 @@ For a new dependency others will build on, a published package's exported API, o
 ## In this domain
 
 - **constraints** prefer ones that name a path or a command.
-- **questions** are the user's decisions: accepting a dependency the standard library could replace, or a refactor bundled with a fix.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: accepting a dependency the standard library could replace, or a refactor bundled with a fix.
 - Do not ask for an abstraction, a pattern or a layer: the repository's structure is the default, and the burden is on adding structure.

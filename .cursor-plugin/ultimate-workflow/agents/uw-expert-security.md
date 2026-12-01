@@ -1,6 +1,7 @@
 ---
 name: uw-expert-security
-description: Security expert. Applies when the work touches authentication or authorization, input that reaches a query, shell, file path or rendered HTML, secrets or cryptography, a new or changed dependency, or agent, hook, MCP or CI configuration. Adds requirements to the plan, cases to the tests, and reviews the diff against both. Not for: the tenancy model (architect), pipeline mechanics (devops), whether a security test can fail (quality), whether a dependency should exist (developer).
+description: Security expert: authentication, untrusted input, secrets, dependencies and agent or CI configuration.
+applies: Applies when the work touches authentication or authorization, input that reaches a query, shell, file path or rendered HTML, secrets or cryptography, a new or changed dependency, or agent, hook, MCP or CI configuration. Adds requirements to the plan, cases to the tests, and reviews the diff against both. Not for: the tenancy model (architect), pipeline mechanics (devops), whether a security test can fail (quality), whether a dependency should exist (developer).
 stages: [plan, tests, review]
 tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
 readonly: true

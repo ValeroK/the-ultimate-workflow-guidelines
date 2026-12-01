@@ -7,9 +7,9 @@
 > per feature, so it is dynamic context, not static. See
 > `memory/context-boundary.md` for the reasoning.
 
-### `## Gotchas` in `CLAUDE.md` — capturing repeating issues
+### `## Gotchas` in `AGENTS.md` (or `CLAUDE.md` when there is no `AGENTS.md`) — capturing repeating issues
 
-`CLAUDE.md` is auto-loaded every turn. Its `## Gotchas` section is where empirical, discovered-the-hard-way project knowledge lives — the cousin of the "best practices" section, but for things nobody planned.
+The Gotchas file (`AGENTS.md`; a bootstrapped `CLAUDE.md` is only the `@AGENTS.md` stub) is auto-loaded every turn. Its `## Gotchas` section is where empirical, discovered-the-hard-way project knowledge lives — the cousin of the "best practices" section, but for things nobody planned.
 
 **Write an entry when at least one is true:**
 - You hit the same issue twice (same or across sessions).
@@ -24,7 +24,7 @@ One-off typos or things the next reader would catch instantly: **don't log.** No
 
 ### Memory: slim index + lazy topical files
 
-`CLAUDE.md`'s `## Gotchas` catches **defensive warnings** ("beware X", "don't do Y"). Memory catches **explanatory knowledge** ("here's how X works", "here's why we picked Y"). Different purposes — see *Gotchas vs Memory* below for the full distinction.
+The Gotchas file's `## Gotchas` catches **defensive warnings** ("beware X", "don't do Y"). Memory catches **explanatory knowledge** ("here's how X works", "here's why we picked Y"). Different purposes — see *Gotchas vs Memory* below for the full distinction.
 
 Topicals live at the repo root as a slim **`memory.md`** index plus per-topic files under **`memory/`**. Template: [`memory-template.md`](memory-template.md), beside this file.
 
@@ -78,15 +78,15 @@ A small explanatory lesson belongs in an existing topical's *Key decisions* sect
 
 Length is a *consequence*, not the criterion. The two stores serve different **purposes** and have different **shapes**:
 
-| | **`## Gotchas` (in CLAUDE.md)** | **`memory/<topic>.md`** |
+| | **`## Gotchas` (in AGENTS.md, else CLAUDE.md)** | **`memory/<topic>.md`** |
 |---|---|---|
 | **Purpose** | Defensive warning | Explanatory knowledge |
 | **Voice** | "Beware…" / "Don't…" / "Note that…" | "Here's how…" / "Here's why…" |
 | **Posture** | Reactive — alerts to a footgun | Proactive — builds understanding |
-| **Always loaded?** | Yes — short, in `CLAUDE.md` | No — Read on demand when topic relevant |
+| **Always loaded?** | Yes — short, in the Gotchas file | No — Read on demand when topic relevant |
 
 **Decision test:**
-- Phrasable as *"Beware:"* / *"Don't…"* / *"Watch out for…"*? → **Gotcha** (`CLAUDE.md` `## Gotchas`).
+- Phrasable as *"Beware:"* / *"Don't…"* / *"Watch out for…"*? → **Gotcha** (`## Gotchas` of the Gotchas file).
 - Phrasable as *"Here's how X works"* / *"Here's why we picked Y"* / *"To do Z, follow these steps"*? → **Memory** (`memory/<topic>.md`).
 
 **Examples:**

@@ -469,6 +469,13 @@ const built = (verified, filesChanged, extra = {}) => ({
 /** Apply an edit: an object of files, or a function that edits through the agent and returns the names it changed. */
 const apply = (agent, change) => (typeof change === 'function' ? change(agent) : agent.edit(change));
 
+/** The marker of the saved diff that a review prompt names, as a real lane echoes it. */
+function echoedMarker(prompt) {
+  const saved = /saved at (\S+\.diff)/.exec(prompt);
+  const header = saved && fs.existsSync(saved[1]) ? /uw-review-marker: (\S+)/.exec(fs.readFileSync(saved[1], 'utf8')) : null;
+  return header ? header[1] : '';
+}
+
 /**
  * The model roles of a run. Each part is given by the test; a role with no part is unknown, and the harness fails on it.
  *   cards     { name: { tests: files, code: files | fn(agent, round), answer: {} extra fields of the build answer } }
@@ -522,7 +529,10 @@ function standardModels({ cards = {}, reviewers = true, findings = {}, fix = nul
         assert.ok(indexes.length > 0, `the prompt of "${label}" holds no finding`);
         return { verdicts: indexes.map((index) => ({ index, verdict: 'confirmed', reason: 'the failure is reachable' })) };
       }
-      if (CORE_LENSES.includes(role) || EXPERTS.includes(role)) return { lensVerdict: 'read', findings: who === 'review' ? findings[role] || [] : [] };
+      if (CORE_LENSES.includes(role) || EXPERTS.includes(role)) {
+        // The lane reads the saved diff the prompt names and echoes its marker, as a real lane does.
+        return { lensVerdict: 'read', diffMarker: echoedMarker(prompt), findings: who === 'review' ? findings[role] || [] : [] };
+      }
     }
     return undefined;
   };
@@ -565,4 +575,4 @@ function failedRun(world, output, { sh = world.sh } = {}) {
   return r;
 }
 
-module.exports = { failedRun, realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };
+module.exports = { echoedMarker, failedRun, realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };

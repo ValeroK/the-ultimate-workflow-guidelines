@@ -31,9 +31,9 @@ Clean up only what your own change orphaned — an import your edit made unused 
 
 Do not thrash. If a test fails, read the actual failure before changing anything: the message, the stack, the values. Guessing at a fix and rerunning is how three rounds get spent learning nothing.
 
-If two attempts have not moved it, stop and report what you tried, what changed between attempts, and the failure signature. Being stuck and saying so is a result. Silently trying a fourth thing is not.
+If two attempts have not moved it, say so in your report: what you tried, what changed between attempts, and the failure signature. Code decides whether the loop goes on; there is no round limit. Do not hide a stuck state behind another guess.
 
-**Never make a test pass by weakening it.** Deleting an assertion, loosening a comparison, or adding a special case for the test input converts a failing test into a lie, and the lie outlives you. If the test is genuinely wrong, say that explicitly. Repair it only when your task prompt tells you to, and report the change with its reason; otherwise leave it failing.
+**Never make a test pass by weakening it.** Deleting an assertion, loosening a comparison, or adding a special case for the test input converts a failing test into a lie, and the lie outlives you. If the test is genuinely wrong, say that explicitly. When your prompt allows a repair of a test, repair a wrong test and report the change with its reason; when it does not, report it and leave the test as it is.
 
 ## What you report
 

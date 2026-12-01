@@ -159,7 +159,7 @@ test('fingerprint 10: prepare lists a staged new file one time, and the diff the
   git(dir, 'add', '-A');
   const p = ex.prepare(dir, 'working', PLUGIN, {});
   assert.equal(p.files.filter((f) => f === 'src/new-one.js').length, 1);
-  const text = fs.readFileSync(path.join(dir, p.diffFile), 'utf8');
+  const text = fs.readFileSync(p.diffFile, 'utf8');
   assert.equal(text.split('diff --git a/src/new-one.js b/src/new-one.js').length - 1, 1);
   assert.match(text, /\+module\.exports = 2;/);
 });
@@ -183,7 +183,7 @@ test('fingerprint: a staged new file whose name git quotes (non-ASCII) is read, 
   git(dir, 'add', '-A');
   assert.equal(hashOf(dir), before, 'staging does not move it');
   const p = ex.prepare(dir, 'working', PLUGIN, {});
-  const text = fs.readFileSync(path.join(dir, p.diffFile), 'utf8');
+  const text = fs.readFileSync(p.diffFile, 'utf8');
   assert.match(text, /\+module\.exports = "one";/);
   assert.doesNotMatch(text, /\(unreadable\)/);
   assert.ok(p.files.includes(name), JSON.stringify(p.files));

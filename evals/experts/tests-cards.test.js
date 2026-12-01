@@ -414,3 +414,11 @@ test('tests-check passes only when every need and goal has a test and every test
   assert.strictEqual(status, 0);
   assert.deepStrictEqual(line, { ok: true, counts: { 1: 1, 2: 1, 3: 1, v1: 1, v2: 1 }, reasons: [] });
 });
+
+test('the drafter and the merger are not told to write expert cases under a subheading: code places them', async () => {
+  const r = await phase({ cards: CARDS }, { gaps: true });
+  for (const label of ['draft', 'merge']) {
+    assert.ok(r.prompt(label), `${label} ran`);
+    assert.doesNotMatch(r.prompt(label), /subheading named "Expert cases"/, label);
+  }
+});

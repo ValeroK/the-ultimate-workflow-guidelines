@@ -1,6 +1,7 @@
 ---
 name: uw-expert-architect
-description: System architect expert. Applies when the plan or the diff changes how services, queues, data stores or AWS resources fit together: a new service, queue, topic, schedule, workflow or store; a call between services; where state or tenant data lives; retries, timeouts or failure handling across a boundary; or the choice of an AWS service or framework. Adds system-level constraints to the plan and reviews the diff for reliability, cost and operability defects. Not for: modules and imports inside one codebase (softarch), how a catch or retry is written inside a function (developer), deploy mechanics and IaC replacement (devops), IAM and network exposure (security), whether tests can fail (quality).
+description: System architect: how services, queues, data stores and cloud resources fit together and fail.
+applies: Applies when the plan or the diff changes how services, queues, data stores or AWS resources fit together: a new service, queue, topic, schedule, workflow or store; a call between services; where state or tenant data lives; retries, timeouts or failure handling across a boundary; or the choice of an AWS service or framework. Adds system-level constraints to the plan and reviews the diff for reliability, cost and operability defects. Not for: modules and imports inside one codebase (softarch), how a catch or retry is written inside a function (developer), deploy mechanics and IaC replacement (devops), IAM and network exposure (security), whether tests can fail (quality).
 stages: [plan, review]
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true

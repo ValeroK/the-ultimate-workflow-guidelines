@@ -164,3 +164,57 @@ test('a commit that changes only requirements.txt is not docs-only: it asks for 
   fs.writeFileSync(path.join(docs, 'NOTES.md'), 'note\n');
   assert.doesNotMatch(commitSaid(docs), TESTS_WARNING);
 });
+
+// A runner that prints a long node:test style report and exits with FAIL.
+const NOISY = `const n = 300; for (let i = 0; i < n; i++) { console.log('✔ case ' + i + ' (1ms)'); if (process.env.FAIL && i === 7) console.log('✖ case 7 failed: assertion error') } console.log('ℹ tests ' + n); console.log('ℹ pass ' + (process.env.FAIL ? n - 1 : n)); console.log('ℹ fail ' + (process.env.FAIL ? 1 : 0)); console.log('ℹ duration_ms 12'); process.exitCode = process.env.FAIL ? 1 : 0\n`;
+
+test('H6 a passing run prints the counts and the last lines, not the whole output; the log holds it all', () => {
+  for (const [name, args] of [['related', []], ['full', ['--full']]]) {
+    const dir = repo({ related: 'node noisy.js {files}', full: 'node noisy.js' });
+    fs.writeFileSync(path.join(dir, 'noisy.js'), NOISY);
+    edit(dir);
+    const r = run(dir, args);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.split('\n').length < 40, `${name}: ${r.stdout.split('\n').length} lines`);
+    assert.doesNotMatch(r.stdout, /case 2[0-8]\d/, name);
+    assert.match(r.stdout, /ℹ tests 300/, name);
+    assert.match(r.stdout, /ℹ pass 300/, name);
+    assert.match(r.stdout, /ℹ duration_ms 12/, name);
+    assert.match(r.stdout, /verify: (related|full) run passed/, name);
+    assert.match(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'verify.log'), 'utf8'), /case 150/, name);
+  }
+});
+
+test('H6 a passing run prints count lines that sit before the last 5 lines', () => {
+  const dir = repo({ related: 'node early.js {files}', full: 'node early.js' });
+  fs.writeFileSync(path.join(dir, 'early.js'), "console.log('ℹ tests 41'); console.log('ℹ pass 41'); console.log('ℹ fail 0'); for (let i = 0; i < 60; i++) console.log('trailing chatter ' + i)\n");
+  edit(dir);
+  const r = run(dir, []);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /verify: counts:\nℹ tests 41\nℹ pass 41\nℹ fail 0\nverify: last lines:/);
+  assert.doesNotMatch(r.stdout, /trailing chatter 3\b/);
+  assert.match(r.stdout, /trailing chatter 59/);
+});
+
+test('H6 a targeted passing run prints the short summary and the --json line stays last', () => {
+  const dir = repo();
+  fs.writeFileSync(path.join(dir, 'noisy.js'), NOISY);
+  fs.writeFileSync(path.join(dir, 'targeted.txt'), 'node noisy.js\n');
+  const r = run(dir, ['--targeted-file', 'targeted.txt', '--json']);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /case 2[0-8]\d/);
+  assert.match(r.stdout, /ℹ pass 300/);
+  assert.strictEqual(r.stdout.trim().split('\n').pop(), '{"ok":true}');
+});
+
+test('H6 a failing run keeps its failure lines and a long tail', () => {
+  const dir = repo({ related: 'node noisy.js {files}', full: 'node noisy.js' });
+  fs.writeFileSync(path.join(dir, 'noisy.js'), NOISY);
+  edit(dir);
+  const r = run(dir, [], { FAIL: '1' });
+  assert.notStrictEqual(r.status, 0);
+  assert.match(r.stdout, /verify: lines that look like failures:/);
+  assert.match(r.stdout, /✖ case 7 failed/);
+  assert.match(r.stdout, /case 299/);
+  assert.match(r.stdout, /case 250/, 'the failing tail is the last 80 lines');
+});

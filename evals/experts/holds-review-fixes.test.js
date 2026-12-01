@@ -72,7 +72,7 @@ test('a blocking finding of an earlier check of the fixes stays open when a late
   const done = await go(world, {
     findings: { quality: [finding('src/a.js')] },
     override: (agent) => {
-      if (agent.who === 'review-fixups' && agent.role === 'quality') return { lensVerdict: 'read', findings: [finding('src/b.js', { what: 'MARK-EARLIER loses the value' })] };
+      if (agent.who === 'review-fixups' && agent.role === 'quality') return { lensVerdict: 'read', diffMarker: h.echoedMarker(agent.prompt), findings: [finding('src/b.js', { what: 'MARK-EARLIER loses the value' })] };
       if (isReviewFix(agent)) {
         agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
         const verified = agent.verify({ targeted: 'node --test test/a.test.js' });

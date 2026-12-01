@@ -293,7 +293,7 @@ const CHECKS = {
   'a failed review': (agent) => (isCheck(agent) ? null : undefined),
   'an empty review': (agent) => (/^review-fixups/.test(agent.who) ? null : undefined),
   'a partial review': (agent) => (isCheck(agent) && agent.role === 'quality' ? null : undefined),
-  'an open blocking finding': (agent) => (isCheck(agent) ? { lensVerdict: 'read', findings: [finding('lib/extra001.js')] } : undefined),
+  'an open blocking finding': (agent) => (isCheck(agent) ? { lensVerdict: 'read', diffMarker: h.echoedMarker(agent.prompt), findings: [finding('lib/extra001.js')] } : undefined),
 };
 
 test('rule 25: a review of the full-suite fix checks each extra file', async () => {

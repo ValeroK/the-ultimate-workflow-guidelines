@@ -252,6 +252,26 @@ test('G1: the rows of lib/holds.js are exactly the rules of memory/holds.md, wit
   }
 });
 
+test('G1: every rule of memory/holds.md, rule 33 too, sits in a table under a heading, in the table form of the others', () => {
+  const lines = fs.readFileSync(path.join(h.PLUGIN, 'memory', 'holds.md'), 'utf8').split('\n');
+  const orphans = [];
+  let heading = '';
+  let inTable = false;
+  const byHeading = {};
+  for (const line of lines) {
+    if (/^## /.test(line)) { heading = line; inTable = false; }
+    else if (/^\| # \| Rule \|$/.test(line)) inTable = true;
+    else if (!line.startsWith('|')) inTable = false;
+    else if (/^\| (\d+|--) \|/.test(line)) {
+      if (!inTable || !heading) orphans.push(line.slice(0, 40));
+      else (byHeading[heading] = byHeading[heading] || []).push(line.split(' | ')[0].slice(2));
+    }
+  }
+  assert.deepStrictEqual(orphans, [], 'a rule row outside a table');
+  assert.ok(Object.values(byHeading).flat().includes('33'), 'rule 33 is in a table');
+  assert.ok(!byHeading['## End of a run'].includes('33'), 'rule 33 is about the plan, the start and the hand, not the end of a run');
+});
+
 // ---- one report writer ------------------------------------------------------------------------
 
 const KINDS = ['dependency', 'env', 'service', 'schema', 'security', 'interface', 'declared'];

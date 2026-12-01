@@ -14,9 +14,10 @@ const { spawnSync } = require('node:child_process');
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 const lib = require(path.join(PLUGIN, 'lib', 'plan-state.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 const read = (...p) => fs.readFileSync(path.join(PLUGIN, ...p), 'utf8');
 
-const tmp = (name = 'uw-plan-state-') => fs.mkdtempSync(path.join(os.tmpdir(), name));
+const tmp = (name = 'uw-plan-state-') => tmpDirs.make(name);
 const env = () => {
   const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
   delete e.NODE_TEST_CONTEXT;

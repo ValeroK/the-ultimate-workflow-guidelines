@@ -5,8 +5,8 @@ export const meta = {
     'At the start of a non-trivial change, before any code. Returns a plan document for review; writes nothing.',
   phases: [
     { title: 'Explore', detail: 'readers over code, bootstrap docs, and matching memory topicals' },
-    { title: 'Synthesise', detail: 'existing-design review, deviations, and the plan itself' },
-    { title: 'Experts', detail: 'ask which domain experts apply, then collect their input for the plan' },
+    { title: 'Synthesise', detail: 'existing-design review, deviations, the plan itself, and which domain experts apply' },
+    { title: 'Experts', detail: 'collect the input of the experts the synthesis named' },
   ],
 }
 
@@ -163,19 +163,32 @@ phase('Explore')
 // Three fixed readers plus one per named area. The fixed three are the sources
 // the workflow skill already says to read before planning: the code, the
 // project's own docs, and its accumulated memory.
+// `args.projectFiles` is what `experts.js script --phase plan` found on disk: { docs, readme, memory }. A reader starts
+// only when it has something to read. Without it (a direct call) every reader starts.
+const found0 = args && args.projectFiles && typeof args.projectFiles === 'object' ? args.projectFiles : null
+const GOTCHAS_FILE = String((args && args.gotchasFile) || 'AGENTS.md')
+const docFiles = found0 ? asList(found0.docs) : null
+const hasMemory = found0 ? Boolean(found0.memory) : true
+const readmeOnly = Boolean(found0 && found0.readme) && docFiles.length === 0
 const readers = [
   {
     label: 'code',
-    prompt: `Read the parts of this codebase that a change described as "${feature}" would touch. Start by locating them -- do not assume a layout.`,
+    prompt: `Read the parts of this codebase that a change described as "${feature}" would touch. Start by locating them -- do not assume a layout.${readmeOnly ? ' Read the README too: it is the only project documentation, and report what it says that constrains the change.' : ''}`,
   },
-  {
-    label: 'project-docs',
-    prompt: `Read this project's own documentation: PRD.md, CLAUDE.md, ROADMAP.md, progress.md, and any README, if they exist. Report what they say that constrains "${feature}" -- stated conventions, architecture decisions, and especially the "## Gotchas" section, which records mistakes earlier sessions learned not to repeat. If a document does not exist, say so rather than inferring its content.`,
-  },
-  {
-    label: 'memory',
-    prompt: `Read memory.md if it exists, then read every memory/<topic>.md whose "Read when" cue plausibly matches "${feature}". Those topicals carry the rationale behind existing decisions -- often the direct answer to "why is it done this way". If there is no memory.md, say so; that is a finding in itself.`,
-  },
+  ...(docFiles === null || docFiles.length > 0
+    ? [{
+        label: 'project-docs',
+        prompt: docFiles === null
+          ? `Read this project's own documentation: PRD.md, ${GOTCHAS_FILE}, ROADMAP.md, progress.md, and any README, if they exist. Report what they say that constrains "${feature}" -- stated conventions, architecture decisions, and especially the "## Gotchas" section of ${GOTCHAS_FILE}, which records mistakes earlier sessions learned not to repeat. If a document does not exist, say so rather than inferring its content.`
+          : `Read this project's own documentation: ${docFiles.join(', ')}${found0.readme ? ', and the README' : ''}. Report what they say that constrains "${feature}" -- stated conventions, architecture decisions, and especially the "## Gotchas" section of ${GOTCHAS_FILE}, which records mistakes earlier sessions learned not to repeat.`,
+      }]
+    : []),
+  ...(hasMemory
+    ? [{
+        label: 'memory',
+        prompt: `Read memory.md if it exists, then read every memory/<topic>.md whose "Read when" cue plausibly matches "${feature}". Those topicals carry the rationale behind existing decisions -- often the direct answer to "why is it done this way". If there is no memory.md, say so; that is a finding in itself.`,
+      }]
+    : []),
   ...areas.map((area) => ({
     label: area,
     prompt: `Read ${area} and report what it constrains for a change described as "${feature}".`,
@@ -228,13 +241,50 @@ const NEEDS_SHAPE = `- **Needs** -- a section headed exactly \`## Needs\`, befor
     tasks: <card names, comma-separated>
     verify: <the name of one verify card>
 
-  Every need has at least one task and a verify card. Every task delivers at least one need. A verify card is an ordinary card in \`## Cards\`, named for its proof (\`v1\`), that depends on its tasks and may have no paths of its own.
+  Every need has at least one task and a verify card. Every task delivers at least one need. A verify card is an ordinary card in \`## Cards\`, named for its proof (\`v1\`), that depends on its tasks. A verify card lists its test files as its paths, like any card.
 - **Situation** -- a section headed exactly \`## Situation\`: one word, then one line of reason. Choose it by reading the request. \`new\`: a new feature; its first card is a harness (a fake of each external service and a temporary store, with its own unit tests, green). \`change\`: a change to existing code; list the existing tests that cover the touched behaviour and mark each keep, extend or change, and changing one needs a plan line. \`bugfix\`: a bug report that describes a symptom of existing behaviour is never planned as a feature because it is called a bug. Diagnose first: does the symptom happen, where, and why. Write the diagnosis in the plan, naming the symptom text a failing reproduction test must show. The one test of a bugfix is that reproduction.`
 
 const found = slices.filter(Boolean)
 log(`${found.length}/${readers.length} slices read; synthesising`)
 
 phase('Synthesise')
+
+// Domain experts. The synthesis answer also names the experts that apply and the skills the draft needs; the answer is
+// merged by code, add-only. Each selected expert that takes part in planning then reads the draft and adds what its
+// domain requires. The input is rendered into the plan by this script, not by a model, so it appears under the expert's
+// name exactly as the expert gave it, and a failed consult is visible as a failed consult.
+const available = (args && args.available) || []
+const currentExperts = asList(args && args.experts)
+const laneSkipped =
+  !args || args.available === undefined || args.available === null
+    ? 'args.available was not passed, so domain experts were not considered. Run "node experts/experts.js list" and pass it.'
+    : !wellFormedAvailable(available)
+    ? 'args.available is not the output of experts/experts.js list, so domain experts were not considered.'
+    : available.length > 0 && !args.expertsDir
+    ? 'args.expertsDir was not passed, so experts could not be pointed at their references.'
+    : available.length > 0 && (!args.skills || typeof args.skills !== 'object' || Array.isArray(args.skills))
+    ? 'args.skills was not passed, so the experts would have run without their skills. Run "node experts/experts.js skills --stage plan" and pass its JSON unchanged.'
+    : ''
+const askExperts = !laneSkipped && available.length > 0
+const skillsOnOffer = askExperts && Object.keys(offeredSkills).length > 0
+const planSchema = askExperts
+  ? { ...PLAN, required: [...PLAN.required, 'experts', ...(skillsOnOffer ? ['skills'] : [])], properties: { ...PLAN.properties, experts: SELECTION.properties.experts, ...(skillsOnOffer ? { skills: SKILL_CHOICE } : {}) } }
+  : PLAN
+const expertsAsk = askExperts
+  ? `
+
+Also decide which domain experts should contribute to this plan before it is confirmed, and return them in experts. Available experts (the only names you may answer with):
+${describeExperts(available)}
+
+Name every available expert whose domain this work touches, each with one sentence tying it to something in the request or the plan. When you are unsure whether one applies, include it: a consult costs a few minutes, and a missing one is discovered at review, after the code exists. If none apply, return an empty list.${
+      skillsOnOffer
+        ? `
+
+Some experts can also be given skills: short references pasted into the expert's prompt. For every expert you name or that is already selected (${currentExperts.join(', ') || 'none yet'}), name each skill below that your plan needs, in skills, with one sentence tying it to the plan. When unsure, include it: a skill costs a few thousand tokens, a missing one leaves the expert without the check it holds. Name none if none apply.
+${describeSkills(available.map((e) => e.name))}`
+        : ''
+    }`
+  : ''
 
 const plan = await agent(
   `Write a plan for: ${feature}
@@ -258,21 +308,14 @@ ${CARDS_SHAPE}${REPOS_SHAPE}
 
 Two rules on content. Anchor every claim about the codebase in something a reader actually reported -- do not assert structure nobody observed. And leave the Tests section out entirely; it is written and confirmed separately, after this plan is.
 
-If the work is split into cards and a check needs the running system (a browser capture, an integration or end-to-end harness, a load run), that harness is the first card, and later cards are built and verified against it: built last, it finds defects the earlier cards already committed.`,
-  { agentType: agentName('uw-explorer'), label: 'synthesise', phase: 'Synthesise', schema: PLAN }
+If the work is split into cards and a check needs the running system (a browser capture, an integration or end-to-end harness, a load run), that harness is the first card, and later cards are built and verified against it: built last, it finds defects the earlier cards already committed.${expertsAsk}`,
+  { agentType: agentName('uw-explorer'), label: 'synthesise', phase: 'Synthesise', schema: planSchema }
 )
 
 if (!plan || typeof plan.planMarkdown !== 'string') {
   return { ok: false, error: 'Synthesis failed after the readers succeeded. Rerun, or inspect the journal.' }
 }
 
-// Domain experts. The question "which of these apply to this plan" is put to a model with the
-// list in front of it; the answer is merged by code. Each selected expert that takes part in
-// planning then reads the draft and adds what its domain requires. The input is rendered into
-// the plan by this script, not by a model, so it appears under the expert's name exactly as
-// the expert gave it, and a failed consult is visible as a failed consult.
-const available = (args && args.available) || []
-const currentExperts = asList(args && args.experts)
 let planMarkdown = plan.planMarkdown
 
 // Rule 3: the structure check runs before the plan is shown, and the agent repairs what it finds. A plan with no needs
@@ -330,49 +373,14 @@ for (const q of listOf(plan.openQuestions)) sortQuestion(q, '')
 
 let expertLane
 
-if (!args || args.available === undefined || args.available === null) {
-  expertLane = { stage: 'plan', skipped: 'args.available was not passed, so domain experts were not considered. Run "node experts/experts.js list" and pass it.' }
-} else if (!wellFormedAvailable(available)) {
-  expertLane = { stage: 'plan', skipped: 'args.available is not the output of experts/experts.js list, so domain experts were not considered.' }
-} else if (available.length > 0 && !args.expertsDir) {
-  expertLane = { stage: 'plan', skipped: 'args.expertsDir was not passed, so experts could not be pointed at their references.' }
-} else if (available.length > 0 && (!args.skills || typeof args.skills !== 'object' || Array.isArray(args.skills))) {
-  expertLane = { stage: 'plan', skipped: 'args.skills was not passed, so the experts would have run without their skills. Run "node experts/experts.js skills --stage plan" and pass its JSON unchanged.' }
+if (laneSkipped) {
+  expertLane = { stage: 'plan', skipped: laneSkipped }
 } else if (available.length === 0) {
   expertLane = { stage: 'plan', available: [], selected: currentExperts, ran: [], failed: [], added: [] }
 } else {
   phase('Experts')
-  const skillsOnOffer = Object.keys(offeredSkills).length > 0
-  const ask = await agent(
-    `Decide which domain experts should contribute to this plan before it is confirmed.
-
-THE REQUEST
-${feature}
-
-THE DRAFT PLAN
-${planMarkdown}
-
-Available experts (the only names you may answer with):
-${describeExperts(available)}
-
-Name every available expert whose domain this work touches, each with one sentence tying it to something in the request or the plan. When you are unsure whether one applies, include it: a consult costs a few minutes, and a missing one is discovered at review, after the code exists. If none apply, return an empty list.${
-      skillsOnOffer
-        ? `
-
-Some experts can also be given skills: short references pasted into the expert's prompt. For every expert you name or that is already selected (${currentExperts.join(', ') || 'none yet'}), name each skill below that this draft needs, with one sentence tying it to the draft. When unsure, include it: a skill costs a few thousand tokens, a missing one leaves the expert without the check it holds. Name none if none apply.
-${describeSkills(available.map((e) => e.name))}`
-        : ''
-    }`,
-    {
-      agentType: agentName('uw-explorer'),
-      label: 'select-experts',
-      phase: 'Experts',
-      schema: skillsOnOffer ? { ...SELECTION, required: [...SELECTION.required, 'skills'], properties: { ...SELECTION.properties, skills: SKILL_CHOICE } } : SELECTION,
-    }
-  )
-  if (!ask) {
-    expertLane = { stage: 'plan', available: available.map((e) => e.name), selected: currentExperts, ran: [], failed: [], added: [], selectionFailed: true }
-  } else {
+  const ask = { experts: Array.isArray(plan.experts) ? plan.experts : [], skills: plan.skills }
+  {
     const merged = addOnly(currentExperts, ask.experts, available)
     const taking = takingPart(available, merged.experts, 'plan')
     // Only a skill on offer for that expert is applied; anything else is reported, never pasted.

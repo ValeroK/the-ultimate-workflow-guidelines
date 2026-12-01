@@ -42,6 +42,7 @@ const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), 'utf8');
 
 /** A test command that passes, prints a count the plugin reads, and fails when the file `fail-<name>` exists. */
 const TEST_JS = (name) => `const fs = require('fs');\nif (fs.existsSync('fail-${name}')) { console.log('not ok 1 - ${name}::broken\\n# tests 1\\n# pass 0\\n# fail 1'); process.exit(1); }\nconsole.log('ok 1 - ${name}::works\\n# tests 1\\n# pass 1\\n# fail 0');\n`;
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 function repo(dir, name) {
   fs.mkdirSync(dir, { recursive: true });
@@ -101,7 +102,7 @@ ${cardsText || `- main: a card of the main repository
 
 /** Two repositories side by side: \`main\` holds the plan, \`demo\` is the second one. Returns their folders. */
 function two({ plan = PLAN(), confirm = false } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-repos-'));
+  const root = tmpDirs.make('uw-repos-');
   const main = path.join(root, 'main');
   const demo = path.join(root, 'demo');
   repo(main, 'main');
@@ -565,7 +566,7 @@ test('repos-end 3-4: the review takes a range in each repository, each diff unde
   assert.match(p.repos.demo, new RegExp(`^${run.repos.demo.base}\\.\\.[0-9a-f]{12}$`));
   assert.ok(p.files.includes('src/both/a.js'), JSON.stringify(p.files));
   assert.ok(p.files.includes('demo:src/both/b.js'), JSON.stringify(p.files));
-  const diff = read(t.main, p.diffFile);
+  const diff = fs.readFileSync(p.diffFile, 'utf8');
   assert.match(diff, /^=== repository demo \(.*\): every file below is in that repository, and is named demo:<path> ===$/m);
   assert.match(diff, /^diff --git a\/demo:src\/both\/b\.js b\/demo:src\/both\/b\.js$/m);
   assert.match(diff, /^\+\+\+ b\/demo:src\/both\/b\.js$/m);

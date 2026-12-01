@@ -175,7 +175,7 @@ For any non-trivial task, follow this loop:
    - If the feature closed a milestone in `ROADMAP.md`, mark it done.
    - If frameworks or conventions shifted, update `AGENTS.md`'s architecture or best-practices sections.
    - If you hit a repeating issue during the feature (see `## Gotchas` threshold below), append a short entry to `AGENTS.md`'s `## Gotchas` section.
-   - If the feature surfaced **longer-form** explanatory learning (architectural mental model, key decision + rationale, runbook), create or update `memory/<topic>.md` and add a pointer to `memory.md` if it's a new topic. One-liners still go to `## Gotchas`. Before deleting the per-feature `PLAN-<feature>.md`, scan it for durable learnings worth migrating. See *Memory* and *Gotchas vs Memory* below.
+   - If the feature surfaced **longer-form** explanatory learning (architectural mental model, key decision + rationale, runbook), create or update `memory/<topic>.md` and add a pointer to `memory.md` if it's a new topic. One-liners still go to `## Gotchas`. Before deleting the per-feature `PLAN-<feature>.md`, scan it for durable learnings worth migrating. See `references/memory-protocol.md`.
    - **Why:** the durable learning from a session has to land somewhere durable, or the next session re-derives it.
 
 7. **Hand off at end of session.** When the session ends with work still in flight — context about to compact, a machine switch, another agent picking up — run `/handoff` (ships with this plugin as `commands/handoff.md`). It writes `HANDOFF-<topic>.md`: purpose and background, tools and how to run them, policies and schemas, suggested skills, current state, open issues, and candidate next steps — referencing `PLAN-<feature>.md`, `progress.md`, commits, and PRs by path instead of restating them, with secrets and PII redacted. Pass what the next session should focus on as an argument to scope it. Where the command isn't installed (single-skill installs), write the same document by hand in that shape.
@@ -184,7 +184,7 @@ For any non-trivial task, follow this loop:
 
 ### Domain experts
 
-Where `agents/uw-expert-*.md` exist (architect, softarch, developer, devops, quality, security ship with this plugin), the phase commands bring them in: at plan a model asks which apply and each chosen one adds constraints, at tests they add cases (quality always does), at build their standing briefs shape how code is written (the devops brief only when the plan names infrastructure, pipeline or container files), and before a commit they review the diff. The plan records the decision on its `experts:` line; `experts: []` is a decision too. Shared skills from `experts/skills/` are pasted into an expert's prompt by code. On a host without the phase scripts, invoke `uw-expert-<name>` yourself at the stages its `stages` line names, and read the skills its `experts/<name>/skills.md` lists for that stage. How it works: `commands/plan.md`, `commands/review.md`, `commands/experts.md`.
+Where `agents/uw-expert-*.md` exist (nine ship with this plugin: architect, softarch, developer, devops, quality, security, frontend, genai, data), the phase commands bring them in: at plan a model asks which apply and each chosen one adds constraints, at tests they add cases (quality always does), at build their standing briefs shape how code is written (the devops brief only when the plan names infrastructure, pipeline or container files), and before a commit they review the diff. The plan records the decision on its `experts:` line; `experts: []` is a decision too. Shared skills from `experts/skills/` are pasted into an expert's prompt by code. On a host without the phase scripts, invoke `uw-expert-<name>` yourself at the stages its `stages` line names, and read its skills the one way: `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" skills --stage plan` (at tests `--stage tests --plan <plan file>`) prints them; at build and review `experts.js brief` and `prepare` choose them. How it works: `commands/plan.md`, `commands/review.md`, `commands/experts.md`.
 
 ### The commit check: one blocking check, on by default
 
@@ -205,78 +205,10 @@ Nothing is checked in a repository with neither `PRD.md` nor `PLAN-*.md`, so ski
 
 The check refuses on **Claude Code only**. Cursor ignores a refusal from a hook for a write, and the Codex and Gemini hook contracts have never been exercised, so those hosts run the workflow above as prose, with the confirmation steps observed rather than enforced. There the same check is asked by `experts.js check` and by the unattended run.
 
-### `## Gotchas` in `AGENTS.md` — capturing repeating issues
+### Gotchas and memory
 
-`AGENTS.md` is auto-loaded every turn. Its `## Gotchas` section is where empirical, discovered-the-hard-way project knowledge lives — the cousin of the "best practices" section, but for things nobody planned.
-
-**Write an entry when at least one is true:**
-- You hit the same issue twice (same or across sessions).
-- The user corrected you on the same thing more than once.
-- Debugging took >10 minutes and the fix is non-obvious from reading the code.
-
-One-off typos or things the next reader would catch instantly: **don't log.** Noise has a cost.
-
-**Format:** one or two sentences per entry. Lead with the actionable rule, then the *why*. An optional `(Discovered YYYY-MM-DD, hit Nx)` trailer helps future readers know when to retire the entry.
-
-**Prune:** if a gotcha stops being true (after a refactor, framework change, or convention shift), delete it. This section should be alive, not a graveyard.
-
-### Memory: slim index + lazy topical files
-
-`AGENTS.md`'s `## Gotchas` catches **defensive warnings** ("beware X", "don't do Y"). Memory catches **explanatory knowledge** ("here's how X works", "here's why we picked Y"). Different purposes — see *Gotchas vs Memory* below for the full distinction.
-
-Topicals live at the repo root as a slim **`memory.md`** index plus per-topic files under **`memory/`**. Template: [`references/memory-template.md`](references/memory-template.md).
-
-**`memory.md` shape:** one-line pointer per topical, each with a **Read when** cue (concrete keywords + file globs). Example entry:
-
-> `- [memory/auth.md](memory/auth.md) — Auth flow + token lifecycle. **Read when** login, sessions, JWT, OAuth, or /auth/* files.`
-
-The cue is what the model uses to decide whether to fetch the topical. Concrete keywords beat vague phrases. Each topical starts with a small header (`description`, `read_when.paths`, `read_when.keywords`, `updated`), and the list in `memory.md` is generated from those headers between `uw:memory-index` markers: run `node experts/experts.js memory index` (and `memory check`), never edit between the markers. Details: [`references/memory-protocol.md`](references/memory-protocol.md).
-
-**Read protocol** at the start of any non-trivial task:
-
-1. Read `memory.md` if it exists (cheap — it's slim by design).
-2. For each entry whose **Read when** cue matches the current task, read `memory/<topic>.md` *before drafting the plan*.
-3. Topical content feeds the plan's existing-design review and deviation justification — often the rationale lives there.
-
-**Write protocol — Gotcha or Memory?** Use the decision test in *Gotchas vs Memory* below. Threshold for a new `memory/<topic>.md` (all three required):
-
-1. The lesson is **explanatory** (passes the "Here's how / Here's why" test).
-2. It will affect **future feature work** in this area, not a one-time observation.
-3. The understanding **isn't obvious from reading the code** — there's rationale, history, or system shape the source doesn't reveal.
-
-A small explanatory lesson belongs in an existing topical's *Key decisions* section. A short defensive footgun belongs in `## Gotchas`.
-
-**Soft caps:** `memory.md` ≤50 entries (~80 lines); `memory/<topic>.md` ≤2 pages (~150 lines). Past either, split.
-
-**Prune:** delete topicals invalidated by refactors / framework changes / convention shifts. `memory/` is alive, not a graveyard.
-
-**Graceful degradation for Gotchas:** if `## Gotchas` ever outgrows its slot (~30 entries / 50 lines), migrate it to `memory/gotchas.md` and add a `gotchas` pointer to `memory.md`.
-
-### Gotchas vs Memory — the real distinction
-
-Length is a *consequence*, not the criterion. The two stores serve different **purposes** and have different **shapes**:
-
-| | **`## Gotchas` (in AGENTS.md)** | **`memory/<topic>.md`** |
-|---|---|---|
-| **Purpose** | Defensive warning | Explanatory knowledge |
-| **Voice** | "Beware…" / "Don't…" / "Note that…" | "Here's how…" / "Here's why…" |
-| **Posture** | Reactive — alerts to a footgun | Proactive — builds understanding |
-| **Always loaded?** | Yes — short, in `AGENTS.md` | No — Read on demand when topic relevant |
-
-**Decision test:**
-- Phrasable as *"Beware:"* / *"Don't…"* / *"Watch out for…"*? → **Gotcha** (`AGENTS.md` `## Gotchas`).
-- Phrasable as *"Here's how X works"* / *"Here's why we picked Y"* / *"To do Z, follow these steps"*? → **Memory** (`memory/<topic>.md`).
-
-**Examples:**
-
-| Lesson | Goes where |
-|---|---|
-| "Tests need a live Postgres — run `docker compose up -d db` first." | `## Gotchas` (defensive, one-line) |
-| "Imports use `@/` aliases, not relative paths." | `## Gotchas` (defensive footgun) |
-| "Auth flow: short-lived JWT + refresh in HTTPOnly cookie + library X for validation, picked over Z for latency reason W." | `memory/auth.md` (explanatory, multi-paragraph) |
-| "Schema decisions: UUID v7 for PKs because…; migrations forward-only because…" | `memory/db.md` (explanatory, multi-decision) |
-
-Length follows naturally from purpose: warnings are short ("don't do X"); explanations need room to breathe.
+Defensive warnings go in `## Gotchas` of `AGENTS.md`; explanatory knowledge goes in a slim `memory.md` index plus `memory/<topic>.md` files, read on demand when their **Read when** cue matches the task. Read `memory.md` before drafting a plan. The list in `memory.md` is a generated memory index (between `uw:memory-index` markers): run `node experts/experts.js memory index` and `memory check`, never edit between the markers.
+Thresholds, the decision test and the write and prune rules: [`references/memory-protocol.md`](references/memory-protocol.md).
 
 ### How much of the workflow: skip, light or full
 

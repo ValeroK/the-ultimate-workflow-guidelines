@@ -15,6 +15,7 @@ const REPO = path.join(__dirname, '..', '..');
 const PAYLOAD = path.join(REPO, '.cursor-plugin', 'ultimate-workflow');
 const EXPERTS = path.join(PAYLOAD, 'experts', 'experts.js');
 const memory = require(path.join(PAYLOAD, 'lib', 'memory.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const START = '<!-- uw:memory-index:start';
 const END = '<!-- uw:memory-index:end -->';
@@ -34,7 +35,7 @@ const GOOD = header([
 ]);
 
 function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'uw-memory-'));
+  return tmpDirs.make('uw-memory-');
 }
 
 function cli(root, ...args) {

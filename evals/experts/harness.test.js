@@ -225,12 +225,11 @@ test('a brand-new expert is picked up by every part of the flow with no edit bey
   // the plan phase offers it, consults it, and writes its input into the plan
   const planRun = loadWorkflow(path.join(payload, 'phases', 'plan.js'));
   const planOut = await planRun({ feature: 'add a settings screen', available: list, expertsDir: path.join(payload, 'experts'), skills: {} }, (call) => {
-    if (call.label === 'select-experts') {
-      assert.ok(call.prompt.includes('- uiux: '), 'the new expert is in the question');
-      return { experts: [{ name: 'uiux', why: 'a new screen' }] };
-    }
     if (call.label === 'plan:uiux') return { summary: 'The screen needs a visible focus state.', constraints: ['Every control is reachable by keyboard.'], risks: [], questions: [] };
-    if (call.label === 'synthesise') return { planMarkdown: '---\nplan_confirmed: false\n---\n# Plan\n', openQuestions: [], deviations: [] };
+    if (call.label === 'synthesise') {
+      assert.ok(call.prompt.includes('- uiux: '), 'the new expert is in the question');
+      return { planMarkdown: '---\nplan_confirmed: false\n---\n# Plan\n', openQuestions: [], deviations: [], experts: [{ name: 'uiux', why: 'a new screen' }] };
+    }
     return { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' };
   });
   assert.match(planOut.result.planMarkdown, /### uiux\n\nThe screen needs a visible focus state\./);

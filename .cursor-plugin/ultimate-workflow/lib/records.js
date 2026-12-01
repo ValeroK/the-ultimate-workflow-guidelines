@@ -37,6 +37,21 @@ function saveAll(main, others) {
   return { '': save(main), ...Object.fromEntries(others.map((o) => [o.name, save(o.dir)])) };
 }
 
+/** Where the ids are also kept: the main checkout's git dir, which the run's folder (a linked worktree) shares and no agent edits as a work file. */
+function storeFile(main, feature) {
+  const r = git(main, ['rev-parse', '--git-common-dir']);
+  if (r.status !== 0 || !r.stdout.trim()) return null;
+  return path.join(path.resolve(main, r.stdout.trim()), 'uw-records', `${feature}.json`);
+}
+
+/** Write the ids outside the work tree. */
+function saveStore(main, feature, records) {
+  const file = storeFile(main, feature);
+  if (!file) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(records, null, 1)}\n`);
+}
+
 const noteFile = (main, feature) => path.join(main, '.ultimate-workflow', 'run', feature, 'records-restored.json');
 
 /** What a restore left for the report: `[{ card, file }]`. */
@@ -64,9 +79,13 @@ function guard(cwd, { card = '' } = {}) {
   if (!mark || typeof mark.feature !== 'string') return [];
   const main = mark.main ? path.resolve(mark.main) : cwd;
   const run = readJson(path.join(main, '.ultimate-workflow', 'run', mark.feature, 'run.json'));
-  if (!run || !run.records || typeof run.records !== 'object') return [];
+  if (!run) return [];
+  // The copy in the git dir; run.json's copy only when that one is missing.
+  const stored = readJson(storeFile(main, mark.feature) || '');
+  const records = stored && typeof stored === 'object' ? stored : run.records;
+  if (!records || typeof records !== 'object') return [];
   const restored = [];
-  for (const [repo, ids] of Object.entries(run.records)) {
+  for (const [repo, ids] of Object.entries(records)) {
     const dir = repo === '' ? main : (run.repos && run.repos[repo] && run.repos[repo].dir) || '';
     if (!dir || !ids) continue;
     for (const name of NAMES) {
@@ -83,7 +102,10 @@ function guard(cwd, { card = '' } = {}) {
       const now = exists ? git(dir, ['hash-object', '--no-filters', '--', file]) : null;
       if (now && now.status === 0 && now.stdout.trim() === id) continue;
       const blob = git(dir, ['cat-file', 'blob', id], true);
-      if (blob.status !== 0) continue;
+      if (blob.status !== 0) {
+        restored.push({ card, file: repo ? `${repo}/${name}` : name, unchecked: true });
+        continue;
+      }
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, blob.stdout);
       restored.push({ card, file: repo ? `${repo}/${name}` : name });
@@ -92,13 +114,15 @@ function guard(cwd, { card = '' } = {}) {
   if (restored.length > 0) {
     const named = restored.map((r) => ({ ...r, card: r.card || runningCard(main, run.plan || '') }));
     const earlier = notesOf(main, mark.feature);
-    fs.writeFileSync(noteFile(main, mark.feature), `${JSON.stringify([...earlier, ...named], null, 1)}\n`);
+    const seen = new Set(earlier.map((n) => `${n.file}\0${Boolean(n.unchecked)}`));
+    const fresh = named.filter((n) => !seen.has(`${n.file}\0${Boolean(n.unchecked)}`));
+    if (fresh.length) fs.writeFileSync(noteFile(main, mark.feature), `${JSON.stringify([...earlier, ...fresh], null, 1)}\n`);
     return named;
   }
   return restored;
 }
 
 /** The report lines of the restores. */
-const noteLines = (main, feature, say) => notesOf(main, feature).map((n) => `- ${n.card ? `card ${say(n.card)}: ` : ''}an agent changed the record of old failures (${say(n.file)}); code restored it`);
+const noteLines = (main, feature, say) => notesOf(main, feature).map((n) => `- ${n.card ? `card ${say(n.card)}: ` : ''}${n.unchecked ? `the record of old failures ${say(n.file)} could not be checked (git cannot read its saved copy)` : `an agent changed the record of old failures (${say(n.file)}); code restored it`}`);
 
-module.exports = { NAMES, save, saveAll, guard, notesOf, noteLines };
+module.exports = { NAMES, save, saveAll, saveStore, guard, notesOf, noteLines };

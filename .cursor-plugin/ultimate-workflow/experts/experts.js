@@ -63,6 +63,8 @@ function inlineList(value) {
 // A file that is present but malformed is reported in `problems` and left out of
 // `experts`: an expert nobody can describe cannot be selected, and silently guessing
 // its description or stages would put an unvetted default into a model's prompt.
+// The front-matter `description` is the short line the host lists in every session; the optional `applies` holds the
+// "Applies when / Not for" text, and selection prompts get both joined.
 function list(pluginRoot = PLUGIN_ROOT) {
   const dir = path.join(pluginRoot, 'agents');
   const experts = [];
@@ -87,7 +89,7 @@ function list(pluginRoot = PLUGIN_ROOT) {
     else if (whenSkills.some((s) => !skillsAt(pluginRoot, name, 'review').skills.some((k) => k.name === s))) problems.push(`${f}: review-when-skills may name only skills in the review section of experts/${name}/skills.md`);
     // `review-when-skills: [a, b]`: the expert joins review whenever the diff selects one of these review
     // skills, planned or not (quality and test-craft: a changed test is quality's business, whoever planned the work).
-    else experts.push({ name, agent: fm.name, description: fm.description, stages, ...(always.length > 0 ? { always } : {}), ...(whenSkills.length > 0 ? { reviewWhenSkills: whenSkills } : {}) });
+    else experts.push({ name, agent: fm.name, description: fm.applies ? `${fm.description} ${fm.applies}` : fm.description, stages, ...(always.length > 0 ? { always } : {}), ...(whenSkills.length > 0 ? { reviewWhenSkills: whenSkills } : {}) });
   }
   return { experts, problems };
 }
@@ -123,6 +125,8 @@ function planSection(planText, heading) {
 }
 
 function briefs(pluginRoot = PLUGIN_ROOT, { planText = null } = {}) {
+  // An expert with a tests section writes for the test writer; the others write for the code writer.
+  const roleOf = (name) => (skillsAt(pluginRoot, name, 'tests').skills.length > 0 ? 'tests' : 'code');
   const change = planText === null ? null : { files: planPaths(planText), text: String(planText) };
   const found = list(pluginRoot);
   const out = [];
@@ -146,7 +150,7 @@ function briefs(pluginRoot = PLUGIN_ROOT, { planText = null } = {}) {
     else if (Buffer.byteLength(text) > BRIEF_BYTES) problems.push(`${e.name}: build.md is ${Buffer.byteLength(text)} bytes; a brief loaded on every build is capped at ${BRIEF_BYTES}`);
     else if (change === null) {
       if (conditional) skipped.push(e.name);
-      else out.push({ name: e.name, text });
+      else out.push({ name: e.name, text, role: roleOf(e.name) });
     } else {
       const sel = selectSkills(pluginRoot, e.name, BUILD, change);
       problems.push(...sel.problems);
@@ -154,7 +158,7 @@ function briefs(pluginRoot = PLUGIN_ROOT, { planText = null } = {}) {
         skipped.push(e.name);
         continue;
       }
-      out.push({ name: e.name, text, skills: sel.skills, dropped: sel.dropped });
+      out.push({ name: e.name, text, role: roleOf(e.name), skills: sel.skills, dropped: sel.dropped });
     }
   }
   const note = change === null ? 'no plan given, so no skills were selected' : change.files.length === 0 ? 'the plan names no file, so only skills marked always were selected' : '';
@@ -778,10 +782,10 @@ function codeConfirm(cwd, { plan, result: resultFile }) {
     if (!map.ok) return refuse('map', map.reasons.join('; '));
   }
   const tests = testsReady(text, readerIn(cwd));
-  if (!tests.ok) return refuse('tests-check', `the tests check does not pass: ${tests.reasons.join('; ')}`, { reasons: tests.reasons, repair: rowOf(4).agent });
+  if (!tests.ok) return refuse('tests-check', `the tests check does not pass: ${tests.reasons.join('; ')}`, { reasons: tests.reasons, counts: tests.counts, repair: rowOf(4).agent });
   const next = setConfirmed(text, 'tests_confirmed', { byCode: true });
   fs.writeFileSync(file, next);
-  return { ok: true, confirmed: 'tests_confirmed', by: 'code', ...checkInputs(cwd, path.relative(cwd, file).split(path.sep).join('/'), next) };
+  return { ok: true, confirmed: 'tests_confirmed', by: 'code', counts: tests.counts, ...checkInputs(cwd, path.relative(cwd, file).split(path.sep).join('/'), next) };
 }
 
 /**
@@ -1383,8 +1387,8 @@ function computeDelta(cwd, changes) {
     ...removed.map((p) => `#   removed since: ${p}`),
     '',
   ].join('\n');
-  const deltaFile = path.join('.ultimate-workflow', 'delta.diff');
-  fs.writeFileSync(path.join(cwd, deltaFile), head + files.map((p) => now.get(p)).join(''));
+  const deltaFile = path.resolve(cwd, '.ultimate-workflow', 'delta.diff');
+  fs.writeFileSync(deltaFile, markerLine(markerOf(sha(changes.diff))) + head + files.map((p) => now.get(p)).join(''));
   return { delta: { base, files, changed, dependents, removed, chain: chain + 1, experts }, deltaFile };
 }
 
@@ -1523,6 +1527,10 @@ function resolve(cwd, id, reason, pluginRoot = PLUGIN_ROOT) {
  * fingerprint is always of the working tree, because the commit gate compares it with
  * the working tree at the moment of the commit.
  */
+/** The short name of a diff that a review lane echoes, and the header line that holds it. */
+const markerOf = (hash) => String(hash).slice(0, 16);
+const markerLine = (marker) => `# uw-review-marker: ${marker}\n`;
+
 /** The rules every expert follows, sent to the workflows under `skills._protocol` to be pasted in. */
 function protocolText(pluginRoot = PLUGIN_ROOT) {
   const file = path.join(pluginRoot, 'experts', 'protocol.md');
@@ -1595,12 +1603,14 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
       diff += `${diff.endsWith('\n') || diff === '' ? '' : '\n'}=== repository ${name} (${r.dir}): every file below is in that repository, and is named ${name}:<path> ===\n${tagged}`;
     }
   }
-  const diffFile = path.join('.ultimate-workflow', 'review.diff');
-  fs.mkdirSync(path.join(cwd, '.ultimate-workflow'), { recursive: true });
-  fs.writeFileSync(path.join(cwd, diffFile), diff);
   // The working tree's own fingerprint is what snapshots and a changed-only check are keyed by; a range has its own.
   const workHash = sha(changes.diff);
   const hash = range === 'working' ? workHash : rangeHash(diff);
+  // The header names the diff: each review lane echoes it, so a lane that read another checkout's diff shows.
+  const marker = markerOf(hash);
+  const diffFile = path.resolve(cwd, '.ultimate-workflow', 'review.diff');
+  fs.mkdirSync(path.join(cwd, '.ultimate-workflow'), { recursive: true });
+  fs.writeFileSync(diffFile, `${markerLine(marker)}${diff}`);
   writeJson(path.join(cwd, EVIDENCE, 'prepared.json'), { hash, range, at: new Date().toISOString() });
   // Computed before this tree's snapshot is saved; only the experts check (range working) narrows.
   const d = delta ? (range === 'working' ? computeDelta(cwd, changes) : { refused: 'a changed-only review needs range working' }) : null;
@@ -1626,7 +1636,7 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   return {
     changedLines,
     // The files of the diff that was saved: for a range, the range's files, not whatever the working tree holds.
-    hash, range, diffFile, files: range === 'working' ? changes.files : change.files, available, skills: { ...skills, _protocol: protocolText(pluginRoot) },
+    hash, marker, range, diffFile, files: range === 'working' ? changes.files : change.files, available, skills: { ...skills, _protocol: protocolText(pluginRoot) },
     ...(skillProblems.length > 0 ? { skillProblems } : {}),
     ...(d && d.delta ? { delta: d.delta, deltaFile: d.deltaFile } : {}),
     ...(d && d.refused ? { deltaRefused: d.refused } : {}),
@@ -2020,7 +2030,7 @@ function planCommitEvidence(cwd, planFile) {
  */
 function sharedSections(pluginRoot) {
   // The sections of lib/phase-shared.js, and the code a phase script shares with the commands, marked where it lives.
-  const text = [['lib', 'phase-shared.js'], ['experts', 'cards.js'], ['lib', 'confirm.js'], ['lib', 'blocking.js']].map((p) => path.join(pluginRoot, ...p)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const text = [['lib', 'phase-shared.js'], ['experts', 'cards.js'], ['experts', 'needs.js'], ['lib', 'confirm.js'], ['lib', 'blocking.js']].map((p) => path.join(pluginRoot, ...p)).filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
   const out = {};
   let key = null;
   let body = [];
@@ -2087,6 +2097,33 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
       args.cards = require('./cards.js').parseCards(fs.readFileSync(path.resolve(cwd, args.plan), 'utf8')).map((c) => ({ name: c.name, title: c.title || '' }));
     } catch {}
   }
+  // The plan text without a Tests section: the phase checks the merged section against it.
+  if (phaseName === 'tests' && typeof args.plan === 'string' && args.planText === undefined) {
+    try {
+      const all = fs.readFileSync(path.resolve(cwd, args.plan), 'utf8').split(/\r?\n/);
+      const tests = require('./needs.js').testsRange(all);
+      args.planText = (tests ? [...all.slice(0, tests.start - 1), ...all.slice(tests.end)] : all).join('\n');
+    } catch {}
+  }
+  // The one file with the project's Gotchas: AGENTS.md, else CLAUDE.md (a bootstrapped CLAUDE.md is only a stub).
+  if (phaseName === 'plan' || phaseName === 'harvest' || phaseName === 'run') {
+    args.gotchasFile = ['AGENTS.md', 'CLAUDE.md'].find((f) => fs.existsSync(path.resolve(cwd, f))) || 'AGENTS.md';
+  }
+  // Which project files exist, so a plan reader starts only when it has something to read.
+  if (phaseName === 'plan') {
+    const at = (p) => fs.existsSync(path.resolve(cwd, p));
+    let top = [];
+    let topics = [];
+    try {
+      top = fs.readdirSync(cwd);
+      topics = fs.readdirSync(path.resolve(cwd, 'memory')).filter((f) => f.endsWith('.md'));
+    } catch {}
+    args.projectFiles = {
+      docs: ['PRD.md', 'CLAUDE.md', 'AGENTS.md', 'ROADMAP.md', 'progress.md'].filter(at),
+      readme: top.some((f) => /^readme(\.[a-z]+)?$/i.test(f)),
+      memory: at('memory.md') || topics.length > 0,
+    };
+  }
   // The model for the agents that only search and read (plan readers, harvest gatherers).
   if (phaseName === 'plan' || phaseName === 'harvest') {
     const reader = process.env.ULTIMATE_WORKFLOW_READER_MODEL;
@@ -2134,6 +2171,15 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
       const fwd = (p) => p.replace(/\\/g, '/');
       args.verify = `node "${fwd(path.join(pluginRoot, 'hooks', 'verify.js'))}" --plan "${fwd(planRel)}"`;
     }
+  }
+  // Workflow agents start in the session's first folder, which can be another checkout: every path an agent is given
+  // is absolute, from the folder this command ran in. The run's own commands take its plan as given; the run
+  // resolves what its agents read from `root`.
+  if (phaseName === 'run') args.root = path.resolve(cwd);
+  else {
+    const abs = (p) => (typeof p === 'string' && p && !path.isAbsolute(p) ? path.resolve(cwd, p) : p);
+    for (const k of ['diffFile', 'deltaFile', 'plan']) if (k in args) args[k] = abs(args[k]);
+    if (Array.isArray(args.files)) args.files = args.files.map(abs);
   }
   const text = assemblePhase(pluginRoot, phaseName);
   const meta = /^export const meta = \{[\s\S]*?^\}\r?\n/m.exec(text);
@@ -2209,7 +2255,7 @@ function runArgs(pluginRoot, cwd, args) {
     const slice = (h) => (h ? planText.split(/\r?\n/).slice(h.start - 1, h.end).join('\n') : '');
     const text = [cardsLib.cardText(c), slice(ownSection), slice(tests)].filter(Boolean).join('\n');
     const change = { files: [...new Set([...planPaths(text), ...c.paths.filter((p) => !p.includes('*'))])], text };
-    const b = briefs(pluginRoot, { planText: text }).briefs.map((x) => ({ name: x.name, text: x.text, skills: keep(x.skills || []) }));
+    const b = briefs(pluginRoot, { planText: text }).briefs.map((x) => ({ name: x.name, text: x.text, role: x.role, skills: keep(x.skills || []) }));
     const experts = Array.isArray(c.experts) ? c.experts.filter((n) => planExperts.includes(n)) : planExperts;
     const reviewSkills = {};
     for (const e of available.filter((x) => x.stages.includes('review'))) {

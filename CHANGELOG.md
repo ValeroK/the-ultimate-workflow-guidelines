@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.0] - 2026-12-01
+
+Smaller contexts and a cleaner plan stage. A run does the same work; no rule in `memory/holds.md` changed (rule 33 moved to a table under "Plan and tests", with its words as they were).
+
+### Changed: what each agent reads
+
+- The context pack of a card holds a cited document as a pointer with its line range, unless the card's own section, tests or paths name it; only then it is required. A big path file is cut to its first part. A required entry that is too large for the budget is named in the report.
+- Briefs and skills go by role: the test writer gets the test skills, the code writer the code skills.
+- A green verify run prints its count lines and the last lines; the whole output stays in `verify.log`. A failing run prints as before.
+- The plan readers start only when they have something to read (a docs reader with no docs, a memory reader with no memory, are not started). There is no separate agent that selects the experts: the synthesis names them.
+- Every card has a `paths` line, a verify card too (its test files). The plan prompt, `cardsNote` and the confirm check use one rule for it.
+- `phases/run.md` is shorter. What the run does inside is in `docs/run.md`; the main session reads only what it acts on.
+- `SKILL.md` is shorter, with one copy of the memory protocol (`references/memory-protocol.md`). Each expert has a short `description` for the host's agent list, and an optional `applies:` key with the "Applies when / Not for" text, which `experts.js list` joins to it for selection. `docs/expert-templates.md` and `docs/adding-an-expert.md` show the key.
+
+### Changed: tests
+
+- The cases of the tests experts are written under their card in the Tests section by code, and are checked against the critics' cases in the merge. The drafter is no longer told to put them under a subheading.
+- The tests stage checks the section with `tests-check` inside the workflow, and an agent repairs a failure there. The merge gets the needs form.
+
+### Changed: the review
+
+- The review gives its agents absolute paths, and a diff marker with which each lane shows that it read the right diff (a review that read another project's diff is found).
+
+### Fixed
+
+- The leftovers of 5.4.1: a `--deselect` gate is never read as a test the work must repair; the guard of the records of old failures trusts the ids kept in the git directory, not only `run.json`, and says when a record cannot be checked; `verify.js --repo` runs the guard from the plan's folder.
+- One Gotchas file. Code resolves it (`AGENTS.md` if it exists, else `CLAUDE.md`) and tells the plan reader, the harvest and the run's harvest; the harvester and the memory protocol say the same. A bootstrapped project, whose `CLAUDE.md` is only the `@AGENTS.md` stub, had its Gotchas missed.
+- Text of stops that no longer exist is gone: the turn-end check that waited for a running workflow, a second confirmation for a card added later, a gate on diagram edits, an expert's question that always goes to the user (rule 2: only a big one does), the claim that a prompt gets nothing from the hooks (the 600k reminder is added), the manifests' "lifecycle gates" (there is one commit check), and the run's worktree "beside the repository" in the current docs.
+- `agents/uw-implementer.md` no longer says to stop after two attempts or to leave a wrong test failing: it reports what it tried, code decides whether the loop goes on, and it repairs a wrong test when the prompt allows, with the reason.
+- `SKILL.md` counts nine experts and gives one way to read an expert's skills by hand, the same as the Cursor rule.
+- The G3 scan of `mirrors.test.js` also reads the experts' references, `experts/protocol.md`, the manifests, every `docs/*.md` and the current CHANGELOG section, with patterns for these phrases. The G1 test checks that every rule of `holds.md`, 1 to 33, sits in a table and equals `lib/holds.js`.
+- The tests remove their temporary folders when a test file is done.
+
 ## [5.4.1] - 2026-11-30
 
 Fixes from a real run of 5.4.0. No rule in `memory/holds.md` changed.

@@ -24,7 +24,7 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
 1. **A vetted reference per stage**, loaded only at that stage, that calibrates what to ask for, what to test and what to report.
 2. **A fixed output contract** per stage: plan input with checkable constraints (at most six), test cases with a stated outcome (at most eight), review findings with an evidence path and a defined "no findings" result.
 3. **Declared tools**: read, grep and glob by default. Anything beyond that is a decision recorded in `DECLARED_TOOLS` in `evals/experts/lib/contract.js`, where a reviewer sees it.
-4. **A description that says when it applies.** The model reads it, next to the other experts' descriptions, to decide whether to bring the expert in.
+4. **A description, and an `applies:` line, that say when it applies.** The model reads both, next to the other experts', to decide whether to bring the expert in.
 
 ## How the flow uses an expert
 
@@ -134,7 +134,7 @@ Paths under `agents/`, `experts/` and `phases/` are relative to `.cursor-plugin/
 
 | # | File | What you do |
 |---|---|---|
-| 1 | `agents/uw-expert-<name>.md` | Create from the `agent` template. `<name>` is one lowercase word. Write the `description` so that a model can tell when the expert applies, and set `stages` to the stages it joins. Add `always: [tests]` only if the expert should join the tests stage whether or not it was selected (today only `quality`, because every test plan is about tests). Add `review-when-skills: [<skill>, ...]` only if the expert should join review whenever the diff selects one of those review skills, selected or not (today only `quality`, with `test-craft`: a changed test). Name only skills in the review section of its `skills.md`; `list` reports anything else as a problem. |
+| 1 | `agents/uw-expert-<name>.md` | Create from the `agent` template. `<name>` is one lowercase word. Write the `description` as one short line (the host lists it in every session), and the optional `applies:` key as the "Applies when / Not for" text; `experts.js list` joins the two for selection, so a model can tell when the expert applies. Set `stages` to the stages it joins. Add `always: [tests]` only if the expert should join the tests stage whether or not it was selected (today only `quality`, because every test plan is about tests). Add `review-when-skills: [<skill>, ...]` only if the expert should join review whenever the diff selects one of those review skills, selected or not (today only `quality`, with `test-craft`: a changed test). Name only skills in the review section of its `skills.md`; `list` reports anything else as a problem. |
 | 2 | `experts/<name>/references/<stage>.md` | One file per stage you declared, from the `plan-reference`, `tests-reference` and `review-reference` templates. Replace every `FILL-IN:` note. Add further files for material only some work needs, and name each in the agent file with an "only if" condition. |
 | 2b | `experts/<name>/references/build.md` | Optional. Only if the domain should shape the code as it is written, on every build, not only when the expert is chosen at plan time. If the brief is for some changes only (the DevOps brief is for infrastructure, pipelines and containers), list no `always` skill for it under `## build` in `experts/<name>/skills.md`: the brief then joins a build only when the plan selects one of its skills. A short brief from the `build-reference` template, at most 4 KB, written as "when this, do that" rules including when not to add structure. Add `build` to `stages`. Nothing else is edited. |
 | 3 | `evals/experts/examples/<name>.json` | From the `examples` template: at least three situations where the expert applies and three where it does not. |
@@ -159,7 +159,8 @@ These blocks are machine-checked: the tests instantiate them. Placeholders are `
 ```text template:agent
 ---
 name: uw-expert-{{name}}
-description: {{Domain}} expert. Applies when FILL-IN: three to six concrete kinds of change or plan, named the way they appear in a diff or a request. Not for: FILL-IN (owner), FILL-IN (owner).
+description: {{Domain}} expert: FILL-IN, what it covers in one short line (the host lists it in every session).
+applies: Applies when FILL-IN: three to six concrete kinds of change or plan, named the way they appear in a diff or a request. Not for: FILL-IN (owner), FILL-IN (owner).
 stages: [plan, tests, review]
 tools: Read, Grep, Glob
 readonly: true

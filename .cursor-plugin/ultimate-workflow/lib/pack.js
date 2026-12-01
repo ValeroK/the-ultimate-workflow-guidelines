@@ -22,9 +22,21 @@ function budgetOf(value) {
   return { budget: DEFAULT_BUDGET, warning: `pack_budget "${value}" is not a positive number: using ${DEFAULT_BUDGET}` };
 }
 
-/** A document the plan cites is required for the card when the plan has no per-card sections, or the card's section, tests or paths name it. */
-function citedRole(doc, { perCard, namedByText, namedByPaths }) {
-  return !perCard || namedByText.includes(doc) || namedByPaths ? 'required' : 'pointer';
+/** A document the plan cites is required for the card only when the card's section, tests or paths name it. */
+function citedRole(doc, { namedByText, namedByPaths }) {
+  return namedByText.includes(doc) || namedByPaths ? 'required' : 'pointer';
+}
+
+/**
+ * The first part of a file larger than the budget by itself: up to a third of the budget, cut at a line boundary.
+ * null when the file fits.
+ */
+function firstPart(text, budget) {
+  if (tokensOf(text.length) <= budget) return null;
+  const limit = Math.floor((budget * 4) / 3);
+  const cut = text.lastIndexOf('\n', limit);
+  const head = text.slice(0, cut > 0 ? cut + 1 : limit);
+  return { text: head, total: text.length };
 }
 
 // One entry per file: the reasons joined, the role that reads most strictly wins.
@@ -70,8 +82,15 @@ function assemble({ title, intro, entries, mayChange, budget, warnings = [] }) {
     '',
     intro,
     '',
-    ...kept.map((e) => `- ${e.path}${e.optional ? ' (if present)' : ''}: ${reason(e)}`),
+    ...kept.map((e) => `- ${e.path}${e.optional ? ' (if present)' : ''}: ${reason(e)}${e.part ? `; too large to read whole, the first part is below` : ''}`),
     '',
+    ...kept.filter((e) => e.part).flatMap((e) => [
+      `First part of ${e.path} (about ${tokensOf(e.part.text.length)} of ${tokensOf(e.part.total)} tokens); the rest is in ${e.path}${e.part.hint ? `, where the plan points: ${e.part.hint}` : ', read it only where your work needs it'}:`,
+      '```',
+      e.part.text.replace(/\n$/, ''),
+      '```',
+      '',
+    ]),
     `Files this card may change: ${mayChange}`,
     '',
     `Pack size: about ${tokens} tokens (budget ${budget})${tokens > budget ? '; the required entries alone are over budget' : ''}`,
@@ -83,4 +102,4 @@ function assemble({ title, intro, entries, mayChange, budget, warnings = [] }) {
   return { body, tokens, budget, dropped, overBudget: tokens > budget, warnings };
 }
 
-module.exports = { budgetOf, citedRole, assemble };
+module.exports = { budgetOf, citedRole, firstPart, assemble };

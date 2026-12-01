@@ -26,6 +26,7 @@ const answer = (r) => JSON.parse(String(r.stdout).trim().split(/\r?\n/).pop());
 // The suite needs deps/lib.txt, which git ignores, and fails with words no runner pattern reads.
 const SUITE = "const fs = require('fs'); if (!fs.existsSync('deps/lib.txt')) { console.log('ENVIRONMENT: cannot find lib'); process.exit(1); }\n";
 const PROVIDE = "const fs = require('fs'); fs.mkdirSync('deps', { recursive: true }); fs.writeFileSync('deps/lib.txt', 'ok');\n";
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 function plan(setup) {
   return `---\nphase: plan\nplan_confirmed: false\ntests_confirmed: false\ntest_command: node suite.js\n${setup ? `setup: ${setup}\n` : ''}---\n\n# Plan: env\n\n## Cards\n\n- 1: change a\n  paths: src/**\n\n## Tests\n\n### 1: change a\n- a works\n`;
@@ -33,7 +34,7 @@ function plan(setup) {
 
 /** A main checkout that has deps/lib.txt, and a new worktree of it that does not. Returns the worktree. */
 function worktree({ setup = '', files = {} } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-env-'));
+  const root = tmpDirs.make('uw-env-');
   const main = path.join(root, 'main');
   fs.mkdirSync(main);
   git(main, 'init', '-q', '-b', 'main');
@@ -127,7 +128,7 @@ test('a repository with no git author is refused before any branch', () => {
   git(dir, 'config', '--unset', 'user.email');
   git(dir, 'config', '--unset', 'user.name');
   git(dir, 'config', 'user.useConfigOnly', 'true');
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-home-'));
+  const empty = tmpDirs.make('uw-home-');
   const env = { HOME: empty, XDG_CONFIG_HOME: empty, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: undefined, GIT_AUTHOR_EMAIL: undefined, GIT_COMMITTER_NAME: undefined, GIT_COMMITTER_EMAIL: undefined, EMAIL: undefined };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
   const clean = Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([k]) => !/^(GIT_(AUTHOR|COMMITTER)_|EMAIL$)/.test(k)));

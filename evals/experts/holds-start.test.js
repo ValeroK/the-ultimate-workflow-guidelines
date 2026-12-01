@@ -641,6 +641,97 @@ test('records: an agent edit of check-baseline.json is restored', () => {
   assert.match(reportNow(s), /an agent changed the record of old failures \(check-baseline\.json\); code restored it/);
 });
 
+test('rule 9: a deselect gate whose line says the test must pass does not exclude it', () => {
+  const names = ['adds', 'an old failure'];
+  const tests = "## Gates\n\n- Gate: --deselect 'an old failure' must pass.\n- Gate: `node --test --deselect an old failure` makes it pass: exits 0.";
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names, ['an old failure']) }, extra: tests, start: false });
+  succeeds(s.world, START);
+  assert.deepStrictEqual(recordedNames(s.main), ['an old failure']);
+  assert.strictEqual(baselineOf(s.main).excluded, undefined);
+});
+
+/** The folder that holds the run's copy of the record ids, outside the work tree: the main checkout's git dir. */
+const storeOf = (s) => path.join(path.resolve(s.origin.dir, s.origin.git('rev-parse', '--git-common-dir')), 'uw-records', 'f.json');
+const runJsonOf = (s) => path.join(s.main.dir, '.ultimate-workflow', 'run', 'f', 'run.json');
+
+test('records: run-start keeps the blob ids outside the work tree, and the guard trusts that copy over run.json', () => {
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  assert.ok(fs.existsSync(storeOf(s)), `no copy of the ids at ${storeOf(s)}`);
+  const true_ = baselineOf(s.main);
+  // The agent edits the record and the ids in run.json to match.
+  s.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [...true_.failures, 'a new failure'] }));
+  const run = JSON.parse(fs.readFileSync(runJsonOf(s), 'utf8'));
+  run.records[''] = { ...run.records[''], 'baseline.json': s.main.git('hash-object', '-w', path.join(s.main.dir, '.ultimate-workflow', 'baseline.json')) };
+  fs.writeFileSync(runJsonOf(s), JSON.stringify(run));
+  s.main.write('test/new.test.js', suiteOf(['a new failure']));
+  const red = verify(s, '--full');
+  assert.notStrictEqual(red.status, 0, 'the edited list excuses nothing');
+  assert.match(red.stdout, /code restored it/);
+  assert.deepStrictEqual(baselineOf(s.main), true_);
+});
+
+test('records: with no copy outside the work tree, the ids in run.json still guard', () => {
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  fs.rmSync(storeOf(s), { force: true });
+  const true_ = baselineOf(s.main);
+  s.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [] }));
+  assert.match(verify(s, '--full').stdout, /code restored it/);
+  assert.deepStrictEqual(baselineOf(s.main), true_);
+});
+
+test('records: with run.json holding no records, the copy outside the work tree still guards', () => {
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  const run = JSON.parse(fs.readFileSync(runJsonOf(s), 'utf8'));
+  delete run.records;
+  fs.writeFileSync(runJsonOf(s), JSON.stringify(run));
+  const true_ = baselineOf(s.main);
+  s.main.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [] }));
+  assert.match(verify(s, '--full').stdout, /code restored it/);
+  assert.deepStrictEqual(baselineOf(s.main), true_);
+});
+
+test('records: `verify.js --repo` in a run of two repositories still guards the record of that repository', () => {
+  const s = runFolder({ front: { ...NODE, 'test_command@demo': 'node --test' }, demo: { 'test/old.test.js': suiteOf(['an old demo failure']) } });
+  const true_ = baselineOf(s.demo);
+  assert.ok(true_, 'run-start recorded the demo baseline');
+  // The other repository's own folder carries no mark of the run: only the plan's folder says which run this is.
+  fs.rmSync(path.join(s.demo.dir, '.ultimate-workflow', 'run', 'active.json'), { force: true });
+  s.demo.write('.ultimate-workflow/baseline.json', JSON.stringify({ ...true_, failures: [] }));
+  const r = verify(s, '--repo demo --full');
+  assert.match(r.stdout, /code restored it/, said(r));
+  assert.deepStrictEqual(baselineOf(s.demo), true_);
+});
+
+test('records: a record whose blob git cannot read is reported as could not be checked, never skipped in silence', () => {
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  const bogus = 'a'.repeat(40);
+  const store = JSON.parse(fs.readFileSync(storeOf(s), 'utf8'));
+  store[''] = { ...store[''], 'baseline.json': bogus };
+  fs.writeFileSync(storeOf(s), JSON.stringify(store));
+  const run = JSON.parse(fs.readFileSync(runJsonOf(s), 'utf8'));
+  run.records[''] = { ...run.records[''], 'baseline.json': bogus };
+  fs.writeFileSync(runJsonOf(s), JSON.stringify(run));
+  assert.match(verify(s, '--full').stdout, /baseline\.json.*could not be checked/);
+  assert.match(reportNow(s), /baseline\.json.*could not be checked/);
+});
+
+test('records: a record git cannot read is noted once, however often the guard runs', () => {
+  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(['an old failure']) }, start: false });
+  succeeds(s.world, START);
+  const store = JSON.parse(fs.readFileSync(storeOf(s), 'utf8'));
+  store[''] = { ...store[''], 'baseline.json': 'a'.repeat(40) };
+  fs.writeFileSync(storeOf(s), JSON.stringify(store));
+  for (let i = 0; i < 3; i++) assert.match(verify(s, '--full').stdout, /could not be checked/);
+  const notes = JSON.parse(s.main.read('.ultimate-workflow/run/f/records-restored.json'));
+  assert.strictEqual(notes.length, 1, JSON.stringify(notes));
+  const lines = reportNow(s).split('\n').filter((l) => /baseline\.json.*could not be checked/.test(l));
+  assert.strictEqual(lines.length, 1, lines.join('\n'));
+});
+
 test('rule 9: run start stops when the tests cannot run or the failures have no names', () => {
   const stale = JSON.stringify({ command: 'node other.js', head: 'x', exit: 1, failures: ['an old name'], recognised: true, accepted: true, plan: 'PLAN-f.md', at: 'then' });
   const rows = {

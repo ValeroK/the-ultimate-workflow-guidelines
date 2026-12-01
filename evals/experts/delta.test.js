@@ -15,6 +15,7 @@ const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const ex = require(path.join(PLUGIN, 'experts', 'experts.js'));
 const gates = require(path.join(PLUGIN, 'hooks', 'lib', 'gates.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const write = (file, text) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -36,7 +37,7 @@ const FILES = {
 
 /** A repository whose working tree changes all six files, as a card in progress would. */
 function card() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-delta-'));
+  const dir = tmpDirs.make('uw-delta-');
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.com');
   git(dir, 'config', 'user.name', 't');
@@ -83,7 +84,7 @@ test('a one-file fix narrows to that file and the file that imports it; others a
   assert.deepStrictEqual(p.delta.files, ['src/focus.ts', 'src/Sidebar.tsx']);
   assert.deepStrictEqual(p.delta.experts, ['frontend']);
   assert.equal(p.delta.chain, 1);
-  const text = fs.readFileSync(path.join(dir, p.deltaFile), 'utf8');
+  const text = fs.readFileSync(path.resolve(dir, p.deltaFile), 'utf8');
   assert.match(text, /changed: src\/focus\.ts/);
   assert.match(text, /uses src\/focus\.ts: src\/Sidebar\.tsx/);
   assert.match(text, /\+\/\/ fixed/);

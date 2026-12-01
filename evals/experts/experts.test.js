@@ -82,7 +82,26 @@ test('the plugin discovers the security expert from its agent file, with name, a
   const sec = experts.find((e) => e.name === 'security');
   assert.strictEqual(sec.agent, 'uw-expert-security');
   assert.deepStrictEqual(sec.stages, ['plan', 'tests', 'review']);
-  assert.match(sec.description, /^Security expert\. Applies when/);
+  assert.match(sec.description, /^Security expert[^\n]*Applies when/);
+});
+
+test('list: `applies` is joined to the short description for selection, and an expert with no `applies` keeps its description as it is', () => {
+  const root = pluginWith({ 'uw-expert-a.md': agentText('a', { description: 'A short line.', applies: 'Applies when a changes. Not for: b.' }), 'uw-expert-b.md': agentText('b') });
+  const found = ex.list(root).experts;
+  assert.strictEqual(found.find((e) => e.name === 'a').description, 'A short line. Applies when a changes. Not for: b.');
+  assert.strictEqual(found.find((e) => e.name === 'b').description, 'b expert. Applies when the work touches b.');
+});
+
+test('the shipped experts have a one-line description for the host and their selection text in `applies`', () => {
+  const dir = path.join(PLUGIN, 'agents');
+  const files = fs.readdirSync(dir).filter((f) => /^uw-expert-.*\.md$/.test(f));
+  assert.strictEqual(files.length, 9);
+  for (const f of files) {
+    const head = fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n---/)[0];
+    const description = /^description: (.*)$/m.exec(head)[1];
+    assert.ok(description.length <= 110 && !/Applies when/.test(description), `${f}: ${description.length} characters`);
+    assert.match(head, /^applies: Applies when /m, f);
+  }
 });
 
 test('dropping an agent file into the folder is the whole of adding an expert', () => {
@@ -274,8 +293,8 @@ test('prepare saves the diff the experts will read, records what it fingerprinte
   const dir = repo();
   write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
   const p = ex.prepare(dir, 'working', PLUGIN);
-  assert.strictEqual(p.diffFile, path.join('.ultimate-workflow', 'review.diff'));
-  assert.match(fs.readFileSync(path.join(dir, p.diffFile), 'utf8'), /\+module\.exports = 2;/);
+  assert.strictEqual(p.diffFile, path.join(dir, '.ultimate-workflow', 'review.diff'));
+  assert.match(fs.readFileSync(p.diffFile, 'utf8'), /\+module\.exports = 2;/);
   assert.strictEqual(p.hash, ex.fingerprint(dir));
   assert.deepStrictEqual(p.files, ['src/a.js']);
   assert.ok(p.available.some((e) => e.name === 'security'));
@@ -310,7 +329,7 @@ test('prepare with a git range saves that range, while the fingerprint stays the
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'feature');
   const p = ex.prepare(dir, 'main..HEAD', PLUGIN);
-  assert.match(fs.readFileSync(path.join(dir, p.diffFile), 'utf8'), /b\.js/);
+  assert.match(fs.readFileSync(p.diffFile, 'utf8'), /b\.js/);
   assert.deepStrictEqual(p.files, ['src/b.js'], 'the files of the saved range, not of the working tree (fault 20)');
 });
 

@@ -28,5 +28,5 @@ For a model provider, an embedding model over a large corpus, or an agent framew
 ## In this domain
 
 - **constraints** name the call, loop, tool, index or setting they bind.
-- **questions** are the user's decisions: an unbounded loop, an action with no approval, a provider or Region for residency.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: an unbounded loop, an action with no approval, a provider or Region for residency.
 - Do not ask for multi-agent designs, a framework, or prompt rewording the change does not need.

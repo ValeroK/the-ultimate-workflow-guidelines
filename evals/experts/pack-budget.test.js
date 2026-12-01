@@ -225,13 +225,26 @@ test('a cited document the card\'s paths name is required', () => {
   assert.ok(r.tokens >= 10000, `counted: ${r.tokens}`);
 });
 
-test('a plan with no per-card section keeps every cited document required for every card', () => {
-  const dir = project({ plan: planText({ cardSections: false }), design: BIG });
+test('a plan with no per-card section: a cited document no card names is a pointer with the plan\'s line hint, one a card\'s paths name stays required', () => {
+  const plan = planText({ cardSections: false, goal: 'See `docs/design.md` (~120-180).' });
+  const dir = project({ plan, design: BIG });
   for (const card of ['1', '2']) {
     const { r, text } = pack(dir, card);
-    assert.doesNotMatch(entry(text, 'docs/design.md'), POINTER, `card ${card}`);
-    assert.ok(r.tokens >= 10000, `card ${card}: ${r.tokens}`);
+    const line = entry(text, 'docs/design.md');
+    assert.match(line, POINTER, `card ${card}`);
+    assert.match(line, /the plan points at ~120-180/, `card ${card}`);
+    assert.ok(r.tokens < 3000, `card ${card}: ${r.tokens}`);
   }
+  const named = pack(dir, '3');
+  assert.doesNotMatch(entry(named.text, 'docs/design.md'), POINTER);
+  assert.ok(named.r.tokens >= 10000, `required: ${named.r.tokens}`);
+});
+
+test('a plan with no per-card section: a card whose tests section names the document keeps it required', () => {
+  const plan = planText({ cardSections: false }).replace('- add(1, 2) is 3', '- add(1, 2) is 3, as `docs/design.md` says');
+  const dir = project({ plan, design: BIG });
+  assert.doesNotMatch(entry(pack(dir, '1').text, 'docs/design.md'), POINTER);
+  assert.match(entry(pack(dir, '2').text, 'docs/design.md'), POINTER);
 });
 
 // ---- the budget and the drop order -----------------------------------------------------------------
@@ -268,6 +281,25 @@ test('required entries alone over budget: ok, overBudget, and nothing but topica
   for (const kept of ['PLAN-calc.md lines', '.ultimate-workflow/run/calc/cards/1/handoff.md', '.ultimate-workflow/run/calc/journal.md', 'docs/design.md']) assert.ok(entry(text, kept), `${kept} stays`);
   assert.match(text, /this card's tests/);
   assert.match(entry(text, 'docs/design.md'), POINTER, 'a pointer is never dropped');
+});
+
+test('a required file larger than the budget by itself: its first part and a pointer to the rest, and the pack is within budget', () => {
+  const lines = Array.from({ length: 3000 }, (_, i) => `line ${i + 1} ${'w'.repeat(40)}`).join('\n');
+  const design = `# Design\n\n${lines}\n`;
+  assert.ok(design.length > 150000);
+  const dir = project({ design, plan: planText({ goal: 'See `docs/design.md` (lines 2900-2950).' }) });
+  const { r, text } = pack(dir, '3');
+  assert.equal(r.overBudget, false, JSON.stringify(r));
+  assert.ok(r.tokens <= r.budget, `${r.tokens} tokens`);
+  assert.ok(text.length < 60000, `the pack text is ${text.length} chars`);
+  assert.match(text, /line 1 w/, 'the first part is in the pack');
+  assert.doesNotMatch(text, /line 3000 w/, 'the end of the file is not');
+  const cut = /First part of docs\/design\.md[^\n]*\n/.exec(text);
+  assert.ok(cut, 'the part is introduced');
+  assert.match(text, /the rest is in docs\/design\.md/);
+  assert.match(text, /lines 2900-2950/, 'the pointer says where the plan points');
+  const part = text.slice(cut.index + cut[0].length);
+  assert.match(part.split('```')[1], /\nline \d+ w{40}\n$/, 'the part ends at a line boundary');
 });
 
 test('pack_budget in the front matter sets the budget; a non-number is ignored with a warning', () => {

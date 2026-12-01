@@ -366,15 +366,18 @@ function planNames(lines, failure) {
       return false;
     });
     if (!named) return false;
+    // A name that is the argument of --deselect is kept out, whatever else the line says.
+    const deselected = names.some((name) => new RegExp(`--deselect[= ]+[\`'"]?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
+    if (deselected) return false;
     // The test's own name and file do not count as words of the line.
     let rest = text;
     for (const n of [failure, ...names, file].filter(Boolean).sort((a, b) => b.length - a.length)) rest = rest.split(n).join(' ');
     if (REPAIR_WORDS.test(rest)) return true;
-    const deselected = names.some((name) => new RegExp(`--deselect[= ]+[\`'"]?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
-    return !(deselected || KEPT_FAILING.test(rest));
+    return !KEPT_FAILING.test(rest);
   });
 }
 
+const sayRestored = (r) => console.log(r.unchecked ? `verify: the record of old failures ${r.file} could not be checked (git cannot read its saved copy)` : `verify: an agent changed the record of old failures (${r.file}); code restored it`);
 const isPlanFile = (file) => Boolean(file) && /(^|[\\/])PLAN-[^\\/]+\.md$/i.test(file) && fs.existsSync(file);
 const knownTitle = (repo) => (repo ? `Known failures in ${repo}` : 'Known failures');
 const knownSection = (repo) => new RegExp(`^## ${knownTitle(repo)}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |(?![\\s\\S]))`, 'm');
@@ -718,16 +721,28 @@ function acceptBaseline(cwd, opts) {
   return 0;
 }
 
-/** The lines worth reading: up to 60 that look like failures, then the last 30 (80 on a failure), without repeats. */
+// A runner's count lines: node:test (`ℹ pass 12`, `# pass 12`), pytest and mocha (`12 passed`), jest (`Tests: 12 passed`), `Ran 12 tests`.
+const COUNT_LINE = /^\s*(ℹ|#)\s*(tests|suites|pass|fail|cancelled|skipped|todo)\s+\d+|\b\d+\s+(passed|passing|failed|failing|tests?|skipped|pending)\b|^\s*(Tests|Test Suites):|^\s*Ran \d+ tests?/i;
+
+/**
+ * The lines worth reading. A passing run: its count lines and the last 5 lines. A failing run: up to 60 lines that
+ * look like failures, then the last 80, without repeats.
+ */
 function shortOutput(output, code) {
   const lines = String(output).replace(/\r/g, '').split('\n');
   while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  const tailCount = code === 0 ? 30 : 80;
+  const tailCount = code === 0 ? 5 : 80;
   const tailStart = Math.max(0, lines.length - tailCount);
-  const failures = lines.slice(0, tailStart).filter((l) => FAILURE_LINE.test(l) && !/^\s*#?\s*fail\s+0\b/i.test(l)).slice(0, 60);
   const out = [];
-  if (failures.length) out.push('verify: lines that look like failures:', ...failures, 'verify: last lines:');
-  else if (tailStart > 0) out.push(`verify: (${tailStart} earlier lines left out)`);
+  if (code === 0) {
+    const counts = lines.slice(0, tailStart).filter((l) => COUNT_LINE.test(l)).slice(-8);
+    if (tailStart > 0) out.push(`verify: (${tailStart} earlier lines left out, all in ${LOG.replace(/\\/g, '/')})`);
+    if (counts.length) out.push('verify: counts:', ...counts, 'verify: last lines:');
+  } else {
+    const failures = lines.slice(0, tailStart).filter((l) => FAILURE_LINE.test(l) && !/^\s*#?\s*fail\s+0\b/i.test(l)).slice(0, 60);
+    if (failures.length) out.push('verify: lines that look like failures:', ...failures, 'verify: last lines:');
+    else if (tailStart > 0) out.push(`verify: (${tailStart} earlier lines left out)`);
+  }
   out.push(...lines.slice(tailStart));
   return out.join('\n');
 }
@@ -889,6 +904,9 @@ function main(argv, startDir = process.cwd()) {
   } else {
     data = stateLib.readState(cwd).data;
   }
+  // In a run the records of old failures are the code's: an edit of one is undone before it is read. It runs from the
+  // plan's folder, before --repo moves, and covers every repository of the run. A call that takes or accepts a record does not.
+  if (!opts.baseline && !opts.acceptBaseline) require('../lib/records.js').guard(cwd).forEach(sayRestored);
   // A plan for several repositories (lib/repos.js): `--repo demo` runs the commands the plan's header gives
   // for that repository (`test_command@demo`, `test_related_command@demo`) in its folder, and the records are there.
   if (opts.repo) {
@@ -930,8 +948,6 @@ function main(argv, startDir = process.cwd()) {
   if (opts.baseline && opts.checkOnly) return tryCheck(cwd, data, { planFile: planOfCall(), greenOnly: opts.greenOnly });
   if (opts.baseline) return captureBaseline(cwd, data, { planFile: planOfCall(), repo: opts.repo, greenOnly: opts.greenOnly });
   if (opts.acceptBaseline) return acceptBaseline(cwd, opts);
-  // In a run the records of old failures are the code's: an edit of one is undone before it is read.
-  for (const r of require('../lib/records.js').guard(cwd)) console.log(`verify: an agent changed the record of old failures (${r.file}); code restored it`);
 
   if (opts.ifStale && !opts.full) {
     console.error('verify: --if-stale only goes with --full.');

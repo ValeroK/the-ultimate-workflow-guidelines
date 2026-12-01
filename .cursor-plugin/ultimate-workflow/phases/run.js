@@ -34,11 +34,13 @@ export const meta = {
 // ---- inputs, written in by `experts.js script --phase run` ----
 
 const PLAN = String((args && args.plan) || '')
+const ROOT = String((args && args.root) || '')
 const FEATURE = String((args && args.feature) || '')
 // Set by run-start for each start: a saved answer of an earlier session carries another one and is not read.
 const SESSION = String((args && args.session) || '')
 const sessionArgs = SESSION ? ['--session', SESSION] : []
 const CLI = String((args && args.cli) || '')
+const GOTCHAS_FILE = String((args && args.gotchasFile) || 'AGENTS.md')
 const VERIFY = (args && typeof args.verify === 'string' && args.verify.trim()) || ''
 // A plan with no command for related tests (run-start says so): the agents name the tests they run, and the suite runs once.
 const TARGETED_ONLY = Boolean(VERIFY) && Boolean(args) && args.related === false
@@ -444,8 +446,17 @@ async function runCard(card) {
   // The card for a failing full run has its tests already: the ones that fail. It writes no new test first.
   const resume = RESUME && RESUME.card === card.name && !RESUME.rerun ? { reason: String(RESUME.reason || 'resumed from its parked branch'), testFiles: Array.isArray(RESUME.testFiles) ? RESUME.testFiles : [], verifyPassedFirst: Array.isArray(RESUME.verifyPassedFirst) ? RESUME.verifyPassedFirst : [] } : null
   const briefs = (Array.isArray(card.briefs) ? card.briefs : []).filter((b) => b && typeof b.name === 'string' && typeof b.text === 'string' && b.text.trim())
-  const skills = briefs.flatMap((b) => skillsOf(b.skills)).filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i)
-  const brief = briefs.length === 0 ? '' : `\n\nSTANDING BRIEF, from ${briefs.map((b) => b.name).join(', ')}. It applies to every line you write, and it adds no work: do nothing the plan did not ask for.\n\n${briefs.map((b) => b.text.trim()).join('\n\n')}\n${skills.length ? `\nSKILLS for this card (${skills.map((s) => s.name).join(', ')}), chosen from its planned files and text. Write the code so that none of them would find anything. They add no work.\n\n${skills.map((s) => s.text.trim()).join('\n\n')}\n` : ''}`
+  // A role gets the briefs and skills written for it, and none when there are none: the test writer the test brief,
+  // the code writer the code brief.
+  const briefFor = (role) => {
+    const mine = briefs.filter((b) => !b.role || b.role === role)
+    const mySkills = mine.flatMap((b) => skillsOf(b.skills)).filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i)
+    const what = role === 'tests' ? 'tests' : 'code'
+    return { briefs: mine, skills: mySkills, text: mine.length === 0 ? '' : `\n\nSTANDING BRIEF, from ${mine.map((b) => b.name).join(', ')}. It applies to every line you write, and it adds no work: do nothing the plan did not ask for.\n\n${mine.map((b) => b.text.trim()).join('\n\n')}\n${mySkills.length ? `\nSKILLS for this card (${mySkills.map((s) => s.name).join(', ')}), chosen from its planned files and text. Write the ${what} so that none of them would find anything. They add no work.\n\n${mySkills.map((s) => s.text.trim()).join('\n\n')}\n` : ''}` }
+  }
+  const testsBrief = briefFor('tests')
+  const codeBrief = briefFor('code')
+  const skills = [...testsBrief.skills, ...codeBrief.skills]
   const carriedText = [...(rerun ? [`The last attempt at this card was stopped for a decision the plan does not state, and the user did not accept it: ${rerun.avoid}. Stay within the plan: do not take that decision again. If the card cannot be done without it, say so and stop.`] : []), ...(RESUME && RESUME.card === card.name && RESUME.accepted ? [`The user accepted this decision, which is now in the plan's Decisions: ${RESUME.accepted}`] : []), ...(card.carried || [])]
   const locate = `This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. Change only files under this card's paths (${(card.paths || []).join(', ')}) and the tests for it.${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. A path of this card that begins with a name and a colon is in another repository: ${reposOfCard(card).map((x) => `\`${x.name}:\` is the folder ${x.dir}`).join('; ')}. Work in that folder for those files. ${testsOfRepos(card)} Report a file of another repository with its name in front (\`${reposOfCard(card)[0].name}:path/in/that/repository\`).` : ''}`
   // A card whose paths are all in one repository is tested there, with that repository's command; `only` is that
@@ -461,7 +472,8 @@ async function runCard(card) {
   const loopOpts = {
     locate,
     plan: PLAN,
-    brief,
+    testsBrief: testsBrief.text,
+    codeBrief: codeBrief.text,
     verify: VERIFY && verifyIn(only),
     command: COMMAND,
     resume,
@@ -1049,8 +1061,8 @@ let waiting = waitingFor()
 
 const anyCommitted = Object.values(status).includes('committed')
 const RANGE = `${BASE}..HEAD`
-// The saved answer of prepare holds every skill text, too long for the command runner to copy: only these parts are printed.
-const PREPARE_LINE = "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({ok:true,changedLines:p.changedLines,files:p.files}))"
+// The saved answer of prepare holds every skill text, too long for the command runner to copy: only these parts are printed (the files, the line count, the diff marker and its absolute path).
+const PREPARE_LINE = "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({ok:true,changedLines:p.changedLines,files:p.files,marker:p.marker,diffFile:p.diffFile}))"
 // With one repository, a first run that nothing stopped reads the state and prepares the review in one step; the prepare is
 // not used when the state says there is nothing to review.
 const earlyPrepare = anyCommitted && REPOS.length === 0 && !RESUME && !stoppedBecause && waiting.length === 0
@@ -1080,11 +1092,12 @@ const covered = (head) => Boolean(head) && head === state.head && state.reposMov
 const planned = PLAN_EXPERTS.filter((n) => AVAILABLE.some((e) => e.name === n))
 // What differs from the by-hand review: the labels, an agent that returns nothing is asked once more, the skills come
 // from the cards' planned files, and the agents run under the run's model setting.
+const abs = (p) => (ROOT && p && !/^([A-Za-z]:)?[\\/]/.test(p) ? `${ROOT.replace(/[\\/]$/, '')}/${p}` : p)
 const reviewOpts = {
   available: AVAILABLE,
-  diffFile: '.ultimate-workflow/review.diff',
+  diffFile: abs('.ultimate-workflow/review.diff'),
   expertsDir: EXPERTS_DIR,
-  plan: PLAN,
+  plan: abs(PLAN),
   retry: true,
   labelPrefix: 'review:',
   phases: {},
@@ -1107,7 +1120,7 @@ async function reviewAndRecord(range, tag, over, pre = {}) {
   // The security lens stays when no security expert reads the change.
   const lensCut = small ? { coreLenses: ['correctness', ...((over.planned || planned || []).includes('security') ? [] : ['security'])] } : {}
   if (small) log(`a small change (${prep.changedLines} changed lines): the general review is the ${lensCut.coreLenses.join(' and ')} lens, beside the experts`)
-  const rv = await reviewRange({ ...reviewOpts, ...over, ...lensCut, range, runRecord: reviewRecord(), ...(over.labelPrefix ? {} : { labelPrefix: `${tag}:` }) })
+  const rv = await reviewRange({ ...reviewOpts, ...(prep.diffFile ? { diffFile: prep.diffFile } : {}), marker: prep.marker, ...over, ...lensCut, range, runRecord: reviewRecord(), ...(over.labelPrefix ? {} : { labelPrefix: `${tag}:` }) })
   if (!rv.ok) return { ran: false, reason: rv.error || 'the review returned no result', failedLenses: rv.failedLenses || [] }
   const laneFile = `${RUN_DIR}/${tag}-lane.json`
   const readsBefore = pre.fixes === true && (rv.findings || []).some((f) => f.confidence === 'high' || f.confidence === 'medium')
@@ -1378,9 +1391,9 @@ let proposalsToBranch = null
 let harvest = { ran: false, reason: agentCommitted ? `nothing more is committed: ${agentCommitted}` : stateError ? stateError : waiting.length > 0 ? waitingReason(waiting) : !anyCommitted ? 'nothing was committed' : harvested ? 'no card was committed since the last harvest' : '' }
 if (anyCommitted && !agentCommitted && !stateError && waiting.length === 0 && !harvested) {
   const routed = await ask(
-    `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`${x.name}\` in ${x.dir}, \`git -C ${q(x.dir)} log --oneline -20\``).join('; ')}). The lessons are written in this repository only.` : ''}${openHarvests.length > 0 ? ` Earlier harvests of this feature are still open on ${openHarvests.join(', ')}: read what each holds (\`git log ${BASE}..<branch>\` and \`git show\`) and drop what they already hold.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of AGENTS.md (or CLAUDE.md), memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
+    `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`${x.name}\` in ${x.dir}, \`git -C ${q(x.dir)} log --oneline -20\``).join('; ')}). The lessons are written in this repository only.` : ''}${openHarvests.length > 0 ? ` Earlier harvests of this feature are still open on ${openHarvests.join(', ')}: read what each holds (\`git log ${BASE}..<branch>\` and \`git show\`) and drop what they already hold.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of ${GOTCHAS_FILE}, memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
 
-Route each lesson worth keeping: "Beware / Don't / Note that" is a Gotcha (path AGENTS.md, or CLAUDE.md when there is no AGENTS.md); "how X works / why we picked Y" extends or starts a memory/<topic>.md (a new topical needs description, paths and keywords, its header; never propose an edit to memory.md, its index is generated); one dated summary of the whole run is a progress.md entry. Discard what is already recorded, obvious from the code, a one-off slip, or not durable, and say why. For each kept one write the exact text to add, in the voice of the target file. ${NO_QUOTA}`,
+Route each lesson worth keeping: "Beware / Don't / Note that" is a Gotcha (path ${GOTCHAS_FILE}); "how X works / why we picked Y" extends or starts a memory/<topic>.md (a new topical needs description, paths and keywords, its header; never propose an edit to memory.md, its index is generated); one dated summary of the whole run is a progress.md entry. Discard what is already recorded, obvious from the code, a one-off slip, or not durable, and say why. For each kept one write the exact text to add, in the voice of the target file. ${NO_QUOTA}`,
     { agentType: agentName('uw-harvester'), label: 'harvest', phase: 'Harvest', schema: PROPOSALS }
   )
   if (!routed) harvest = { ran: false, reason: 'the harvest agent returned nothing' }

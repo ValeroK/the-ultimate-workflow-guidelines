@@ -27,5 +27,5 @@ For a choice that is costly to reverse, such as the judge model, an eval set oth
 ## In this domain
 
 - **constraints** name the contract, suite, rule or count they bind.
-- **questions** are the user's decisions: which model may act as judge, which suites may block a merge, whether a quarantined test may ship.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: which model may act as judge, which suites may block a merge, whether a quarantined test may ship.
 - Do not ask for coverage numbers, a new test framework, or end-to-end tests where a lower level shows the behaviour.

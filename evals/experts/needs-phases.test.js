@@ -151,6 +151,6 @@ test('tests phase prompt makes each expert case cite a need, goal or plan line a
 // rather than left exported with no user (the plan's card 5: "gets a real call or is removed").
 
 test('needs.js exports only what the plugin calls', () => {
-  assert.deepStrictEqual(Object.keys(needsLib).sort(), ['pinnedIds', 'testsCheck']);
+  assert.deepStrictEqual(Object.keys(needsLib).sort(), ['pinnedIds', 'testsCheck', 'testsRange']);
 });
 

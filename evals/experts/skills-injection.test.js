@@ -256,14 +256,13 @@ const planRun = (args, select) =>
   loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
     { feature: 'retry payments', available: ex.list(PLUGIN).experts, expertsDir: '/p/experts', ...args },
     (call) => {
-      if (call.label === 'select-experts') return select(call);
       if (call.label.startsWith('plan:')) return { summary: 's', constraints: [], risks: [], questions: [] };
-      if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: [], deviations: [] };
+      if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: [], deviations: [], ...select(call) };
       return { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' };
     }
   );
 
-test('plan: the selection call is offered the skills with headlines, and only the chosen text reaches the expert', async () => {
+test('plan: the synthesis call is offered the skills with headlines, and only the chosen text reaches the expert', async () => {
   let asked = null;
   const { result, calls } = await planRun({ skills: OFFER }, (call) => {
     asked = call;
@@ -293,7 +292,7 @@ test('plan: a skill not on offer, or for an expert that does not take part, is r
 test('plan: with no skills passed, no expert is consulted and the lane says skills were missing', async () => {
   const { result, calls } = await planRun({}, () => ({ experts: [{ name: 'developer', why: 'x' }] }));
   assert.match(result.expertLane.skipped, /args\.skills was not passed/);
-  assert.ok(!calls.some((c) => c.label === 'select-experts' || c.label.startsWith('plan:')));
+  assert.ok(!calls.some((c) => c.label.startsWith('plan:')));
 });
 
 test('plan: with an empty skills object, the question and the schema are what they were', async () => {
@@ -303,7 +302,7 @@ test('plan: with an empty skills object, the question and the schema are what th
     return { experts: [{ name: 'developer', why: 'x' }] };
   });
   assert.ok(!/skill/i.test(asked.prompt));
-  assert.deepEqual(asked.schema.required, ['experts']);
+  assert.ok(asked.schema.required.includes('experts') && !asked.schema.required.includes('skills'));
   assert.equal(result.expertLane.skillReasons, undefined);
 });
 

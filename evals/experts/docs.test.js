@@ -178,28 +178,30 @@ test('the site\'s flow diagram has the same lines as the README\'s', () => {
 // --- run.md says what the code does (PLAN-run-fixes.md, card run-md, tests 79 to 82, and test 64) ---
 
 const RUN_MD = read('.cursor-plugin/ultimate-workflow/phases/run.md');
+// The run's inner design lives in docs/run.md; run.md holds what the main session does.
+const RUN_DOC = read('docs/run.md');
 
-test('run-md 80: run.md says the .gitignore commit happens only when the line was missing', () => {
-  assert.ok(RUN_MD.includes('commits that one line on the run branch only when the line was missing'));
-  assert.ok(!RUN_MD.includes('and commits that one line on the run branch itself'), 'the old "always committed" wording is back');
+test('run-md 80: docs/run.md says the .gitignore commit happens only when the line was missing', () => {
+  assert.ok(RUN_DOC.includes('commits that one line on the run branch only when the line was missing'));
+  assert.ok(!RUN_DOC.includes('and commits that one line on the run branch itself'), 'the old "always committed" wording is back');
   // The code it describes: run-start commits only when ensureIgnored added the line.
   assert.match(read('.cursor-plugin/ultimate-workflow/experts/autopilot.js'), /if \(ignored\.added\)/);
 });
 
-test('run-md 81: run.md says review, fix-up and harvest wait for parked cards and the harvest branch may be uw/harvest/<feature>-2', () => {
-  assert.ok(RUN_MD.includes('wait until no card is parked, held for a decision or blocked'));
-  assert.ok(RUN_MD.includes('`uw/harvest/<feature>-2`'));
-  assert.match(RUN_MD, /how to run the review and the harvest by hand/);
+test('run-md 81: docs/run.md says review, fix-up and harvest wait for parked cards and the harvest branch may be uw/harvest/<feature>-2', () => {
+  assert.ok(RUN_DOC.includes('wait until no card is parked, held for a decision or blocked'));
+  assert.ok(RUN_DOC.includes('`uw/harvest/<feature>-2`'));
+  assert.match(RUN_DOC, /how to run the review and the harvest by hand/);
 });
 
 // PLAN-run-faults.md, card 10, reverses "one desktop notification per run, at the end".
-test('run-md 82: run.md says which notices reach the desktop, and when', () => {
-  assert.ok(RUN_MD.includes('**Desktop notices: a held decision and a stop when they happen, and one at the end.**'));
-  assert.ok(!RUN_MD.includes('One desktop notification per run'), 'the old wording is back');
-  assert.ok(!RUN_MD.includes('is therefore seen at the end, not when it happens'), 'the old wording is back');
-  assert.match(RUN_MD, /Only the kinds `needs-decision`, `stopped` and `finished` reach the desktop/);
-  assert.match(RUN_MD, /one per card and kind, and at most 10 beside the end notice/);
-  assert.ok(RUN_MD.includes(`at most ${require('../../.cursor-plugin/ultimate-workflow/experts/autopilot.js').NOTIFY_LIMIT} beside`), 'the number is the one in the code');
+test('run-md 82: docs/run.md says which notices reach the desktop, and when', () => {
+  assert.ok(RUN_DOC.includes('**Desktop notices: a held decision and a stop when they happen, and one at the end.**'));
+  assert.ok(!RUN_DOC.includes('One desktop notification per run'), 'the old wording is back');
+  assert.ok(!RUN_DOC.includes('is therefore seen at the end, not when it happens'), 'the old wording is back');
+  assert.match(RUN_DOC, /Only the kinds `needs-decision`, `stopped` and `finished` reach the desktop/);
+  assert.match(RUN_DOC, /one per card and kind, and at most 10 beside the end notice/);
+  assert.ok(RUN_DOC.includes(`at most ${require('../../.cursor-plugin/ultimate-workflow/experts/autopilot.js').NOTIFY_LIMIT} beside`), 'the number is the one in the code');
 });
 
 test('one-notice 64: run.md says run-finish sends the one finished notice, with stopped for a result that is not ok, and the session sends none', () => {
@@ -247,12 +249,12 @@ test('release 86: CHANGELOG 4.8.0 names the unattended-run fixes', () => {
 // (needs-flow-e2e.test.js) hold the behaviour; these only keep the words from drifting.
 const BUILD_MD = read('.cursor-plugin/ultimate-workflow/commands/build.md');
 
-test('run.md and build.md state the new order, no fix-up card and no boundary check', () => {
-  assert.match(RUN_MD, /review[^.\n]*before the (?:one )?full suite/i, 'run.md says the review comes before the full suite');
-  assert.match(RUN_MD, /no fix-up card/i, 'run.md says there is no fix-up card');
-  assert.match(RUN_MD, /no (?:file-)?boundary check/i, 'run.md says there is no boundary check');
-  assert.match(RUN_MD, /loop-step/, 'run.md names loop-step');
-  assert.doesNotMatch(RUN_MD, /checks scope from git/, 'the old scope step is still described');
+test('docs/run.md and build.md state the new order, no fix-up card and no boundary check', () => {
+  assert.match(RUN_DOC, /review[^.\n]*before the (?:one )?full suite/i, 'docs/run.md says the review comes before the full suite');
+  assert.match(RUN_DOC, /no fix-up card/i, 'docs/run.md says there is no fix-up card');
+  assert.match(RUN_DOC, /no (?:file-)?boundary check/i, 'docs/run.md says there is no boundary check');
+  assert.match(RUN_DOC, /loop-step/, 'docs/run.md names loop-step');
+  assert.doesNotMatch(RUN_DOC, /checks scope from git/, 'the old scope step is still described');
   assert.match(BUILD_MD, /loop-step/, 'build.md names loop-step');
   assert.match(BUILD_MD, /no (?:file-)?boundary check/i, 'build.md says there is no boundary check');
   assert.doesNotMatch(BUILD_MD, /experts\.js" scope /, 'build.md still tells the session to run the scope command');

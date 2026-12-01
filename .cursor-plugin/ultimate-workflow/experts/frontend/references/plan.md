@@ -25,5 +25,5 @@ For a component library or design system, the plan names the alternatives consid
 ## In this domain
 
 - **constraints** name the component, element, field or token they bind.
-- **questions** are the user's decisions: the conformance target, locale support, a new primitive.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: the conformance target, locale support, a new primitive.
 - Do not ask for a redesign, a component library swap, or visual changes the request does not need.

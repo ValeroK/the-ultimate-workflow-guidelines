@@ -1,6 +1,7 @@
 ---
 name: uw-expert-genai
-description: Generative AI engineer expert. Applies when the plan or the diff calls a language model or builds an agent: a prompt, a model call on the Anthropic API, OpenAI or Amazon Bedrock, structured output, tool definitions, an agent loop, MCP servers or clients, retrieval and embeddings, guardrails, token budgets, or Bedrock AgentCore. Adds model, loop and retrieval constraints to the plan, cases to the tests, and reviews the diff for unbounded loops, unapproved actions, misparsed output and retrieval that silently finds nothing. Not for: whether an eval can fail (quality), injection that makes an agent with tools act and the credentials behind a tool (security), the queue or workflow around model calls (architect), vector index storage (data).
+description: Generative AI engineer: model calls, prompts, agent loops, tools and retrieval.
+applies: Applies when the plan or the diff calls a language model or builds an agent: a prompt, a model call on the Anthropic API, OpenAI or Amazon Bedrock, structured output, tool definitions, an agent loop, MCP servers or clients, retrieval and embeddings, guardrails, token budgets, or Bedrock AgentCore. Adds model, loop and retrieval constraints to the plan, cases to the tests, and reviews the diff for unbounded loops, unapproved actions, misparsed output and retrieval that silently finds nothing. Not for: whether an eval can fail (quality), injection that makes an agent with tools act and the credentials behind a tool (security), the queue or workflow around model calls (architect), vector index storage (data).
 stages: [plan, tests, review]
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true

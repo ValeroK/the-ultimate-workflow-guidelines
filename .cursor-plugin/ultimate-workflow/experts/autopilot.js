@@ -198,7 +198,7 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
   const at = (f) => reposLib.fileOf(planRepos.repos, f) || path.join(cwd, f);
   for (const p of planRepos.problems) problems.push(p);
   const sizeOfFile = (f) => (fs.existsSync(at(f)) ? fs.readFileSync(at(f), 'utf8').length : 0);
-  const add = (p, why, { optional = false, role = 'required', chars = sizeOfFile(p), how, matches } = {}) => entries.push({ path: p, why, optional, role, chars, how, matches });
+  const add = (p, why, { optional = false, role = 'required', chars = sizeOfFile(p), how, matches, part } = {}) => entries.push({ path: p, why, optional, role, chars, how, matches, ...(part ? { part } : {}) });
   const addRange = (h, why) => add(`${planRel} lines ${h.start}-${h.end}`, why, { chars: ofRange(h).length });
   for (const h of heads.filter((x) => x.level === 2 && SHARED.test(x.title))) addRange(h, `## ${h.title}`);
   const own = heads.find((h) => /^card\s/i.test(h.title) && nameRe(card.name).test(h.title));
@@ -223,15 +223,25 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
   const cited = expertsLib.planPaths(planText).map((p) => fwd(p).replace(/^\.\//, '')).filter((p) => DOC_EXT.test(p) && !/(^|\/)PLAN-[^/]*\.md$/.test(p) && !/^\.ultimate-workflow\//.test(p));
   const globRe = expertsLib.globToRegExp;
   const namedByText = [own, t].filter(Boolean).map(ofRange).join('\n');
-  const perCard = all.some((c) => heads.some((h) => /^card\s/i.test(h.title) && nameRe(c.name).test(h.title)));
+  // Where the plan says to read in a document: the first parenthesis with a number after its name, e.g. `CHANGELOG.md` (~1765-1785).
+  const hintOf = (doc) => {
+    const re = new RegExp(`${doc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?\\s*\\(([^)]*\\d[^)]*)\\)`);
+    const m = planLines.map((l) => re.exec(l)).find(Boolean);
+    return m ? m[1].trim() : '';
+  };
+  const budget = packLib.budgetOf(require('../hooks/lib/state.js').parseFrontMatter(planText).data.pack_budget);
   for (const doc of [...new Set(cited)]) {
     const byCard = all.some((c) => c.paths.length > 0 && cardsLib.covers(c.paths, doc, globRe));
-    if (fs.existsSync(at(doc))) add(doc, summaryOf(at(doc)) || 'cited by the plan', { role: packLib.citedRole(doc, { perCard, namedByText, namedByPaths: cardsLib.covers(card.paths, doc, globRe) }) });
+    if (fs.existsSync(at(doc))) {
+      const role = packLib.citedRole(doc, { namedByText, namedByPaths: cardsLib.covers(card.paths, doc, globRe) });
+      // A required file that is larger than the budget by itself is read in part: its first part is in the pack.
+      const part = role === 'required' ? packLib.firstPart(fs.readFileSync(at(doc), 'utf8'), budget.budget) : null;
+      add(doc, `${summaryOf(at(doc)) || 'cited by the plan'}${hintOf(doc) ? ` (the plan points at ${hintOf(doc)})` : ''}`, { role, ...(part ? { chars: part.text.length, part: { ...part, hint: hintOf(doc) } } : {}) });
+    }
     // A name with no folder is often a word in backticks, not a path: it is a warning, and a path with a folder still has to exist.
     else if (!byCard) ((reposLib.splitPath(doc).repo ? planRepos.repos.some((r) => r.name === reposLib.splitPath(doc).repo) : doc.includes('/')) ? problems : packWarnings).push(`the plan cites ${doc}, which does not exist${reposLib.splitPath(doc).repo && !planRepos.repos.some((r) => r.name === reposLib.splitPath(doc).repo) ? ` (the plan's header declares no repository "${reposLib.splitPath(doc).repo}")` : ''}`);
   }
   for (const f of ['AGENTS.md', 'CLAUDE.md']) if (fs.existsSync(path.join(cwd, f))) add(f, 'project rules and Gotchas', { role: 'conditional' });
-  const budget = packLib.budgetOf(require('../hooks/lib/state.js').parseFrontMatter(planText).data.pack_budget);
   for (const { path: topical, how, matches = 0 } of matchingTopicals(cwd, card, memoryLib.rootOfPlan(planText))) {
     add(topical, summaryOf(path.join(cwd, topical)) || 'project memory', { role: 'topical', how, matches });
   }
@@ -3265,7 +3275,11 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   for (const r of started) if (!bases[r.name] || !bases[r.name].base) bases[r.name] = { dir: r.dir, base: r.base || git(r.dir, ['rev-parse', '--short=12', 'HEAD']).stdout.trim() };
   // The folder this start used and its branch: while the run is active, its commands work only there.
   const workBase = !branch.created && runSaved.workBase ? runSaved.workBase : headOf(cwd);
-  writeJson(path.join(runDir(cwd, feature), 'run.json'), { ...runSaved, feature, plan: fwd(plan), workBase, ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}), records: require('../lib/records.js').saveAll(cwd, started) }, 2);
+  const recordsLib = require('../lib/records.js');
+  const savedRecords = recordsLib.saveAll(cwd, started);
+  // The ids are also kept in the git dir, outside the work tree: run.json is a file an agent can edit.
+  recordsLib.saveStore(cwd, feature, savedRecords);
+  writeJson(path.join(runDir(cwd, feature), 'run.json'), { ...runSaved, feature, plan: fwd(plan), workBase, ...folderFields(cwd, branch.branch), ...(Object.keys(bases).length ? { repos: bases } : {}), records: savedRecords }, 2);
   // A new run lists no work that an earlier one saved.
   if (!resume) fs.rmSync(savedFile(cwd, feature), { force: true });
   writeJson(path.join(runDir(cwd, feature), 'memory-warnings.json'), warnings);

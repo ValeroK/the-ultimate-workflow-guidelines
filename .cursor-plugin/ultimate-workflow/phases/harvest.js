@@ -28,6 +28,7 @@ export const meta = {
 
 const range = (args && args.range) || 'origin/main..HEAD'
 const scope = (args && args.scope) || 'the current branch'
+const GOTCHAS_FILE = String((args && args.gotchasFile) || 'AGENTS.md')
 
 const CANDIDATES = {
   type: 'object',
@@ -100,7 +101,7 @@ ${NO_QUOTA}`,
     asReader(
       `Inventory what this repository has ALREADY recorded, so a later step can avoid proposing duplicates.
 
-Read: the "## Gotchas" section of CLAUDE.md, the memory.md index if present, and every memory/*.md topical if present.
+Read: the "## Gotchas" section of ${GOTCHAS_FILE}, the memory.md index if present, and every memory/*.md topical if present.
 
 Return each existing Gotcha verbatim, and for each topical its path and what it covers. Note anything a router should know -- for example a topical that a new lesson would naturally extend rather than replace.
 
@@ -172,7 +173,7 @@ ${JSON.stringify(existing || { gotchas: [], topicals: [], notes: 'inventory unav
 
 The decision test:
 
-- Phrasable as "Beware...", "Don't...", "Note that..." -> a Gotcha in CLAUDE.md. One or two sentences, actionable rule first, then the reason.
+- Phrasable as "Beware...", "Don't...", "Note that..." -> a Gotcha in ${GOTCHAS_FILE}. One or two sentences, actionable rule first, then the reason.
 - Phrasable as "Here's how X works", "Here's why we picked Y" -> a memory/<topic>.md topical. Room to explain. A small explanatory lesson extends an existing topical's Key decisions section rather than starting a new file.
 - A summary of what changed in this feature -> ONE dated progress.md entry for the whole feature. Never one per commit.
 

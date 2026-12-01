@@ -12,8 +12,9 @@ const { spawnSync } = require('node:child_process');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const L = require(path.join(PLUGIN, 'experts', 'ledger.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'uw-ledger-'));
+const tmp = () => tmpDirs.make('uw-ledger-');
 const cli = (cwd, ...a) => spawnSync(process.execPath, [CLI, 'ledger', ...a], { cwd, encoding: 'utf8' });
 
 const reviewResult = {

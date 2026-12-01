@@ -28,5 +28,5 @@ For a new state backend, a change of IaC tool, a new deploy platform or a destro
 ## In this domain
 
 - **constraints** name the resource, file, job or setting they bind; the summary names the criticality you assumed.
-- **questions** are the user's decisions: whether a resource may be destroyed, who approves a production deploy, whether the team will run a tool the plan brings in.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: whether a resource may be destroyed, who approves a production deploy, whether the team will run a tool the plan brings in.
 - Do not ask for a new environment, a canary, GitOps, a service mesh or a platform the repository does not run without a reason from the workload.

@@ -39,6 +39,12 @@ const angles = [...CORE_ANGLES, ...extraAngles.filter((a) => !CORE_ANGLES.includ
 // @shared lane-helpers
 // @shared hold-words
 // @shared small-question
+// @shared plan-structure
+// @shared tests-check
+
+// The plan's cards, read from the plan by experts.js `script`. The unattended run builds each card against its own
+// section of the Tests, found by a heading that starts with the card's name.
+const CARDS = (Array.isArray(args && args.cards) ? args.cards : []).filter((c) => c && typeof c.name === 'string' && c.name.trim())
 
 const TESTS_INPUT = {
   type: 'object',
@@ -57,6 +63,7 @@ const TESTS_INPUT = {
           why: { type: 'string', description: 'The failure in this domain it would catch' },
           proves: { type: 'string', description: 'The need, goal or plan line this case answers (N1, G2 or L<line number>). A case that cites nothing is dropped' },
           risk: { type: 'string', description: 'The risk this case covers. A case with no risk is dropped' },
+          ...(CARDS.length > 0 ? { card: { type: 'string', enum: CARDS.map((c) => c.name), description: 'The card of the plan whose tests this case belongs under. Leave it out when no single card owns it' } } : {}),
         },
       },
     },
@@ -130,9 +137,6 @@ const MERGED = {
 
 phase('Draft')
 
-// The plan's cards, read from the plan by experts.js `script`. The unattended run builds each card against its own
-// section of the Tests, found by a heading that starts with the card's name.
-const CARDS = (Array.isArray(args && args.cards) ? args.cards : []).filter((c) => c && typeof c.name === 'string' && c.name.trim())
 const cardHeading = (c) => `### ${c.name}: ${c.title || c.name}`
 const CARD_RULE =
   CARDS.length > 1
@@ -150,7 +154,7 @@ const cardNote = (md) => {
 // result: a test with no `proves:` line is refused, and a need or goal with no test is refused.
 const NEEDS_RULE = `
 
-In a card's part of the section, ONLY a test or an expert case is a list item: the check reads every list item there as a test. Write a rule, a contract or a note the card must meet as a plain paragraph. Write unit tests only here: the integration or end-to-end test of a need is written in its verify card, on the real pieces, after its tasks. Write each test as a list item with the lines \`proves: <N1, G2 or L<line number of the plan>>\` (the need, goal or plan line it proves) and, for a test in a verify card, \`file: <its test file>\`. A test that proves nothing in the plan is removed, so add the need to the plan instead. Each need has a unit test and a verify test, and each goal of the plan is cited by a test. Put the expert cases of a card under a subheading named "Expert cases", each with \`proves:\` and \`risk:\` lines; there is no limit on their number.
+In a card's part of the section, ONLY a test or an expert case is a list item: the check reads every list item there as a test. Write a rule, a contract or a note the card must meet as a plain paragraph. Write unit tests only here: the integration or end-to-end test of a need is written in its verify card, on the real pieces, after its tasks. Write each test as a list item with the lines \`proves: <N1, G2 or L<line number of the plan>>\` (the need, goal or plan line it proves) and, for a test in a verify card, \`file: <its test file>\`. A test that proves nothing in the plan is removed, so add the need to the plan instead. Each need has a unit test and a verify test, and each goal of the plan is cited by a test.
 
 Read the plan's \`## Situation\`. new: the harness task is green before any verify test, and tests of new behaviour must fail first. change: first list the existing tests that cover the touched behaviour, and mark each keep, extend or change; changing one needs a plan line. Write unit tests for new behaviour only and reuse the existing harness; a test that passes before the code exists is marked \`pinned\`, and a plan line names it. bugfix: write one failing reproduction test and little else; its failure text must contain the symptom named in the plan's diagnosis.
 
@@ -189,12 +193,12 @@ log(`Draft written (${draft.expectedTestNames ? draft.expectedTestNames.length :
 
 // Domain experts that take part in testing add the cases their domain needs. They are the
 // experts the plan selected (args.experts); no question is asked here, because selection
-// already happened. Their cases are appended by this script under their names, after the
-// critics have attacked the draft, so a critic never sees them and cannot be anchored by them.
+// already happened. Their cases are put in by this script under the card each names, and the critics
+// never see them, so they cannot be anchored by them. The merge sees them, to dedupe the critics' gaps.
 const availableExperts = (args && args.available) || []
 const selectedExperts = asList(args && args.experts)
 let expertLane
-let expertCases = ''
+const expertParts = []
 if (!args || args.available === undefined || args.available === null) {
   expertLane = { stage: 'tests', skipped: 'args.available was not passed, so domain experts were not considered. Run "node experts/experts.js list" and pass it.' }
 } else if (!wellFormedAvailable(availableExperts)) {
@@ -229,30 +233,31 @@ ${planFile ? `The plan is at ${planFile}; read it, including its "Expert input" 
 THE DRAFT TESTS
 ${draft.testsMarkdown}
 
-Add only cases that the draft does not already cover and that your domain says must exist. Do not restate the draft. There is no limit on the number of cases, but each must answer a real need: give it a \`proves:\` line naming the need, goal or plan line it answers (N1, G2 or L<line number>) and a \`risk:\` line. A case that cites nothing, or names no risk, is dropped.${skillBlock(e.name)}`,
+Add only cases that the draft does not already cover and that your domain says must exist. Do not restate the draft. There is no limit on the number of cases, but each must answer a real need: give it a \`proves:\` line naming the need, goal or plan line it answers (N1, G2 or L<line number>) and a \`risk:\` line. A case that cites nothing, or names no risk, is dropped.${CARDS.length > 0 ? `\n\nSet \`card\` on each case to the card whose tests it belongs under, and leave it out when no single card owns it. The cards: ${CARDS.map((c) => `${c.name} (${c.title || c.name})`).join('; ')}.` : ''}${skillBlock(e.name)}`,
         { agentType: agentName(e.agent), label: `tests:${e.name}`, phase: 'Experts', schema: TESTS_INPUT }
       )
     )
   )
   const ran = []
   const failed = []
-  const sections = []
   const casesAdded = {}
   taking.forEach((e, i) => {
     const r = results[i]
     if (!r) {
       failed.push(e.name)
-      sections.push(`#### ${e.name}\n\nThe consult failed, so no cases from this expert. Treat the tests as not reviewed for this domain.`)
+      expertParts.push({ name: e.name, failed: true, cases: [] })
       return
     }
     ran.push(e.name)
     // The merge drops a case that cites nothing or names no risk; there is no cap.
     const kept = (r.cases || []).filter((c) => String(c.proves || '').trim() !== '' && String(c.risk || '').trim() !== '')
     casesAdded[e.name] = kept.length
-    const rows = kept.map((c) => `- **${c.name}**: ${c.asserts} (catches: ${c.why})\n  proves: ${c.proves.trim()}\n  risk: ${c.risk.trim()}`)
-    sections.push(`#### ${e.name}\n\n${r.summary}${rows.length ? '\n\n' + rows.join('\n') : ''}`)
+    expertParts.push({
+      name: e.name,
+      summary: r.summary,
+      cases: kept.map((c) => ({ card: CARDS.some((k) => k.name === c.card) ? c.card : '', name: c.name, asserts: c.asserts, row: `- **${c.name}**: ${c.asserts} (catches: ${c.why})\n  proves: ${c.proves.trim()}\n  risk: ${c.risk.trim()}` })),
+    })
   })
-  if (sections.length > 0) expertCases = `\n\n### Expert test cases\n\n${sections.join('\n\n')}\n`
   expertLane = {
     stage: 'tests',
     available: availableExperts.map((e) => e.name),
@@ -263,6 +268,47 @@ Add only cases that the draft does not already cover and that your domain says m
     casesAdded,
     skillsLoaded: Object.fromEntries(taking.map((e) => [e.name, skillsFor(e.name).map((x) => x.name)])),
   }
+}
+
+// Each case goes under its card, in a subheading one level below the card's heading. A case with no card, or whose
+// card has no heading in the text, and a consult that failed, go under the one global heading.
+const putUnderCard = (md, card, block) => {
+  const all = String(md).split('\n')
+  const re = new RegExp(`^(#{2,6})\\s+(?:card\\s+)?${escapeRe(card)}(?![A-Za-z0-9])`, 'i')
+  const at = all.findIndex((l) => re.test(l))
+  if (at === -1) return null
+  const level = re.exec(all[at])[1].length
+  let end = all.length
+  for (let i = at + 1; i < all.length; i++) {
+    const m = /^(#{1,6})\s/.exec(all[i])
+    if (m && m[1].length <= level) {
+      end = i
+      break
+    }
+  }
+  while (end > at + 1 && all[end - 1].trim() === '') end--
+  all.splice(end, 0, '', ...block(level).split('\n'))
+  return all.join('\n')
+}
+const withExpertCases = (md) => {
+  let text = String(md)
+  const global = []
+  for (const part of expertParts) {
+    if (part.failed) {
+      global.push(`#### ${part.name}\n\nThe consult failed, so no cases from this expert. Treat the tests as not reviewed for this domain.`)
+      continue
+    }
+    const loose = []
+    for (const card of [...new Set(part.cases.map((c) => c.card).filter(Boolean))]) {
+      const rows = part.cases.filter((c) => c.card === card).map((c) => c.row)
+      const next = putUnderCard(text, card, (level) => `${'#'.repeat(Math.min(level + 1, 6))} Expert cases (${part.name})\n\n${rows.join('\n')}`)
+      if (next === null) loose.push(...part.cases.filter((c) => c.card === card))
+      else text = next
+    }
+    loose.push(...part.cases.filter((c) => !c.card))
+    if (loose.length > 0) global.push(`#### ${part.name}\n\n${part.summary}\n\n${loose.map((c) => c.row).join('\n')}`)
+  }
+  return global.length > 0 ? `${text}\n\n### Expert test cases\n\n${global.join('\n\n')}\n` : text
 }
 
 phase('Attack')
@@ -333,11 +379,46 @@ const questionsOf = (answers, section) => {
   }
 }
 
+// Rule 3: the tests check runs on the section before the user sees it, and an agent repairs what it finds, at most twice
+// (as the plan's structure check does). It needs the plan's text; without it nothing is checked. A section that stays
+// broken is returned with its reasons, and is not confirmed by code.
+const MAX_REPAIRS = 2
+const checkSection = (md) => (typeof (args && args.planText) === 'string' ? testsCheck(`${args.planText}\n\n${md}`, { readFile: null }) : null)
+const settle = async (first) => {
+  let section = first
+  let check = checkSection(section)
+  let repairs = 0
+  while (check && !check.ok && repairs < MAX_REPAIRS) {
+    repairs += 1
+    const fixed = await agent(
+      `Repair the Tests section of this plan. Change only what these reasons name: a test that cites no need or plan line gets the line it proves, or is removed when it proves nothing; keep every other test, every heading and every expert case. Return the whole section.
+
+THE REASONS
+${check.reasons.map((r) => `- ${r}`).join('\n')}
+
+THE PLAN (without its Tests section)
+${args.planText}
+
+THE TESTS SECTION
+${section}${NEEDS_RULE}${CARD_RULE}`,
+      { agentType: agentName('uw-critic'), label: repairs === 1 ? 'repair-tests' : `repair-tests-${repairs}`, phase: 'Merge', schema: { type: 'object', required: ['testsMarkdown'], properties: { testsMarkdown: { type: 'string' } } } }
+    )
+    // A repair that returns nothing would pass the check and repair nothing.
+    if (!fixed || typeof fixed.testsMarkdown !== 'string' || fixed.testsMarkdown.trim() === '') continue
+    section = fixed.testsMarkdown
+    check = checkSection(section)
+  }
+  return { section, ...(check ? { testsCheck: { ok: check.ok, counts: check.counts, reasons: check.reasons, repairs } } : {}) }
+}
+const brokenNote = (c) => (c && !c.ok ? { askUser: true } : {})
+
 if (gaps.length === 0) {
+  const done = await settle(withExpertCases(draft.testsMarkdown))
   return {
     ok: true,
-    ...questionsOf([draft], draft.testsMarkdown + expertCases),
-    ...cardNote(draft.testsMarkdown),
+    ...questionsOf([draft], done.section),
+    ...(done.testsCheck ? { testsCheck: done.testsCheck, ...brokenNote(done.testsCheck) } : {}),
+    ...cardNote(done.section),
     expertLane,
     testCommand: draft.testCommand,
     expectedTestNames: draft.expectedTestNames || [],
@@ -356,6 +437,7 @@ log(`${gaps.length} gaps found; merging`)
 
 phase('Merge')
 
+const allCases = expertParts.flatMap((p) => p.cases)
 const merged = await agent(
   `Revise this test plan to close the gaps that are worth closing.
 
@@ -369,7 +451,7 @@ For each gap, either close it -- by adding or strengthening a test, and say what
 
 Do not simply append every suggested test. A test plan that grows to cover every hypothetical is one nobody runs and nobody maintains. Prefer strengthening a weak assertion over adding a new case: an existing test with a real oracle catches more than two tests with none.
 
-Return the full revised Tests section, the verification command, the specific test names that must exist and pass, and in \`decisionGaps\` each question that is open after your revision, each with its kind and your decision or recommendation (an empty list when there is none).${CARD_RULE ? `${CARD_RULE}\nKeep these headings as they are, and put a test you add under the card it belongs to.` : ''}`,
+${allCases.length > 0 ? `EXPERT CASES (the domain experts' cases, which code puts under their cards after your section: do not write them again. A gap that one of them already closes is declined, and you say which case closes it.)\n${allCases.map((c) => `- ${c.name}${c.card ? ` (card ${c.card})` : ''}: ${c.asserts}`).join('\n')}\n\n` : ''}Return the full revised Tests section, the verification command, the specific test names that must exist and pass, and in \`decisionGaps\` each question that is open after your revision, each with its kind and your decision or recommendation (an empty list when there is none).${NEEDS_RULE}${CARD_RULE ? `${CARD_RULE}\nKeep these headings as they are, and put a test you add under the card it belongs to.` : ''}`,
   { agentType: agentName('uw-critic'), label: 'merge', phase: 'Merge', schema: MERGED }
 )
 
@@ -382,10 +464,13 @@ if (!merged) {
   }
 }
 
+const done = await settle(withExpertCases(merged.testsMarkdown))
+
 return {
   ok: true,
-  ...questionsOf([draft, merged], merged.testsMarkdown + expertCases),
-  ...cardNote(merged.testsMarkdown),
+  ...questionsOf([draft, merged], done.section),
+  ...(done.testsCheck ? { testsCheck: done.testsCheck, ...brokenNote(done.testsCheck) } : {}),
+  ...cardNote(done.section),
   expertLane,
   testCommand: merged.testCommand,
   expectedTestNames: merged.expectedTestNames,

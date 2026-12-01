@@ -21,6 +21,7 @@ const BUILD = path.join(PLUGIN, 'phases', 'build.js');
 const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
 const gates = require(path.join(PLUGIN, 'hooks', 'lib', 'gates.js'));
 const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const card = (name, extra = {}) => ({ name, title: `card ${name}`, paths: [`src/${name}/**`], depends: [], carried: [], experts: ['quality'], briefs: [], reviewSkills: {}, preflight: { ok: true, contextFile: `.ultimate-workflow/run/f/cards/${name}/context.md` }, ...extra });
 const AVAILABLE = [{ name: 'quality', agent: 'uw-expert-quality', description: 'tests', stages: ['plan', 'tests', 'review'] }];
@@ -108,7 +109,7 @@ function responder(o = {}) {
     if (who === 'settle' && role === 'hold-review') return steps({ ok: true, head: 'head2' });
     if (role === 'note-test-record') return steps({ ok: true, file: '.ultimate-workflow/run/f/agent-decisions.json' });
     if (/^review/.test(who) && role === 'refute') return { verdicts: (o.reviewFindings || []).map((_, index) => ({ index, verdict: 'confirmed', reason: 'yes' })) };
-    if (/^review/.test(who)) return { lensVerdict: 'ok', findings: role === 'correctness' && who === 'review' ? o.reviewFindings || [] : [] };
+    if (/^review/.test(who)) return { lensVerdict: 'ok', diffMarker: harness.echoedMarker(call.prompt), findings: role === 'correctness' && who === 'review' ? o.reviewFindings || [] : [] };
     if (call.label === 'harvest') return { proposals: [], discarded: [] };
     if (role === 'branch') return steps({ ok: true, branch: 'uw/harvest/f', commits: [] });
     throw new Error(`unexpected agent ${call.label}`);
@@ -278,7 +279,7 @@ process.on('exit', () => {
 });
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
 function repo() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-atend-')));
+  const dir = fs.realpathSync(tmpDirs.make('uw-atend-'));
   made.push(dir);
   git(dir, 'init', '-q');
   git(dir, 'config', 'user.email', 't@t');
@@ -588,7 +589,7 @@ test('test-guard: the counts of the common runners', () => {
 });
 
 test('test-guard: the counts before and after say what went away: a test, an assertion, a file, or a new skip mark', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-guard-'));
+  const dir = tmpDirs.make('uw-guard-');
   const file = path.join(dir, 't', 'a.test.js');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const cli = (...a) => JSON.parse(spawnSync(process.execPath, [GUARD_CLI, ...a], { cwd: dir, encoding: 'utf8' }).stdout.trim());
@@ -736,7 +737,7 @@ test('runner-model 4: a runner model that is not allowed is refused before anyth
 });
 
 test('runner-model 4: the variable and the option of run-start reach the arguments of the run', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-runner-'));
+  const dir = tmpDirs.make('uw-runner-');
   const sh = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
   sh('init', '-q', '-b', 'main');
   sh('config', 'user.email', 't@localhost');

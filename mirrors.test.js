@@ -236,7 +236,7 @@ test('the bootstrap skill and its rule mirror both describe the generated index'
   assert.match(skill, /memory index/, 'the workflow skill never says the index is generated');
 });
 
-test('plugin manifests and the CHANGELOG say 5.4.1', () => {
+test('plugin manifests and the CHANGELOG say 5.5.0', () => {
   const versions = [
     JSON.parse(pread('.claude-plugin/plugin.json')).version,
     JSON.parse(pread('.cursor-plugin/plugin.json')).version,
@@ -244,8 +244,8 @@ test('plugin manifests and the CHANGELOG say 5.4.1', () => {
     JSON.parse(read('.claude-plugin/marketplace.json')).plugins[0].version,
     JSON.parse(read('.cursor-plugin/marketplace.json')).plugins[0].version,
   ];
-  assert.deepEqual(versions, ['5.4.1', '5.4.1', '5.4.1', '5.4.1', '5.4.1']);
-  assert.match(read('CHANGELOG.md'), /^## \[5\.4\.1\] - \d{4}-\d{2}-\d{2}$/m);
+  assert.deepEqual(versions, ['5.5.0', '5.5.0', '5.5.0', '5.5.0', '5.5.0']);
+  assert.match(read('CHANGELOG.md'), /^## \[5\.5\.0\] - \d{4}-\d{2}-\d{2}$/m);
   assert.match(read('docs/gates.md'), /Staging does not move the fingerprint/);
   // 5.1.1 was prepared and never released: its entries are under 5.2.0, and it has no heading of its own.
   assert.doesNotMatch(read('CHANGELOG.md'), /^## \[5\.1\.1\]/m);
@@ -1033,6 +1033,14 @@ const REMOVED_STOPS = [
   ['a limit on the fix of the full run', /when the fix needs another file, change nothing|FULL_FIX_CAP|A full-run fix may change a file the branch committed|cannot be committed when it changed another file/i, 'A full-run fix may change a file the branch committed since its base'],
   ['tests, memory or a high or medium finding blocks by hand', /unless all four hold|until all four of these hold|no high-confidence (expert )?finding is (left )?open|open high-confidence (expert )?finding|high-confidence finding stays open|memory files are not newly broken|newly broken by this commit|No `git commit` until a passing FULL test run|commit before .{0,80}a full test run covers it/i, 'A commit is refused unless all four hold'],
   ['an edit is blocked', /blocks? an edit before|source edits stay blocked/i, 'source edits stay blocked by the experts gate'],
+  ['a second confirmation for a card', /second confirmation (necessary|is needed)|makes a second confirmation/i, 'A card added after the confirmation makes a second confirmation necessary.'],
+  ['the turn-end gate waits for a workflow', /G3 \(verify before finishing\) waits|G3 waits for a running workflow/i, 'G3 waits for a running workflow, so ending the turn does not force a test run'],
+  ['the gates let a diagram through', /gates let a diagram through|waits until the plan is accepted/i, 'Once plan mode is off, the gates let a diagram through before confirmation'],
+  ['a worktree beside the repository', /worktree beside the repository/i, 'The run works in its own worktree beside the repository'],
+  ['an expert question is always the user\'s', /\*\*questions\*\* are the user's decisions/i, '- **questions** are the user\'s decisions: a maintenance window'],
+  ['the hooks say nothing to a prompt', /hooks add nothing to a prompt|nothing before it speaks/i, 'Since 5.1.0 the hooks add nothing to a prompt'],
+  ['the writer stops after two attempts', /two attempts have not moved it, stop|otherwise leave it failing/i, 'If two attempts have not moved it, stop and report what you tried'],
+  ['lifecycle gates on by default', /lifecycle gates on by default/i, 'and lifecycle gates on by default.'],
 ];
 
 function documentsAndSources() {
@@ -1045,7 +1053,13 @@ function documentsAndSources() {
     }
   };
   for (const dir of ['commands', 'agents', 'skills', 'rules', 'memory']) walk(pjoin(dir), dir === 'rules' ? '.mdc' : '.md');
-  for (const rel of [pjoin('phases', 'run.md'), pjoin('memory.md'), 'README.md', 'HOW-TO-USE.md', 'AGENTS.md', path.join('docs', 'gates.md'), path.join('docs', 'index.html')]) add(rel);
+  for (const rel of [pjoin('phases', 'run.md'), pjoin('memory.md'), pjoin('experts', 'protocol.md'), 'README.md', 'HOW-TO-USE.md', 'AGENTS.md', path.join('docs', 'index.html')]) add(rel);
+  for (const e of fs.readdirSync(pjoin('experts'), { withFileTypes: true })) {
+    if (e.isDirectory() && fs.existsSync(pjoin('experts', e.name, 'references'))) walk(path.join(PLUGIN, 'experts', e.name, 'references'), '.md');
+  }
+  for (const f of fs.readdirSync(path.join(root, 'docs'))) if (f.endsWith('.md')) add(path.join('docs', f));
+  for (const rel of [pjoin('.claude-plugin', 'plugin.json'), pjoin('.cursor-plugin', 'plugin.json'), path.join('.claude-plugin', 'marketplace.json'), path.join('.cursor-plugin', 'marketplace.json')]) add(rel);
+  out.push({ rel: 'CHANGELOG.md (current section)', text: read('CHANGELOG.md').split(/^## \[/m)[1] });
   return [...out, ...shippedSources()];
 }
 
@@ -1064,13 +1078,13 @@ test('G3: no shipped or project document describes a removed stop', () => {
   assert.deepStrictEqual(found, [], `\n  ${found.join('\n  ')}`);
 });
 
-test('rules 1 to 32: each changed rule has a test title, with a go-on or stop test as its level asks', () => {
+test('rules 1 to 33: each changed rule has a test title, with a go-on or stop test as its level asks', () => {
   const dir = path.join(root, 'evals', 'experts');
   const titles = fs.readdirSync(dir).filter((f) => /^holds-.*\.test\.js$/.test(f)).flatMap((f) => [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^test\((['"`])(.*?)\1,/gm)].map((m) => m[2]));
   const has = (n) => titles.some((t) => new RegExp(`\\brule ${n}(?!\\d)`).test(t));
   assert.ok(titles.length > 50, 'the holds tests were read');
   // 23 and 26 keep the behaviour of before and keep their tests of before. Presence only is checked here.
-  const missing = Array.from({ length: 32 }, (_, i) => i + 1).filter((n) => n !== 23 && n !== 26 && !has(n));
+  const missing = Array.from({ length: 33 }, (_, i) => i + 1).filter((n) => n !== 23 && n !== 26 && !has(n));
   assert.deepStrictEqual(missing, []);
 });
 
@@ -1084,4 +1098,20 @@ test('the plan, tests and feature commands say what to do when the host refuses 
     assert.match(text, /If the host refuses (this|the confirm) command/, `${c}.md does not name the case`);
     assert.match(text, /ask them to run it themself/, `${c}.md does not hand the command to the user`);
   }
+});
+
+test('texts: SKILL.md counts the nine experts, and the skill text and the Cursor rule give the same one way to read skills by hand', () => {
+  const skill = pread('skills/the-ultimate-workflow-guidelines/SKILL.md');
+  const rule = pread('rules/the-ultimate-workflow-guidelines.mdc');
+  const agents = fs.readdirSync(pjoin('agents')).filter((f) => /^uw-expert-.*\.md$/.test(f));
+  assert.equal(agents.length, 9);
+  const row = skill.split('\n').find((l) => l.startsWith('Where `agents/uw-expert-*.md` exist'));
+  assert.ok(row, 'the expert paragraph is there');
+  for (const f of agents) assert.ok(row.includes(f.replace(/^uw-expert-|\.md$/g, '')), `${f} is named in SKILL.md`);
+  assert.doesNotMatch(row, /skills\.md/, 'no model reads an expert\'s skills.md');
+  const way = /experts\.js" skills --stage plan/;
+  assert.match(row, way);
+  assert.match(rule, way);
+  assert.doesNotMatch(rule, /skills an expert's reference lists/);
+  for (const rel of ['agents/uw-harvester.md', 'skills/the-ultimate-workflow-guidelines/references/memory-protocol.md']) assert.match(pread(rel), /AGENTS\.md/, `${rel} names AGENTS.md as the Gotchas file`);
 });

@@ -353,6 +353,9 @@ async function buildLoop(o) {
   const ph = o.phases || { tests: 'Tests', implement: 'Implement', verify: 'Verify' }
   const resumed = o.resume ? { resumedAt: 'implement', resumeReason: o.resume.reason } : {}
   const testsWhere = o.testsWhere || 'its confirmed Tests section'
+  // The test writer gets the brief of the tests, the code writer that of the code; one `brief` serves both.
+  const TESTS_BRIEF = o.testsBrief === undefined ? o.brief : o.testsBrief
+  const CODE_BRIEF = o.codeBrief === undefined ? o.brief : o.codeBrief
   // In the unattended run the agents that can write save what the run keeps (lessons, the reason of a note) to files of the
   // card themselves: agent text never goes into the prompt of a command step.
   const agentFiles = Boolean(o.loop && o.loop.queue)
@@ -360,7 +363,7 @@ async function buildLoop(o) {
   const lessonsRule = (replace) => (agentFiles ? `\n\nLessons. With the Write tool write the file ${cardFile('lessons.txt')}, one lesson a line${replace ? ' (replace the file; your lessons are the ones the next cards read)' : ''}. ${LESSONS_TEXT}.` : '')
   const envRule = (round) => (o.loop ? runEnvironmentRule(o.loop.cli, o.loop.feature, o.loop.card, round) : ENVIRONMENT_RULE)
   const tests = o.resume ? { filesWritten: o.resume.testFiles, testsFailAsExpected: true, testCommand: o.command } : await ask(
-    `${o.locate} ${EXPERT_NOTE}${o.brief}
+    `${o.locate} ${EXPERT_NOTE}${TESTS_BRIEF}
 
 Write the tests from ${testsWhere}: the tests it names, and no others. Only the tests. Do not write the implementation yet. ${o.testsCommitRule || TESTS_COMMIT_RULE}
 
@@ -414,7 +417,7 @@ Report the project's real verification command as testCommand, and as targetedCo
   const toRepair = o.loop && !o.resume && !isVerify && (tests.filesWritten || []).length > 0 ? unpinned(passing) : []
   if (toRepair.length > 0) {
     const repair = await ask(
-      `${o.locate} ${EXPERT_NOTE}${o.brief}
+      `${o.locate} ${EXPERT_NOTE}${TESTS_BRIEF}
 
 You are the tester of this change. These new tests passed before any code was written, so nothing shows that they can fail:
 ${JSON.stringify(toRepair)}
@@ -563,7 +566,7 @@ Report one entry for each test you were sent, with its verdict, and one for each
     failedApproach = ''
 
     const attempt = await ask(
-      `${o.locate} ${EXPERT_NOTE}${o.brief}
+      `${o.locate} ${EXPERT_NOTE}${CODE_BRIEF}
 
 Write the minimal implementation that makes the tests pass. ${
   o.verify
@@ -898,8 +901,12 @@ const CORE_LENSES = ['correctness', 'simplicity', 'surgical-scope', 'test-covera
 // verdict says, the no-quota line and the basis rule.
 const FINDINGS = {
   type: 'object',
-  required: ['findings', 'lensVerdict'],
+  required: ['findings', 'lensVerdict', 'diffMarker'],
   properties: {
+    diffMarker: {
+      type: 'string',
+      description: 'The marker in the first line of the saved diff file you read (after "uw-review-marker:"); empty when the file has none',
+    },
     lensVerdict: {
       type: 'string',
       description: 'One sentence on the change through this lens, INCLUDING when nothing was found',
@@ -1143,8 +1150,10 @@ ${
           ? ` The plan is at ${o.plan}: find the "Expert input" section, read what you required from this change at planning time, and report any requirement the diff does not honour.`
           : ''
       }`
-    : 'Start by reading the diff: `git diff ' + range + '`.'
-} Read the surrounding code, not just the changed lines -- a hunk is rarely comprehensible on its own.
+    : o.marker && o.diffFile
+      ? `Start by reading the diff saved at ${o.diffFile}.`
+      : 'Start by reading the diff: `git diff ' + range + '`.'
+}${o.marker ? `\n\nThe first line of the saved diff file is \`# uw-review-marker: <marker>\`. Copy that marker into diffMarker of your answer. If the file is not there or has no marker, you are reading the wrong place: say so and stop.` : ''} Read the surrounding code, not just the changed lines -- a hunk is rarely comprehensible on its own.
 
 ${
   lens === 'surgical-scope'
@@ -1178,6 +1187,8 @@ ${NO_QUOTA}${o.runRecord || ''}`,
     )
   )
 
+  // A lane that did not echo the marker of the saved diff did not read it: it fails like a lane that answered nothing.
+  if (o.marker) lensResults.forEach((r, i) => { if (r && r.diffMarker !== o.marker) lensResults[i] = null })
   const failedLenses = lenses.filter((_, i) => !lensResults[i])
   // What an expert found is carried in the lane, because the lane is what gets recorded as evidence and what the commit gate
   // reads. Only findings from an expert's own lens, and only those the skeptic confirmed or never ruled on.

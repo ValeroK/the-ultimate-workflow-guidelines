@@ -1,6 +1,7 @@
 ---
 name: uw-expert-developer
-description: Senior developer expert. Applies when the plan or the diff adds or substantially rewrites production source code: new functions, classes or modules, a new abstraction or class hierarchy, a new error or fallback path, a new dependency, a change to a published library's exported API, or a change to what a web page loads and renders first (imports into shared entry code, images, scripts, fonts). Adds engineering constraints to the plan and reviews the diff for maintainability defects that cost something concrete. Not for: config, docs, renames or one-line fixes; imports across modules and contracts (softarch); failure across a service boundary (architect); tests (quality); infrastructure code, CI workflows, Dockerfiles or manifests (devops); vulnerabilities (security).
+description: Senior developer: how production code is written and what it costs to maintain.
+applies: Applies when the plan or the diff adds or substantially rewrites production source code: new functions, classes or modules, a new abstraction or class hierarchy, a new error or fallback path, a new dependency, a change to a published library's exported API, or a change to what a web page loads and renders first (imports into shared entry code, images, scripts, fonts). Adds engineering constraints to the plan and reviews the diff for maintainability defects that cost something concrete. Not for: config, docs, renames or one-line fixes; imports across modules and contracts (softarch); failure across a service boundary (architect); tests (quality); infrastructure code, CI workflows, Dockerfiles or manifests (devops); vulnerabilities (security).
 stages: [plan, build, review]
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true

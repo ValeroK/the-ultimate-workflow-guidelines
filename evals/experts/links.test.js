@@ -15,6 +15,7 @@ const PAYLOAD = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-wor
 const EXPERTS = path.join(PAYLOAD, 'experts', 'experts.js');
 const links = require(path.join(PAYLOAD, 'lib', 'links.js'));
 const memory = require(path.join(PAYLOAD, 'lib', 'memory.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const existing = (...names) => (p) => names.includes(p);
 
@@ -24,7 +25,7 @@ function cli(root, ...args) {
 }
 
 function project(files) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-links-'));
+  const root = tmpDirs.make('uw-links-');
   for (const [name, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
     fs.writeFileSync(path.join(root, name), text);

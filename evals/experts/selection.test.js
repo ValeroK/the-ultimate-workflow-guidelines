@@ -15,7 +15,7 @@ const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
 const usage = require(path.join(PLUGIN, 'experts', 'usage.js'));
 const wf = (name) => loadWorkflow(path.join(PLUGIN, 'phases', `${name}.js`));
 const AVAILABLE = experts.list(PLUGIN).experts;
-const SELECT = /Decide which domain experts should contribute/;
+const SELECT = /decide which domain experts should contribute/;
 
 const reviewArgs = (over = {}) => ({ range: 'working', available: AVAILABLE, experts: ['security'], diffFile: 'd.diff', expertsDir: '/p/experts', plan: 'PLAN-x.md', skills: {}, expertsOnly: true, ...over });
 const reviewer = (recheck) => (call) => (call.label === 'recheck' ? recheck : { findings: [], lensVerdict: 'clean' });
@@ -27,8 +27,7 @@ test('selection: the selection question is asked once per feature, in plan', asy
     return inner(call);
   };
   await wf('plan')({ feature: 'add a route', available: AVAILABLE, expertsDir: '/p/experts', skills: {} }, record((call) => {
-    if (call.label === 'select-experts') return { experts: [{ name: 'security', why: 'x' }] };
-    if (call.label === 'synthesise') return { planMarkdown: '---\nplan_confirmed: false\n---\n# P\n', openQuestions: [], deviations: [] };
+    if (call.label === 'synthesise') return { planMarkdown: '---\nplan_confirmed: false\n---\n# P\n', openQuestions: [], deviations: [], experts: [{ name: 'security', why: 'x' }] };
     if (call.label.startsWith('plan:')) return { summary: 's', constraints: [], risks: [], suggestions: [] };
     return { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' };
   }));

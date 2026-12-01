@@ -276,9 +276,8 @@ const SLICE = { slice: 's', patterns: [], reusable: [], constraints: [], notCove
 async function planPhase({ planMarkdown = PLAN_MD, questions = [], expert = null, repairs = [], args = {} } = {}) {
   let repair = 0;
   return loadWorkflow(PLAN_PHASE)({ feature: 'add x', available: expert ? AVAILABLE : [], expertsDir: path.join(h.PLUGIN, 'experts'), skills: {}, ...args }, (call) => {
-    if (call.label === 'synthesise') return { planMarkdown, openQuestions: questions, deviations: [] };
+    if (call.label === 'synthesise') return { planMarkdown, openQuestions: questions, deviations: [], experts: [{ name: 'security', why: 'it touches input' }] };
     if (/^repair-plan/.test(call.label)) return { planMarkdown: repairs[Math.min(repair++, repairs.length - 1)] };
-    if (call.label === 'select-experts') return { experts: [{ name: 'security', why: 'it touches input' }] };
     if (call.label === 'plan:security') return { summary: 's', constraints: [], risks: [], questions: expert };
     return SLICE;
   });

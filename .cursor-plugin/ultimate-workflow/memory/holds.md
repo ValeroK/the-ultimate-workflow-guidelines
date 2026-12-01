@@ -36,6 +36,7 @@ updated: 2026-11-26
 | 4 | Code confirms the tests. Only a big question goes to the user. |
 | 5 | No size check of plan claims. A test covers a size goal. The agent repairs missing build input. |
 | 6 | Setup questions stay: the main repository, replacing a plan file, each bootstrap document. |
+| 33 | The plan can name a check command (`check_command:`: lint, format, types). The user confirms it as a command the run executes. Code runs it with each full test run. In a run, a failure goes to the repair of the full run, and the run is never ready while it fails. By hand it is a warning (rule 28). A command that failed before the work is recorded and does not block; the report says that its new errors are not seen. A command that cannot run stops the start of the run. |
 
 ## Start of a run
 
@@ -73,8 +74,6 @@ updated: 2026-11-26
 | 25 | No file limit on the full-suite fix. List each extra file with its reason; a review of the fix checks it. |
 | 26 | The final review and the harvest wait until no card is held. |
 | 27 | Keep the safety stops of the final repairs. Use rule 11, not a limit of tries. Never show a run as ready with red tests or uncommitted repairs. |
-
-| 33 | The plan can name a check command (`check_command:`: lint, format, types). The user confirms it as a command the run executes. Code runs it with each full test run. In a run, a failure goes to the repair of the full run, and the run is never ready while it fails. By hand it is a warning (rule 28). A command that failed before the work is recorded and does not block; the report says that its new errors are not seen. A command that cannot run stops the start of the run. |
 
 ## Commit and work by hand
 

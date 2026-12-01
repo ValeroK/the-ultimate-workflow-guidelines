@@ -17,7 +17,7 @@ test('the build command says to end the turn after launching the workflow, and n
   assert.match(text, /end your turn/i);
   assert.match(text, /do not poll/i);
   assert.match(text, /notification/i, 'the host reports the end of the run; the session does not have to look');
-  assert.match(text, /G3/, 'G3 waits for the workflow, which is what makes ending the turn safe');
+  assert.doesNotMatch(text, /G3/, 'no turn-end check exists since 5.0.0, so the text names none');
 });
 
 test('the build command does not ask for periodic progress checks of its own', () => {

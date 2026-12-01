@@ -70,7 +70,7 @@ test('the real prepare step prints the files and the changed line count of its r
 
   const files = ['PLAN-f.md', 'docs/stray.js', 'src/a.js', 'test/a.test.js'];
   assert.strictEqual(seen.first.status, 0, seen.first.stdout + seen.first.stderr);
-  assert.deepStrictEqual(Object.keys(seen.first.json).sort(), ['changedLines', 'files', 'ok'], seen.first.line);
+  assert.deepStrictEqual(Object.keys(seen.first.json).sort(), ['changedLines', 'diffFile', 'files', 'marker', 'ok'], seen.first.line);
   assert.strictEqual(seen.first.json.ok, true);
   assert.deepStrictEqual([...seen.first.json.files].sort(), files);
   assert.strictEqual(seen.first.json.changedLines, seen.expected);
@@ -214,3 +214,15 @@ for (const { row, findings, asked } of TABLE) {
     assert.deepStrictEqual([...ran].sort(), asked);
   });
 }
+
+test('a review lane of a run that echoes another marker than the saved diff holds counts as failed', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [CARD] }) });
+  const done = await world.run(world.start(), h.standardModels({
+    cards: { a: WORK },
+    override: (agent) => (agent.label === 'review:correctness' || agent.label === 'review:correctness:retry'
+      ? { lensVerdict: 'read', diffMarker: 'not-the-marker', findings: [] }
+      : undefined),
+  }));
+  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
+  assert.deepStrictEqual(done.result.review.failedLenses, ['correctness'], JSON.stringify(done.result.review));
+});

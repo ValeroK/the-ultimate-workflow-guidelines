@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.1] - 2026-12-02
+
+Fixes from real Run 3 on 5.7.0 (447k tokens, ready, audit clean).
+
+- **Plan name.** The plan file, branch and run folder are named from the dialog's title without a leading "Plan:" and without text in brackets, and stop at a whole word within 40 characters. Run 3 got `PLAN-plan-swiss-franc-prices-in-parse-price-fr-19-90-fr-19.md`; now `PLAN-swiss-franc-prices-in-parse-price.md`.
+- **Report noise.** A verify test that passed on its first run is said in the summary and as "not proven", and no longer a third time as an agent decision. A test change gets its planned reason also when the plan's test rows name no file but the file is in the card's paths ("reason: missing" in Run 3).
+
 ## [5.7.0] - 2026-12-01
 
 A simpler plugin on Claude Code's own defaults, after real Run 2a on 5.6.0. By the user's decision, rule 9 and the run-folder limit of `memory/holds.md` changed, and the function rule's row names exported or public names only.

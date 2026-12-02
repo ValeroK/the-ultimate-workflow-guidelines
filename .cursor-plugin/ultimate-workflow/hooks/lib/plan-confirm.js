@@ -29,10 +29,18 @@ function approved(response) {
 /** The plan's first `# ` title, or ''. */
 const titleOf = (text) => ((/^# +(.+?)\s*#*\s*$/m.exec(String(text || '')) || [])[1] || '').trim();
 
-/** PLAN-<kebab-case of the title>.md, or '' when the title has no letter or digit. */
+/**
+ * PLAN-<kebab-case of the title>.md, or '' when the title has no letter or digit. A leading "Plan:" and text in
+ * brackets are left out, and the name stops at a whole word within 40 characters: it also names the run's branch and
+ * folder (Run 3: "PLAN: Swiss franc prices in parse_price (Fr. 19.90, Fr. 19.-)").
+ */
 function planNameOf(title) {
-  const kebab = title.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
-  return kebab ? `PLAN-${kebab}.md` : '';
+  const bare = title.replace(/^\s*plan\b\s*[:\-–—]?\s*/i, '');
+  const words = /[A-Za-z0-9]/.test(bare.replace(/\([^)]*\)|\[[^\]]*\]/g, '')) ? bare.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ') : bare;
+  const kebab = words.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const cut = kebab.slice(0, 41).lastIndexOf('-');
+  const short = kebab.length <= 40 ? kebab : kebab.slice(0, cut > 0 ? cut : 40);
+  return short ? `PLAN-${short}.md` : '';
 }
 
 /** The approved plan's text: the dialog's plan file when it can be read, else the plan in the answer. */

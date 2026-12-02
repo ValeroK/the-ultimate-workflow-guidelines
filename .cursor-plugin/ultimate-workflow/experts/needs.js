@@ -285,7 +285,10 @@ function pinnedTests(planText, card) {
 /** The card's planned tests in one file, as a reason for a change of that file: '' when the plan names none there. */
 function plannedTestsReason(planText, card, file) {
   const at = String(file || '').replace(/^[A-Za-z0-9._-]+:(?!:)/, '').replace(/\\/g, '/');
-  const named = cardEntries(planText, card).filter((e) => e.file && e.file.replace(/\\/g, '/') === at);
+  // A test row that names no file (Run 3: `test_zero_cents_suffix`) counts for a test file in the card's paths.
+  const own = parseCards(planText).find((c) => c.name === String(card));
+  const inPaths = Boolean(own && own.paths && own.paths.length && cardsLib.covers(own.paths, at));
+  const named = cardEntries(planText, card).filter((e) => (e.file ? e.file.replace(/\\/g, '/') === at : inPaths));
   if (named.length === 0) return '';
   const each = [...new Set(named.map((e) => `${testKey(e.id)}${e.mark ? ` (${e.mark})` : ''}`))];
   return `planned in the plan's tests of card ${card}: ${each.slice(0, 8).join(', ')}${each.length > 8 ? `, and ${each.length - 8} more` : ''}`;

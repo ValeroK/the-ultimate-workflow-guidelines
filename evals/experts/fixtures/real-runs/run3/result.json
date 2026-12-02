@@ -1,0 +1,26 @@
+{
+ "ok": true,
+ "feature": "plan-swiss-franc-prices-in-parse-price-fr-19-90-fr-19",
+ "branch": "uw/run/plan-swiss-franc-prices-in-parse-price-fr-19-90-fr-19",
+ "base": "609e2aad5c94f83c1bca6c8e10892a811221e24e",
+ "summary": "3 committed, 0 parked, 0 blocked. Reviewed by the experts at @@HEAD@@: 0 findings open. Full suite: passed. VERIFY TESTS PASSED ON FIRST RUN (nothing proved they can fail): card v1 (TestSelectorSwissFranc::test_label_dot_price_via_selectors; TestSelectorSwissFranc::test_zero_cents_price_via_selectors; TestSelectorSwissFranc::test_split_currency_markup_via_selectors). Read them before you merge. Review: 0 confirmed. Harvest: 0 proposals@@ON@@.",
+ "flags": [],
+ "testChanges": [
+  {
+   "card": "2",
+   "file": "tests/unit/test_money.py",
+   "change": "edited",
+   "reason": ""
+  }
+ ],
+ "verifyPassedFirst": [
+  {
+   "card": "v1",
+   "tests": [
+    "TestSelectorSwissFranc::test_label_dot_price_via_selectors",
+    "TestSelectorSwissFranc::test_zero_cents_price_via_selectors",
+    "TestSelectorSwissFranc::test_split_currency_markup_via_selectors"
+   ]
+  }
+ ]
+}

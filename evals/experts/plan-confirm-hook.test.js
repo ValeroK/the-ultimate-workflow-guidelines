@@ -96,3 +96,21 @@ test('a Bash present --confirm is not judged by the hook: it adds nothing to it'
   assert.strictEqual(r.stdout.trim(), '');
   assert.ok(!fs.existsSync(path.join(w.main.dir, OUT)), 'the hook did not run the command');
 });
+
+test('plan name: the real Run 3 title loses its "PLAN:" and its brackets, and a long title stops at a whole word', () => {
+  const { planNameOf } = require(path.join(h.PLUGIN, 'hooks', 'lib', 'plan-confirm.js'));
+  assert.strictEqual(planNameOf('PLAN: Swiss franc prices in parse_price (Fr. 19.90, Fr. 19.-)'), 'PLAN-swiss-franc-prices-in-parse-price.md');
+  assert.strictEqual(planNameOf('Fix cartTotal ignoring line qty'), 'PLAN-fix-carttotal-ignoring-line-qty.md');
+  assert.strictEqual(planNameOf('Planning poker'), 'PLAN-planning-poker.md');
+  const long = planNameOf('Plan - Update all dependencies and tools to the latest versions everywhere');
+  assert.strictEqual(long, 'PLAN-update-all-dependencies-and-tools-to-the.md');
+  assert.ok(long.length - 'PLAN-.md'.length <= 40);
+  assert.strictEqual(planNameOf('(only brackets)'), 'PLAN-only-brackets.md');
+  assert.strictEqual(planNameOf('Plan:'), '');
+});
+
+test('plan name: a first word longer than 40 characters is cut at 40', () => {
+  const { planNameOf } = require(path.join(h.PLUGIN, 'hooks', 'lib', 'plan-confirm.js'));
+  const name = planNameOf(`${'a'.repeat(45)} b`);
+  assert.strictEqual(name, `PLAN-${'a'.repeat(40)}.md`);
+});

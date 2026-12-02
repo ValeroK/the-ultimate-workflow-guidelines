@@ -93,3 +93,51 @@ test('a planned test change takes its reason from the card\'s tests in the plan,
   assert.strictEqual(autopilot.testChangesOf(dir, { card: 'v1', feature: 'fr-price', places: [{ name: '', dir }], planText: PLAN, reasonsFile: 'reasons.json' })[0].reason, 'two rows added');
   assert.strictEqual(autopilot.testChangesOf(dir, { card: 'abbrev', feature: 'fr-price', places: [{ name: '', dir }], planText: PLAN })[0].reason, '');
 });
+
+// Real Run 3 (fixtures/real-runs/run3/report.md): each verify test that passed on its first run was said three times,
+// in the summary, as not proven and as a declared choice of the agent. Card 2's planned test change had
+// "reason: missing", as the plan's test rows of card 2 name no file. The plan is fixtures/real-plans/run3-PLAN-swiss-franc-prices.md.
+const RUN3 = path.join(__dirname, 'fixtures', 'real-runs', 'run3');
+const PLAN3 = fs.readFileSync(path.join(__dirname, 'fixtures', 'real-plans', 'run3-PLAN-swiss-franc-prices.md'), 'utf8');
+
+test('a verify test that passed on its first run is said in the summary and once as not proven, not as a declared choice', () => {
+  const old = fs.readFileSync(path.join(RUN3, 'report.md'), 'utf8');
+  const declared = /declared: the verify test .+ passed on its first run/;
+  assert.strictEqual(old.split('\n').filter((l) => declared.test(l)).length, 3);
+  const result = JSON.parse(fs.readFileSync(path.join(RUN3, 'result.json'), 'utf8'));
+  const dir = project();
+  const runDir = path.join(dir, '.ultimate-workflow', 'run', result.feature);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.copyFileSync(path.join(RUN3, 'decision-notes.json'), path.join(runDir, 'decision-notes.json'));
+  fs.writeFileSync(path.join(runDir, 'run.json'), JSON.stringify({ feature: result.feature, plan: 'PLAN-fr-price.md' }));
+  fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ ...result, cards: [], review: { ran: false }, harvest: { ran: false } }));
+  const text = fs.readFileSync(path.resolve(dir, autopilot.runReport(dir, { result: 'result.json' }).report), 'utf8');
+  const lines = text.split('\n');
+  assert.ok(!lines.some((l) => declared.test(l)), text);
+  const header = lines.find((l) => l.includes('VERIFY TESTS PASSED ON FIRST RUN'));
+  for (const t of result.verifyPassedFirst[0].tests) {
+    assert.ok(header && header.includes(t), text);
+    assert.strictEqual(lines.filter((l) => l === `- card v1: ${NOT_PROVEN}: ${t}`).length, 1, text);
+  }
+  // A card of an earlier session of the run: this session's result does not list its tests, so the note stays.
+  fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ ...result, summary: '', verifyPassedFirst: [], cards: [], review: { ran: false }, harvest: { ran: false } }));
+  const earlier = fs.readFileSync(path.resolve(dir, autopilot.runReport(dir, { result: 'result.json' }).report), 'utf8');
+  assert.strictEqual(earlier.split('\n').filter((l) => declared.test(l)).length, 3, earlier);
+});
+
+test('a planned test row that names no file gives its reason to a test file in the card\'s paths, where Run 3 said "reason: missing"', () => {
+  assert.ok(fs.readFileSync(path.join(RUN3, 'report.md'), 'utf8').includes('- card 2: Test changed during the build: tests/unit/test_money.py (edited); reason: missing'));
+  const dir = project();
+  const file = path.join(dir, 'tests', 'unit', 'test_money.py');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'CASES = [\n    ("19.90", "19.90"),\n]\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'tests');
+  fs.writeFileSync(file, 'CASES = [\n    ("19.90", "19.90"),\n    ("Fr. 19.-", "19"),\n]\n');
+  git(dir, 'add', '-A');
+  const [change] = autopilot.testChangesOf(dir, { card: '2', feature: 'fr-price', places: [{ name: '', dir }], planText: PLAN3 });
+  assert.strictEqual(change.file, 'tests/unit/test_money.py');
+  assert.match(change.reason, /^planned in the plan's tests of card 2: .*\btest_zero_cents_suffix\b/);
+  // A test file outside the card's paths keeps no reason.
+  assert.strictEqual(needs.plannedTestsReason(PLAN3, '2', 'tests/unit/test_patterns_c.py'), '');
+});

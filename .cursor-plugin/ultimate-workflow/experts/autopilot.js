@@ -2310,6 +2310,7 @@ function oldFailures(cwd, feature) {
 
 /** The section of the notes, warnings and flags, from the records of the run folder and from the result of the run. */
 function notesPart(cwd, r, cards) {
+  const saidFirst = new Set((r.verifyPassedFirst || []).flatMap((v) => v.tests || []));
   const { KIND_RULES } = require('../lib/holds.js');
   const out = [];
   let recorded = {};
@@ -2328,7 +2329,10 @@ function notesPart(cwd, r, cards) {
     for (const level of ['major', 'minor']) {
       for (const d of own[level] || told.flatMap((t) => t[level] || [])) {
         const key = JSON.stringify([d.kind, d.what]);
-        if (seen.has(key)) continue;
+        // A verify test that passed on its first run in this session is said in the summary and as not proven, not a
+        // third time here; one of an earlier session is said here, the only place left.
+        const first = d.kind === 'declared' && /^the verify test (.+) passed on its first run$/.exec(d.what);
+        if (seen.has(key) || (first && saidFirst.has(first[1]))) continue;
         seen.add(key);
         const words = Object.hasOwn(KIND_RULES, d.kind) ? `${wordsOf(KIND_RULES[d.kind])}: ` : '';
         const into = level === 'minor' && d.kind === 'env' ? release : out;

@@ -17,7 +17,7 @@
 // Standard library only, so the install stays one command with no dependencies.
 //
 // Subcommands (see `main` and `parseArgs` for the flags of each): list, brief, skills, prepare,
-// check, record, present, code-confirm, tests-check, card-add, scope, plan-state, resume-target, use, findings,
+// check, record, present, code-confirm, tests-check, setup, card-add, scope, plan-state, resume-target, use, findings,
 // resolve, attribution, fingerprint, script, and the groups forwarded to their own module: usage, ledger, links,
 // memory and the autopilot steps (autopilot.js COMMANDS).
 //
@@ -594,6 +594,12 @@ function checkConfirmed(text, { atCommit = false, readFile = () => null } = {}) 
   }
   const standing = userStanding(text);
   if (!standing.ok) return standing;
+  if (atCommit) {
+    // A verify test file may be written after the tests were confirmed (it was not there to read then), so at commit
+    // the files are read again for a test that fakes the module of its own need.
+    const faked = require('./needs.js').testsCheck(text, { readFile }).reasons.filter((r) => / fakes the module /.test(r));
+    if (faked.length > 0) return { ok: false, missing: 'tests', reason: `a verify test fakes the code it should prove: ${faked.join('; ')}` };
+  }
   if (have === want) return { ok: true, hash: have, settingsChanged: settingsChanged(text) };
   const record = confirmLib.recordOf(text);
   if (!record || record.tests !== confirmLib.testsHash(confirmedLines(text))) {
@@ -614,6 +620,29 @@ function settingConfirmed(text, key) {
   const was = confirmedSettings(text);
   const record = was && (key.includes('@') ? was.perRepo : was);
   return Boolean(record) && record[key] === sha8(data[key]);
+}
+
+/**
+ * Run the plan's `setup:` and `setup@<folder>:` commands, each in its folder, for a build outside the unattended run
+ * (which runs them in run-start). A command that is not the one the user confirmed runs nothing: `needs: confirmation`.
+ */
+function runSetup(cwd, { plan }) {
+  const text = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
+  const front = stateLib.parseFrontMatter(text).data || {};
+  const keys = Object.keys(front).filter((k) => (k === 'setup' || k.startsWith('setup@')) && String(front[k] || '').trim());
+  const unconfirmed = keys.filter((k) => !settingConfirmed(text, k));
+  if (unconfirmed.length > 0) return { ok: false, needs: 'confirmation', missing: 'setup', commands: Object.fromEntries(unconfirmed.map((k) => [k, front[k]])), reason: `the plan's ${unconfirmed.map((k) => `\`${k}:\``).join(', ')} command is not the one the user confirmed, so nothing ran: show it to the user, and when the user confirms it run present --confirm plan_confirmed and then present --confirm tests_confirmed` };
+  const ran = [];
+  for (const k of keys) {
+    const dir = k === 'setup' ? cwd : path.join(cwd, k.slice('setup@'.length));
+    const done = spawnSync(String(front[k]), { cwd: dir, shell: true, encoding: 'utf8', timeout: 15 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
+    if (done.status !== 0) {
+      const log = `${done.stdout || ''}\n${done.stderr || ''}${done.error ? `\n${done.error.message}` : ''}`.trim().split('\n').slice(-20).join('\n');
+      return { ok: false, needs: 'setup', key: k, ran, reason: `the plan's \`${k}:\` command failed (${done.status === null ? 'cut short' : `exit ${done.status}`})`, log };
+    }
+    ran.push(k);
+  }
+  return { ok: true, ran };
 }
 
 /** `record` with the `setup@<folder>` hashes of `from` (a per-repository map) in the place of its own. */
@@ -2419,6 +2448,7 @@ function main(argv) {
       return verdictOut(require('./needs.js').testsCheck(planText, { readFile: readerIn(o.cwd) }));
     }
     if (o.cmd === 'code-confirm') return verdictOut(codeConfirm(o.cwd, { plan: needPlan(), result: o.result }));
+    if (o.cmd === 'setup') return verdictOut(runSetup(o.cwd, { plan: needPlan() }));
     // A card is never held for a file outside its paths, so there is nothing to name; kept so an old script still runs.
     if (o.cmd === 'scope') return out({ ok: true, card: o.card, outOfScope: [] });
     if (o.cmd === 'use') {
@@ -2491,6 +2521,7 @@ module.exports = {
   commitEvidence,
   planCommitEvidence,
   settingConfirmed,
+  runSetup,
   testsEvidence,
   planCommands,
   readOverride,

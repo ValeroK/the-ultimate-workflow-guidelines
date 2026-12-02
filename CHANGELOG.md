@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.2] - 2026-12-02
+
+Fixes from the real run on scrapper-tool (a dependency update, light tier on 5.7.1, audit clean).
+
+- **A new verify test file.** The tests check no longer refuses a verify test whose `file:` names a test file that is not written yet when the file is in the verify card's own paths. The run removed four `file:` lines to get past it. A missing file outside those paths is still refused. At commit, the verify test files are read again for a test that fakes the module of its own need, since such a file may be written after the confirmation.
+- **Setup in the light tier.** `build.md` runs the plan's `setup:` commands before it takes the baseline, through the new `experts.js setup --plan <file>`. It runs each command in its folder only as the user confirmed it (as `run-start` does), and stops on a changed command or a failure. The light tier had no step that ran them, so the session ran them by hand.
+- **`ledger catch --by critic:<angle>`** counts as a critic catch, with the angle in front of what was caught. It was refused five times in the run.
+
 ## [5.7.1] - 2026-12-02
 
 Fixes from real Run 3 on 5.7.0 (447k tokens, ready, audit clean).

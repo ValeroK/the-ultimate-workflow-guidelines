@@ -65,6 +65,14 @@ test('catches keep their id through confirm and refute; an unknown id or a bare 
   assert.throws(() => L.addCatch(dir, { what: 'something real', by: 'critic', stage: 'ship' }), /--stage/);
 });
 
+test('a catch by critic:<angle> counts as a critic catch with the angle in front, where a real run was refused five times', () => {
+  const dir = tmp();
+  const c = L.addCatch(dir, { what: 'mcp <3 cap check was a substring match', by: 'critic:edge-cases', stage: 'tests', unique: 'yes' });
+  assert.equal(c.by, 'critic');
+  assert.equal(c.what, 'edge-cases: mcp <3 cap check was a substring match');
+  assert.throws(() => L.addCatch(dir, { what: 'something real', by: 'critic:', stage: 'tests' }), /--by/);
+});
+
 test('report: totals per phase, the experts\' unique precision, and skills never cited across runs', () => {
   const dir = tmp();
   L.addRun(dir, 'plan', { runId: 'p', tokens: 600000, durationMs: 600000 }, { ok: true, expertLane: { ran: ['frontend'] } });

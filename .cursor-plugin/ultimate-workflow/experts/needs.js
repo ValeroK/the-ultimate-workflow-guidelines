@@ -172,12 +172,15 @@ function fileReasons(tests, cardName, { cards, map, planText, readFile }) {
   const waived = [...planText.matchAll(WAIVER)].map((m) => noExt(m[1].replace(/\\/g, '/')));
   const own = map.filter((m) => m.verify.includes(cardName)).flatMap((m) => m.tasks);
   const ownPaths = cards.filter((k) => own.includes(k.name)).flatMap((k) => k.paths);
+  // The verify card's own paths: a test file there that is not written yet is the card's to write (real run: a new
+  // tests/unit/test_installed_stack.py was refused, and the session removed the `file:` lines to get past it).
+  const verifyPaths = (cards.find((k) => k.name === cardName) || {}).paths || [];
   const reasons = [];
   for (const t of tests.filter((x) => x.file)) {
     for (const file of filesOf(t)) {
       const source = readFile(file);
       if (source === null) {
-        reasons.push(`verify test "${t.title}" names the file ${file}, which cannot be read`);
+        if (!cardsLib.covers(verifyPaths, file)) reasons.push(`verify test "${t.title}" names the file ${file}, which cannot be read and is not in the paths of card ${cardName}`);
         continue;
       }
       for (const mod of fakedModules(source, file)) {

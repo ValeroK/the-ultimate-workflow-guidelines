@@ -73,6 +73,15 @@ test('command: build.md loads the briefs in code and builds them into the script
   assert.match(text, /no `args`/);
 });
 
+// A real light-tier run had no step that ran the plan's setup command, so the session ran it by hand before the baseline.
+test('command: build.md runs the plan\'s setup command before it takes the baseline', () => {
+  const text = require('node:fs').readFileSync(path.join(PLUGIN, 'commands', 'build.md'), 'utf8');
+  const setupAt = text.search(/has a `setup:` line[^\n]*experts\.js" setup --plan <plan file>/);
+  assert.match(text, /Never run a setup command yourself/);
+  assert.ok(setupAt > 0, 'build.md names the setup step');
+  assert.ok(setupAt < text.indexOf('verify.js" --baseline'), 'setup comes before the baseline');
+});
+
 // 4.0.2: a build stopped at the test step because accepted guards already pass could only be
 // resumed by hand-editing a copy of build.js. resumeAt "implement" skips the test step on record.
 test('build: resumeAt "implement" skips the test step, uses the given command, and says so in the result', async () => {

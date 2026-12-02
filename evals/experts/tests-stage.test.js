@@ -192,6 +192,41 @@ test('testsCheck reads one bullet that names two files as two files', () => {
   assert.match(missing.reasons.join(' '), /test\/w\.test\.js, which cannot be read/);
 });
 
+test('a verify test file that is not written yet passes when it is in the verify card\'s paths', () => {
+  // Real run: the verify card would create tests/unit/test_installed_stack.py, and the check refused it.
+  const plan = `${PLAN_TEXT}\n${GOOD}`;
+  const r = needsLib.testsCheck(plan, { readFile: () => null });
+  assert.deepStrictEqual(r.reasons, []);
+  // test/a.test.js is in the paths of card a, not of the verify card, so it is still refused.
+  const outside = needsLib.testsCheck(`${PLAN_TEXT}\n${GOOD.replace('file: test/v.test.js', 'file: test/a.test.js')}`, { readFile: () => null });
+  assert.match(outside.reasons.join(' '), /test\/a\.test\.js, which cannot be read and is not in the paths of card v/);
+});
+
+test('a verify test file written after code confirmed the tests is checked at commit for faking the module of its own need', () => {
+  const world = h.createWorld({ files: { 'src/a.js': 'module.exports = 1;\n' } });
+  const front = '---\nphase: plan\nplan_confirmed: false\ntests_confirmed: false\nexperts: []\ntest_command: node --test\n---\n';
+  world.main.write(world.planFile, `${front}${PLAN_TEXT.replace(/^---[\s\S]*?---\n/, '')}\n${GOOD}`);
+  world.main.commit('the plan');
+  assert.strictEqual(world.cli(['present', '--confirm', 'plan_confirmed', '--plan', world.planFile]).status, 0);
+  world.main.write('.ultimate-workflow/run/r.json', JSON.stringify({ result: { ok: true, decisionGaps: [], askUser: false } }));
+  const c = world.cli(['code-confirm', '--plan', world.planFile, '--result', '.ultimate-workflow/run/r.json']);
+  assert.strictEqual(c.json.ok, true, 'test/v.test.js is not written yet, and it is in the verify card\'s paths');
+  const text = () => fs.readFileSync(path.join(world.main.dir, world.planFile), 'utf8');
+  const read = (f) => {
+    try {
+      return fs.readFileSync(path.join(world.main.dir, f), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  world.main.write('test/v.test.js', "const { mock } = require('node:test');\nmock.module('../src/a.js', { defaultExport: 2 });\n");
+  const faked = experts.checkConfirmed(text(), { atCommit: true, readFile: read });
+  assert.strictEqual(faked.ok, false);
+  assert.match(faked.reason, /fakes the module src\/a/);
+  world.main.write('test/v.test.js', "const a = require('../src/a.js');\n");
+  assert.strictEqual(experts.checkConfirmed(text(), { atCommit: true, readFile: read }).ok, true);
+});
+
 // ---- verify-paths ----------------------------------------------------------------------------------------------
 
 /** The text the plan agent is given for the shape of the plan, from a run of the plan phase. */

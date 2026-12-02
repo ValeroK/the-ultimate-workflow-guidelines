@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 
 const PHASES = ['plan', 'tests', 'build', 'review', 'experts', 'harvest', 'run'];
 const STAGES = ['plan', 'tests', 'build', 'review'];
-const ORIGIN = /^(expert:[a-z][a-z0-9-]*|critic|draft|lens:[a-z][a-z0-9-]*|user|build-agent)$/;
+const ORIGIN = /^(expert:[a-z][a-z0-9-]*|critic(?::[a-z][a-z0-9-]*)?|draft|lens:[a-z][a-z0-9-]*|user|build-agent)$/;
 const UNIQUE = ['yes', 'no', 'unknown'];
 
 const file = (cwd) => path.join(cwd, '.ultimate-workflow', 'ledger.jsonl');
@@ -188,9 +188,12 @@ function findingsAsCatches(phase, result) {
 /** A catch: something an expert, a critic, a lens or the draft caught. Unconfirmed until evidence. */
 function addCatch(cwd, { what, by, stage, unique = 'unknown', confirmed = '' }) {
   if (!what || String(what).trim().length < 5) throw new Error('catch needs --what with what was caught');
-  if (!ORIGIN.test(String(by || ''))) throw new Error('catch needs --by: expert:<name>, critic, draft, lens:<name>, user or build-agent');
+  if (!ORIGIN.test(String(by || ''))) throw new Error('catch needs --by: expert:<name>, critic or critic:<angle>, draft, lens:<name>, user or build-agent');
   if (!STAGES.includes(stage)) throw new Error(`catch needs --stage: ${STAGES.join(', ')}`);
   if (!UNIQUE.includes(unique)) throw new Error('--unique is yes, no or unknown');
+  // critic:<angle> counts as a critic catch, with the angle in front of what was caught (a real run tried it five times).
+  const angle = /^critic:(.+)$/.exec(String(by));
+  if (angle) [by, what] = ['critic', `${angle[1]}: ${String(what).trim()}`];
   return append(cwd, {
     kind: 'catch', id: newId(), at: new Date().toISOString(), what: String(what).trim(), by, stage, unique,
     status: confirmed ? 'confirmed' : 'open', ...(confirmed ? { evidence: String(confirmed).trim() } : {}),

@@ -235,4 +235,60 @@ const lineValues = (planText, key) => [...String(planText || '').matchAll(new Re
 /** The test ids of the plan's `pinned:` lines. */
 const pinnedIds = (planText) => lineValues(planText, 'pinned').flatMap((v) => v.split(/[\s,;]+/));
 
-module.exports = { testsCheck, testsRange, pinnedIds, redundantCards };
+/**
+ * The name a report line or a plan entry gives a test: of an id with `::`, the part after the last `::`; else the text
+ * before its first `: `, without a part in brackets.
+ */
+function testKey(text) {
+  const whole = String(text || '').replace(/`/g, '').trim();
+  const named = /:\s/.test(whole);
+  const head = (named ? whole.split(/:\s/)[0] : whole).replace(/\s*\(.*$/, '').trim();
+  // A text with no `name: ` and no id is its own key; with an id and no `: `, the name is the id's first word.
+  if (!head.includes('::')) return named ? head.replace(/\[.*$/, '') : whole;
+  const id = named ? head : head.split(/\s+/).find((w) => w.includes('::'));
+  return id.split('::').pop().replace(/\[.*$/, '').trim();
+}
+
+/** The id and the mark of a test entry of the plan: `` `tests/x.py::test_a` (extend, **pinned**): rows `` gives both. */
+function entryOf(title) {
+  const m = /^`([^`]+)`\s*(?:\(([^)]*)\))?/.exec(String(title || '').trim());
+  if (!m) return null;
+  return { id: m[1], mark: (m[2] || '').replace(/\*/g, '').trim() };
+}
+
+/** The test entries of one card under `## Tests`: `{ id, mark, file }`. */
+function cardEntries(planText, card) {
+  const all = lines(planText);
+  const range = testsRange(all);
+  if (!range) return [];
+  return cardTests(all, range, card).tests.map((t) => {
+    const e = entryOf(t.title);
+    if (!e) return null;
+    return { ...e, file: t.file || (e.id.includes('::') && /[./]/.test(e.id.split('::')[0]) ? e.id.split('::')[0] : '') };
+  }).filter(Boolean);
+}
+
+/**
+ * The tests that the plan pins for a card (they hold behaviour that exists, so they pass before the code), by name:
+ * those of the `pinned:` lines, and a test whose every entry in the card's tests is marked pinned.
+ */
+function pinnedTests(planText, card) {
+  const out = new Set(pinnedIds(planText).map(testKey).filter(Boolean));
+  const entries = cardEntries(planText, card);
+  for (const name of new Set(entries.map((e) => testKey(e.id)))) {
+    const own = entries.filter((e) => testKey(e.id) === name);
+    if (own.every((e) => /\bpinned\b/i.test(e.mark))) out.add(name);
+  }
+  return out;
+}
+
+/** The card's planned tests in one file, as a reason for a change of that file: '' when the plan names none there. */
+function plannedTestsReason(planText, card, file) {
+  const at = String(file || '').replace(/^[A-Za-z0-9._-]+:(?!:)/, '').replace(/\\/g, '/');
+  const named = cardEntries(planText, card).filter((e) => e.file && e.file.replace(/\\/g, '/') === at);
+  if (named.length === 0) return '';
+  const each = [...new Set(named.map((e) => `${testKey(e.id)}${e.mark ? ` (${e.mark})` : ''}`))];
+  return `planned in the plan's tests of card ${card}: ${each.slice(0, 8).join(', ')}${each.length > 8 ? `, and ${each.length - 8} more` : ''}`;
+}
+
+module.exports = { testsCheck, testsRange, pinnedIds, redundantCards, testKey, pinnedTests, plannedTestsReason };

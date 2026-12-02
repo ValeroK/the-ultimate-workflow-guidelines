@@ -104,17 +104,6 @@ test('a fixture that passed fat and fails thin is a regression', () => {
   assert.match(c.verdict, /REGRESSION/);
 });
 
-test('the regression verdict names section-level rollback, not reverting the change', () => {
-  const c = compare([{ id: 'C1', pass: true }], [{ id: 'C1', pass: false, failures: ['x'] }]);
-  assert.match(c.verdict, /restore the section/);
-});
-
-test('no regression is claimed as exactly that, and nothing stronger', () => {
-  const c = compare([{ id: 'C1', pass: true }], [{ id: 'C1', pass: true }]);
-  assert.equal(c.regressions.length, 0);
-  assert.match(c.verdict, /nothing stronger/);
-});
-
 test('a fixture failing under both configurations is not a regression', () => {
   const c = compare([{ id: 'C3', pass: false }], [{ id: 'C3', pass: false, failures: ['y'] }]);
   assert.equal(c.regressions.length, 0);

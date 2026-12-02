@@ -121,6 +121,9 @@ test('run start refuses the same plans that the confirmation refuses and accepts
       }
       world.main.commit('the confirmed plan');
       const started = world.start();
+      assert.strictEqual(started.answer.needs, undefined, `${label}: ${started.line}`);
+      // Run start accepts each; one of them is built to the end, which shows an accepted plan is also a buildable one.
+      if (label !== ACCEPTED[0][0]) return;
       const names = [...text.split('## Tests')[0].matchAll(/^- ([\w.-]+): card /gm)].map((m) => m[1]);
       assert.ok(names.length >= 2, label);
       const models = h.standardModels({ cards: Object.fromEntries(names.map((n) => [n, { tests: { [`test/${n}.test.js`]: testOf(n) }, code: { [`src/${n}.js`]: source(2) } }])) });
@@ -173,13 +176,13 @@ test('a free migration number, an up and down pair and a committed card give no 
 test('a taken migration number is found in another repository and in a folder for each migration', () => {
   const world = h.createWorld({ files: { ...FILES, 'prisma/migrations/20240101_init/migration.sql': 'select 1;\n' } });
   world.addRepo('demo', { 'migrations/versions/004_old.py': '' });
-  const text = h.planText({ front: { ...FRONT, repos: 'demo=../demo', 'test_command@demo': 'node --test' }, cards: [card('a', { paths: ['prisma/migrations/20240101_more/migration.sql'] }), card('d', { paths: ['demo:migrations/versions/004_new.py'] })] });
+  const text = h.planText({ front: { ...FRONT, 'test_command@demo': 'node --test' }, cards: [card('a', { paths: ['prisma/migrations/20240101_more/migration.sql'] }), card('d', { paths: ['demo/migrations/versions/004_new.py'] })] });
   world.main.write(world.planFile, text);
   const r = confirm(world, 'plan_confirmed');
   assert.strictEqual(r.status, 0, said(r));
   assert.strictEqual((r.json.planReports || []).length, 2, said(r));
   assert.match(r.json.planReports.join('\n'), /20240101_more.*20240101_init/);
-  assert.match(r.json.planReports.join('\n'), /demo:migrations\/versions\/004_new\.py.*004_old\.py/);
+  assert.match(r.json.planReports.join('\n'), /demo\/migrations\/versions\/004_new\.py.*004_old\.py/);
 });
 
 test('confirm reports a test file of a card that a later card also lists and still confirms', () => {
@@ -217,8 +220,4 @@ test('confirm as it is for tests runs tests-check before the confirmation', () =
   const confirmAt = branch.indexOf('present --confirm tests_confirmed');
   assert.ok(check !== -1, `the branch runs tests-check: ${branch}`);
   assert.ok(confirmAt > check, `tests-check comes before the confirmation: ${branch}`);
-  const between = branch.slice(check, confirmAt);
-  assert.match(between, /`ok` is false/);
-  assert.match(between, /show the user each of its `reasons`/);
-  assert.match(between, /do not confirm until the user/i);
 });

@@ -1,107 +1,77 @@
 'use strict';
 
-// One plan for several repositories.
+// The repositories of a plan. The session folder is the root, and the plan's paths are plain paths from it. The
+// repository of a path is the nearest folder with `.git` at or above it, inside the root. A run folder
+// (`<root>/.claude/worktrees/uw-<feature>`) mirrors the root: one worktree for each repository the cards use, at the
+// same relative place, so a plan path means the same file in both.
 //
-// The plan lives in the main repository. Its header names the others:
-//
-//     repos: demo=../project-status-demo, api=../api
-//
-// and a card path in another repository carries its name: `demo:src/lib/**`. A path with no prefix is in the main
-// repository. A file of another repository is named the same way everywhere (`demo:src/lib/a.js`), so the rules that
-// compare a card's paths with the files it changed (experts/cards.js `covers`) work on these names as they are.
-//
-// Each repository can have its own commands in the header: `test_command@demo`, `test_related_command@demo`.
-//
-// This file reads the header and checks the places. It requires no other file of the plugin except experts/cards.js
-// (the one reading of a path's prefix), hooks/lib/state.js (the front matter) and lib/git-fs.js.
+// A repository is named by its folder from the root ('' for the root itself). Its own commands in the plan's header
+// carry that folder: `test_command@api`, `setup@api`.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { git, real } = require('./git-fs.js');
-const { splitPath, NAME } = require('../experts/cards.js');
 
 const fwd = (p) => String(p).replace(/\\/g, '/');
+const GLOB = /[*?[{]/;
 
-/** The header's `repos:` line: `{ list: [{ name, place }], problems }`. No line is no repository. */
-function declared(planText) {
-  const data = require('../hooks/lib/state.js').parseFrontMatter(planText).data || {};
-  const raw = data.repos === undefined || data.repos === null ? '' : String(data.repos).trim();
-  const list = [];
-  const problems = [];
-  if (!raw || raw === '[]') return { list, problems };
-  for (const entry of raw.replace(/^\[|\]$/g, '').split(',').map((s) => s.trim()).filter(Boolean)) {
-    const at = entry.indexOf('=');
-    const name = (at === -1 ? entry : entry.slice(0, at)).trim();
-    const place = at === -1 ? '' : entry.slice(at + 1).trim().replace(/^["']|["']$/g, '');
-    if (!NAME.test(name)) problems.push(`repos entry "${entry}": the name must be letters, digits, dot, dash or underscore`);
-    else if (!place) problems.push(`repos entry "${entry}": it has no place (write ${name}=<folder>)`);
-    else if (list.some((r) => r.name.toLowerCase() === name.toLowerCase())) problems.push(`repos entry "${entry}": the name ${name} is given two times`);
-    else list.push({ name, place });
+/** Whether `dir` is the top of a git repository or worktree. */
+const isRepo = (dir) => fs.existsSync(path.join(dir, '.git'));
+
+/** The folder of the repository that holds a plan path, from `root` ('' for the root), or null when none does. */
+function folderOf(root, planPath) {
+  const parts = fwd(planPath).trim().replace(/^\.\//, '').split('/').filter(Boolean);
+  if (parts.includes('..') || path.isAbsolute(fwd(planPath).trim())) return null;
+  const cut = parts.findIndex((s) => GLOB.test(s));
+  const dirs = cut === -1 ? parts : parts.slice(0, cut);
+  for (let n = dirs.length; n >= 0; n -= 1) {
+    const rel = dirs.slice(0, n).join('/');
+    if (isRepo(path.join(root, rel))) return rel;
   }
-  return { list, problems };
+  return null;
 }
 
-const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-const inside = (child, parent) => {
-  const r = path.relative(parent, child);
-  return r !== '' && !r.startsWith('..') && !path.isAbsolute(r);
-};
-
-/**
- * The repositories of a plan, the main one first: `{ repos: [{ name, dir, place }], problems }`. `cwd` is the main
- * repository (the folder of the plan). A place must exist, be the top of a git repository, and not be the main
- * repository, inside it, around it, or inside another declared one.
- */
-function resolve(cwd, planText) {
-  const { list, problems } = declared(planText);
-  const main = { name: '', dir: real(cwd), place: '.' };
-  const repos = [main];
-  for (const r of list) {
-    const dir = real(path.resolve(cwd, r.place));
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-      problems.push(`repository ${r.name}: the folder ${fwd(r.place)} does not exist`);
-      continue;
+/** The repositories the cards use, the root first: `{ folders, outside }`; `outside` names each path in no repository. */
+function usedBy(root, cards) {
+  const folders = [];
+  const outside = [];
+  for (const c of cards || []) {
+    for (const p of c.paths || []) {
+      const f = folderOf(root, p);
+      if (f === null) outside.push(`${p} (card ${c.name})`);
+      else if (!folders.includes(f)) folders.push(f);
     }
-    const top = git(dir, ['rev-parse', '--show-toplevel'], { allowFail: true });
-    if (top.status !== 0 || !same(real(top.stdout.trim()), dir)) {
-      problems.push(`repository ${r.name}: ${fwd(r.place)} is not the top folder of a git repository`);
-      continue;
-    }
-    const clash = repos.find((o) => same(o.dir, dir) || inside(dir, o.dir) || inside(o.dir, dir));
-    if (clash) {
-      problems.push(`repository ${r.name}: ${fwd(r.place)} is the same folder as ${clash.name || 'the main repository'}, or one is inside the other`);
-      continue;
-    }
-    repos.push({ name: r.name, dir, place: r.place });
   }
-  return { repos, problems };
+  return { folders: folders.sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.split('/').length - b.split('/').length || a.localeCompare(b))), outside };
 }
 
-/** The names of the repositories a card's paths are in: '' is the main one. */
-function ofCard(card) {
-  const out = [];
-  for (const p of (card && card.paths) || []) {
-    const { repo } = splitPath(p);
-    if (!out.includes(repo)) out.push(repo);
-  }
-  return out;
+/** The repositories of a run in `cwd` as `{ name, dir }`: the folder itself when it is one, and each one the cards use. */
+function placesIn(cwd, cards) {
+  const { folders } = usedBy(cwd, cards);
+  const all = isRepo(cwd) && !folders.includes('') ? ['', ...folders] : folders;
+  return all.map((name) => ({ name, dir: name ? path.join(cwd, name) : cwd }));
 }
 
-/** The names the cards use, the main one first when a card uses it. */
-function usedBy(cards) {
-  const out = [];
-  for (const c of cards || []) for (const r of ofCard(c)) if (!out.includes(r)) out.push(r);
-  return out.sort((a, b) => (a === '' ? -1 : b === '' ? 1 : 0));
+/** The session folder of a run folder `<root>/.claude/worktrees/uw-<feature>`; any other folder is its own root. */
+function rootOf(cwd) {
+  const worktrees = path.dirname(cwd);
+  const claude = path.dirname(worktrees);
+  return /^uw-/.test(path.basename(cwd)) && path.basename(worktrees) === 'worktrees' && path.basename(claude) === '.claude' ? path.dirname(claude) : cwd;
 }
 
-/** The folder of a file named with or without a prefix, or null when the plan does not declare its repository. */
-function fileOf(repos, named) {
-  const { repo, path: p } = splitPath(named);
-  const r = repos.find((x) => x.name === repo);
-  return r ? path.join(r.dir, p) : null;
+/** The run folder of a feature in a root. */
+const runFolderOf = (root, feature) => path.join(root, '.claude', 'worktrees', `uw-${feature}`);
+
+/** A header key for one repository: `test_command` for the root, `test_command@api` for another. */
+const keyFor = (key, folder) => (folder ? `${key}@${folder}` : key);
+
+/** The names of a repository's files as the plan writes them: a path from the root. */
+const namedIn = (folder, files) => files.map((f) => (folder ? `${folder}/${fwd(f)}` : fwd(f)));
+
+/** `{ repo, path }` of a plan path among `folders`: the deepest folder it is in, '' when it is in none of the others. */
+function splitName(name, folders) {
+  const f = fwd(name);
+  const repo = folders.filter((x) => x && f.startsWith(`${x}/`)).sort((a, b) => b.length - a.length)[0] || '';
+  return { repo, path: repo ? f.slice(repo.length + 1) : f };
 }
 
-/** A header key for one repository: `test_command` for the main one, `test_command@demo` for another. */
-const keyFor = (key, repo) => (repo ? `${key}@${repo}` : key);
-
-module.exports = { declared, resolve, ofCard, usedBy, fileOf, keyFor, splitPath };
+module.exports = { isRepo, folderOf, usedBy, placesIn, rootOf, runFolderOf, keyFor, namedIn, splitName };

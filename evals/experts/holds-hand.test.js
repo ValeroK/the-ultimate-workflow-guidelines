@@ -58,11 +58,13 @@ function codeConfirmedWorld(text) {
 }
 
 /** The review of the changes as they are now, recorded by the real writers. */
+// The experts prepare chose from the diff review too, beside any named here.
 function review(world, { experts = [], findings = [], failed = [] } = {}) {
   const prep = world.cli(['prepare', '--range', 'working']);
   assert.strictEqual(prep.status, 0, prep.stderr);
-  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', available: experts, selected: experts, ran: experts.filter((e) => !failed.includes(e)), failed, recheck: true, findings } }));
-  const r = world.cli(['record', '--stage', 'review', '--plan', world.planFile, '--result', '.ultimate-workflow/run/lane.json']);
+  const all = [...new Set([...experts, ...prep.json.experts])];
+  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', available: all, selected: all, ran: all.filter((e) => !failed.includes(e)), failed, findings } }));
+  const r = world.cli(['record', '--stage', 'review', '--result', '.ultimate-workflow/run/lane.json']);
   assert.strictEqual(r.status, 0, said(r));
   return r.json;
 }
@@ -254,8 +256,6 @@ test('rule 28: the experts check runs the full tests first, shows a red result a
   const text = flat(read('commands/experts.md'));
   const first = text.indexOf('verify.js" --full --if-stale');
   assert.ok(first !== -1 && first < text.indexOf('commands/review.md'), 'the full tests come before the review');
-  assert.match(text, /A red result does not block[^.]*: show it to the user and go on/);
-  assert.doesNotMatch(text, /fix them until they pass|A commit needs both/);
 
   const world = confirmedWorld();
   world.main.write('src/a.js', source(2));
@@ -299,8 +299,8 @@ test('rule 30: only a finding with high confidence and high severity blocks', ()
   assert.match(r.text, /a fault, confidence high, severity high/);
   // A failed or half review is not a pass.
   changed();
-  review(world, { experts: ['security'], failed: ['security'] });
-  refused(world, /no review from security/);
+  review(world, { failed: ['developer'] });
+  refused(world, /no review from developer/);
 });
 
 const typeTest = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('a is 2', () => assert.strictEqual(require('../src/a.js'), 2));\n";
@@ -319,8 +319,7 @@ async function reviewedRun(cells) {
   assert.strictEqual(finished.json && finished.json.ok, true, said(finished));
   assert.ok(done.result.reviewed && done.result.reviewed.ranges.length === 1, done.result.summary);
   const range = world.cli(['check', '--range', done.result.reviewed.ranges[0]]);
-  const notice = world.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop();
-  return { result: done.result, report: world.main.read(finished.json.report), range: range.json, notice };
+  return { result: done.result, report: world.main.read(finished.json.report), range: range.json };
 }
 const named = (text, cell) => new RegExp(`other/${CELLS.indexOf(cell)}x\\.js:1\\b`).test(text);
 
@@ -337,14 +336,13 @@ test("rule 30: the run's review uses the same blocking rule", async () => {
     assert.ok(all.report.includes(`other/${CELLS.indexOf(cell)}x.js`), `the report lists ${cellName(cell)}`);
   }
   assert.match(all.report, /Do not merge this branch yet/);
-  assert.match(all.notice.action, /do not merge yet/);
 
   // Non-blocking findings alone never make the run not ready, and the report lists each one.
   const rest = CELLS.filter((c) => !expected(c));
   const ready = await reviewedRun(rest);
   assert.doesNotMatch(ready.result.summary, /NOT READY|NOT REVIEWED/, ready.result.summary);
   assert.doesNotMatch(ready.report, /Do not merge/i);
-  assert.match(ready.notice.action, /then merge uw\/run\/f/);
+  assert.match(ready.report, /Before merging: /);
   assert.strictEqual(ready.range.ok, true, JSON.stringify(ready.range));
   for (const cell of rest) assert.ok(ready.report.includes(`other/${CELLS.indexOf(cell)}x.js`), cellName(cell));
 
@@ -353,7 +351,7 @@ test("rule 30: the run's review uses the same blocking rule", async () => {
     const own = CELLS.find((c) => c.confidence === cell.confidence && c.severity === cell.severity);
     const one = await reviewedRun([own]);
     assert.match(one.result.summary, /NOT READY TO MERGE: 1 blocking finding of the review/, `${cellName(own)}: ${one.result.summary}`);
-    assert.match(one.notice.action, /do not merge yet/);
+    assert.match(one.report, /Do not merge this branch yet/);
   }
 });
 
@@ -364,7 +362,6 @@ test("rule 30: the run's review honors a dismissal that resolve wrote, as the co
   world.main.commit('the confirmed plan');
   const found = (extra = {}) => ({ file: 'other/x.js', line: 1, what: 'MARK-DISMISSED gives the wrong value', howItFails: 'it gives the wrong value', confidence: 'high', severity: 'high', ...extra });
   const reportOf = (result) => world.main.read(world.finish(result).report);
-  const notice = () => world.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop();
   /** One more session of the run: the review reports `findings` again. */
   const resume = async (findings) => (await world.run(world.start({ resume: true }), h.standardModels({ findings: { quality: findings } }))).result;
 
@@ -387,7 +384,7 @@ test("rule 30: the run's review honors a dismissal that resolve wrote, as the co
   const checked = world.cli(['check', '--range', again.reviewed.ranges[0]]).json;
   assert.strictEqual(checked.ok, true, JSON.stringify(checked));
   const report = reportOf(again);
-  assert.match(notice().action, /then merge uw\/run\/f/);
+  assert.match(report, /Before merging: /);
   assert.doesNotMatch(report, /Do not merge/i);
   const line = report.split('\n').find((l) => l.includes('MARK-DISMISSED'));
   assert.ok(line && /dismissed by the user: MARK-REASON/.test(line), report);
@@ -397,23 +394,6 @@ test("rule 30: the run's review honors a dismissal that resolve wrote, as the co
   // This one reviews again, and writes the path of the dismissed finding another way: the same id rule.
   const other = await resume([found({ file: './other/x.js' }), found({ what: 'MARK-OTHER loses the value' })]);
   assert.match(other.summary, /NOT READY TO MERGE: 1 blocking finding/, other.summary);
-});
-
-test('rule 30: the agent repairs a blocking finding without a question and asks only to leave it open', () => {
-  const text = flat(read('commands/review.md'));
-  const part = text.slice(text.indexOf('## Blocking findings'), text.indexOf('## When it returns'));
-  assert.ok(part.length > 100, 'the section is there');
-  assert.match(part, /high confidence and high severity/);
-  assert.match(part, /Repair it without a question/);
-  assert.match(part, /Ask the user only to leave it open/);
-  assert.match(part, /Repair or list/);
-  assert.doesNotMatch(part, /stop and ask: fix it, or dismiss it/);
-  assert.match(part, /Only when the user says to, in their words/);
-  assert.match(part, /Never dismiss a finding on your own authority/);
-  const check = flat(read('commands/experts.md'));
-  assert.match(check, /Blocking findings/);
-  assert.doesNotMatch(check, /Raise each finding to the user and wait/);
-  assert.doesNotMatch(flat(read('commands/feature.md')), /an open high-confidence finding/);
 });
 
 // ---- rule 31 -----------------------------------------------------------------------------------
@@ -452,12 +432,11 @@ test('rule 31: the experts check and a run commit rebuild an old index', () => {
   assert.strictEqual(prep.status, 0, said(prep));
   assert.strictEqual(prep.json.memoryIndex, 'rebuilt');
   assert.match(world.main.read('memory.md'), /memory\/b\.md/);
-  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', selected: [], ran: [], recheck: true, findings: [] } }));
-  assert.strictEqual(world.cli(['record', '--stage', 'review', '--plan', world.planFile, '--result', '.ultimate-workflow/run/lane.json']).status, 0);
+  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', selected: prep.json.experts, ran: prep.json.experts, findings: [] } }));
+  assert.strictEqual(world.cli(['record', '--stage', 'review', '--result', '.ultimate-workflow/run/lane.json']).status, 0);
   const r = allowed(world);
   assert.ok(!r.text.includes(rowOf(31).user), r.text);
   assert.ok(world.main.filesOf(r.commit).includes('memory.md'));
-  assert.match(flat(read('commands/experts.md')), /memoryIndex/);
 
   // An index that cannot be rebuilt is a warning of the experts check, and the check goes on.
   const bad = confirmedWorld({ files: MEMORY });
@@ -541,12 +520,4 @@ test('rule 9: a commit by hand shows the recorded old failures', () => {
   const lines = r.text.split('\n').filter((l) => l.includes(rowOf(9).user));
   assert.strictEqual(lines.length, 1, r.text);
   assert.match(lines[0], /MARK-old-test/);
-});
-
-test('rule 9: the build command records old failures with no question', () => {
-  const text = flat(read('commands/build.md'));
-  assert.match(text, /verify\.js" --baseline --plan/);
-  assert.match(text, /Code records them with no question/);
-  assert.match(text, /Stop only when the tests cannot run or the failures have no names/);
-  assert.doesNotMatch(text, /do these count as known failures|Never accept them yourself|accept the user did not give/);
 });

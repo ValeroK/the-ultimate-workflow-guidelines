@@ -83,25 +83,3 @@ test('plan experts: the synthesis answer names them, no select agent starts, and
   assert.match(synthesis.prompt, /Applies when/);
   assert.ok(synthesis.schema.required.includes('experts'));
 });
-
-test('plan experts: a name the synthesis made up is ignored, and an already selected expert stays (add-only)', async () => {
-  const args = { feature: 'x', available: AVAILABLE, experts: ['quality'], expertsDir: '/plugin/experts', skills: {} };
-  const { result } = await plan(args, responder({ experts: [{ name: 'nobody', why: 'x' }] }));
-  assert.deepStrictEqual(result.expertLane.selected, ['quality']);
-  assert.deepStrictEqual(result.expertLane.ignoredUnknown, ['nobody']);
-});
-
-test('plan experts: with the lane skipped, the synthesis is not asked for experts', async () => {
-  const { result, calls } = await plan({ feature: 'x' }, responder());
-  assert.match(result.expertLane.skipped, /args\.available/);
-  const synthesis = calls.find((c) => c.label === 'synthesise');
-  assert.ok(!synthesis.schema.required.includes('experts'));
-  assert.doesNotMatch(synthesis.prompt, /Available experts/);
-});
-
-test('plan experts: a synthesis answer with no experts field selects nobody and breaks nothing', async () => {
-  const args = { feature: 'x', available: AVAILABLE, experts: ['quality'], expertsDir: '/plugin/experts', skills: {} };
-  const { result, calls } = await plan(args, responder());
-  assert.deepStrictEqual(result.expertLane.selected, ['quality']);
-  assert.ok(!labels(calls).includes('select-experts'));
-});

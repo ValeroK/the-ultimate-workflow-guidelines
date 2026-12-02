@@ -191,28 +191,23 @@ if (!draft) {
 
 log(`Draft written (${draft.expectedTestNames ? draft.expectedTestNames.length : 0} named tests); attacking from ${angles.length} angles`)
 
-// Domain experts that take part in testing add the cases their domain needs. They are the
-// experts the plan selected (args.experts); no question is asked here, because selection
-// already happened. Their cases are put in by this script under the card each names, and the critics
-// never see them, so they cannot be anchored by them. The merge sees them, to dedupe the critics' gaps.
+// Only the experts marked `always: [tests]` (the quality expert) add cases here: no other expert's tests cases caught
+// anything. Their cases are put in by this script under the card each names, and the critics never see them, so
+// they cannot be anchored by them. The merge sees them, to dedupe the critics' gaps.
 const availableExperts = (args && args.available) || []
-const selectedExperts = asList(args && args.experts)
+const testing = (available) => available.filter((e) => Array.isArray(e.always) && e.always.includes('tests') && e.stages.includes('tests'))
 let expertLane
 const expertParts = []
 if (!args || args.available === undefined || args.available === null) {
   expertLane = { stage: 'tests', skipped: 'args.available was not passed, so domain experts were not considered. Run "node experts/experts.js list" and pass it.' }
 } else if (!wellFormedAvailable(availableExperts)) {
   expertLane = { stage: 'tests', skipped: 'args.available is not the output of experts/experts.js list, so domain experts were not considered.' }
-} else if (availableExperts.length > 0 && selectedExperts.length > 0 && !args.expertsDir) {
+} else if (testing(availableExperts).length > 0 && !args.expertsDir) {
   expertLane = { stage: 'tests', skipped: 'args.expertsDir was not passed, so experts could not be pointed at their references.' }
-} else if (availableExperts.length > 0 && selectedExperts.length > 0 && (!args.skills || typeof args.skills !== 'object' || Array.isArray(args.skills))) {
+} else if (testing(availableExperts).length > 0 && (!args.skills || typeof args.skills !== 'object' || Array.isArray(args.skills))) {
   expertLane = { stage: 'tests', skipped: 'args.skills was not passed, so the experts would have run without their skills. Run "node experts/experts.js skills --stage tests --plan <plan file>" and pass its JSON unchanged.' }
 } else {
-  // An expert whose agent file says `always: [tests]` joins here whether or not the plan selected
-  // it: every test plan is about tests. It is added to the selection, so the record says it ran.
-  const forced = availableExperts.filter((e) => Array.isArray(e.always) && e.always.includes('tests') && !selectedExperts.includes(e.name)).map((e) => e.name)
-  const selectedHere = [...selectedExperts, ...forced]
-  const taking = takingPart(availableExperts, selectedHere, 'tests')
+  const taking = testing(availableExperts)
   // @shared protocol-text
   // @shared read-first
   // @shared skills-for
@@ -261,10 +256,9 @@ Add only cases that the draft does not already cover and that your domain says m
   expertLane = {
     stage: 'tests',
     available: availableExperts.map((e) => e.name),
-    selected: selectedHere,
+    selected: taking.map((e) => e.name),
     ran,
     failed,
-    added: forced,
     casesAdded,
     skillsLoaded: Object.fromEntries(taking.map((e) => [e.name, skillsFor(e.name).map((x) => x.name)])),
   }

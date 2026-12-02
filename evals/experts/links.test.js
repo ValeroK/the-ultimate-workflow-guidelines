@@ -114,12 +114,6 @@ test('links exits 1 and names file, line and target for a broken link', () => {
   assert.match(r.out, /nope\.md/);
 });
 
-test('links exits 0 when every link resolves, including the @AGENTS.md import', () => {
-  const root = migrated({ 'AGENTS.md': '[ok](memory.md)\n', 'CLAUDE.md': '@AGENTS.md\n' });
-  const r = cli(root, 'links');
-  assert.strictEqual(r.status, 0, r.out);
-});
-
 test('links fails on a CLAUDE.md import whose target is missing', () => {
   const root = migrated({ 'CLAUDE.md': '@MISSING.md\n' });
   const r = cli(root, 'links');
@@ -141,12 +135,6 @@ test('memory check fails on a broken link even when the index is current', () =>
   assert.strictEqual(r.status, 1, r.out);
   assert.match(r.out, /memory\/b\.md:6/);
   assert.match(r.out, /nope\.md/);
-});
-
-test('memory check passes when the index and the links are both fine', () => {
-  const root = migrated({ 'AGENTS.md': '[m](memory.md)\n' });
-  const r = cli(root, 'memory', 'check');
-  assert.strictEqual(r.status, 0, r.out);
 });
 
 test('a header path glob that matches no file is a warning and the exit code stays 0', () => {

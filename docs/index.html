@@ -169,23 +169,23 @@
           each expert chosen adds constraints, risks and questions to the plan
           YOU confirm the plan, expert input included (larger work)
              |
-/tests    the same experts, plus quality (it always joins), add the test cases
-          their domain needs
+/tests    the quality expert adds the test cases the plan needs
           code confirms the tests; you get only big questions
              |
 /build    the implementer treats the expert input as requirements, and gets the
           developer and quality briefs on every build (how to write, never what to
           build), with the shared skills the plan's files call for
              |
-commit    with the gates on, refused until /ultimate-workflow:experts has run:
-            the question is asked again against the real diff (it can only ADD experts)
+commit    with the gates on, refused until a review of these exact changes is on record
+          (/ultimate-workflow:review, or /ultimate-workflow:experts after a later fix):
+            code picks the experts from the changed files alone
             each expert reviews the diff, and checks it against what it required in the plan
             a high-confidence, high-severity finding blocks until repaired, or YOU dismiss it
             any change after the review makes the evidence stale, so it runs again</pre>
 
 <p>Ask for an order lookup route and the plan comes back with a security section: support staff are not let through, as the invoice route does, because an order carries a shipping address. Ask for a button colour and no expert is involved. If the code later copies the invoice route&rsquo;s admin bypass, the review names it as a requirement the code does not honour, and a blocking finding of that kind keeps the commit refused until it is repaired or you say to leave it open.</p>
 
-<p><strong>Code decides</strong> which experts exist, that the answer can only add, that an expert actually ran, and whether the commit is allowed. <strong>A model decides</strong> which experts apply, what they advise, and what the review finds. The gate guarantees the question is asked. It cannot guarantee the answer is right.</p>
+<p><strong>Code decides</strong> which experts exist, which experts review a diff (from its files), that an expert actually ran, and whether the commit is allowed. <strong>A model decides</strong> which experts give input to the plan, what they advise, and what the review finds. The gate guarantees the question is asked. It cannot guarantee the answer is right.</p>
 
 <p>Adding an expert is one agent file, one reference file per stage, and an examples file. Nothing else is edited. The recipe is <a href="adding-an-expert.md">adding an expert</a>; how to judge one before you trust it is <a href="what-a-good-expert-looks-like.md">what a good expert looks like</a>. Nine experts ship: architect, softarch, developer, devops, quality, security, frontend, genai and data. Each can use shared skills (fifty of them: language pitfalls, failure handling, principles, test craft, AWS services, Terraform and pipelines, accessibility and devices, model calls and agents, alarms and telemetry, web performance, personal data) that code picks from the diff or the plan and pastes into its prompt.</p>
 
@@ -330,7 +330,7 @@ commit    with the gates on, refused until /ultimate-workflow:experts has run:
 
 <div class="card">
   <h3>rules/*.mdc</h3>
-  <p><strong>Cursor's entry point, and its retrieval mechanism.</strong> One thin <code>alwaysApply: true</code> rule, which is Cursor's equivalent of <code>CLAUDE.md</code>, plus a set of <code>alwaysApply: false</code> rules Cursor selects on its own by description. Those on-demand rules are how <code>memory/</code> is reachable at all on Cursor, which does not follow a pointer list the way Claude Code does. <em>Why we need it:</em> Cursor does not auto-load <code>CLAUDE.md</code>.</p>
+  <p><strong>Cursor's entry point, and its retrieval mechanism.</strong> One thin <code>alwaysApply: true</code> rule, which is Cursor's equivalent of <code>CLAUDE.md</code>. It carries the workflow, never this repository's own rules or memory, because it loads in every user's project. <em>Why we need it:</em> Cursor does not auto-load <code>CLAUDE.md</code>.</p>
 </div>
 
 <div class="card">

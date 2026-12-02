@@ -3,7 +3,7 @@
 Status: draft, not confirmed. Sources:
 - [test-inventory.md](test-inventory.md), the classification of all 2,414 tests;
 - the headless-mode answers from the Claude Code docs (2026-12-01);
-- real Run 2a on 5.6.0 (2026-12-01, `/home/kv/uw-testrun/scrapper-tool-run2`).
+- real Run 2a on 5.6.0 (2026-12-01, `~/uw-testrun/scrapper-tool-run2`).
 
 ## Why
 
@@ -76,6 +76,15 @@ No holds rule changes except where a decision below says so. The tests that guar
 2. **Cleanup: all of it.** Remove about 280 tests, split `holds-finish` and `holds-loop`, and have whole-run tests check outcomes, not step labels. The 20 rule-guarding tests stay.
 3. **Smoke run on Sonnet, before each real run and each release commit.** About 100–250k tokens each.
 4. **One batch for everything:** 5.6.1 (the confirm fix, plus a stale-target guard), the old-failure change, report noise, audit, host recordings, host simulator, real-plan fixtures, smoke run and cleanup. One experts check per commit, then one real run.
+
+## Simplification (the user, 2026-12-01, later; replaces decisions 1, 3 and part of 4)
+
+"This plugin should be simple and straightforward." Use Claude Code's defaults:
+
+1. **Confirmation:** the plan dialog's approval is the confirmation, and one ExitPlanMode hook records it, naming `PLAN-<title>.md` from the dialog's plan. Removed: the folder question, the target file and its guard, and the fallback confirm command.
+2. **Where a run works:** always a worktree under `.claude/worktrees/`. The "this folder" mode is removed.
+3. **Old failures:** whatever fails on the base tree at run start, before the run changes anything, is old. Removed: the word list and the plan-time list. Rule 9 becomes one sentence.
+4. **Tests:** keep the real recordings (`evals/host/`), a small audit script, the real-plan fixtures and the cleanup of about 280 tests. Removed: the host simulator, the misbehaving fake agents and the smoke run.
 
 ## Open questions
 

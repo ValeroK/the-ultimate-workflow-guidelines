@@ -1,0 +1,32 @@
+[
+ {
+  "card": "zerocents",
+  "round": 1,
+  "kind": "unproven",
+  "text": "test_awkward_marker_input_is_no_price: the current code already returns None for these inputs; the plan pins that result (no price from junk), so it can only fail once the new rewrite wrongly fabricates a price."
+ },
+ {
+  "card": "zerocents",
+  "round": 1,
+  "kind": "unproven",
+  "text": "test_contradicting_separator_with_marker_is_no_price: 1.299,- with decimal_sep=\".\" already returns None today; the plan pins that exact None, so no assertion can fail before the rewrite exists."
+ },
+ {
+  "card": "zerocents",
+  "round": 1,
+  "kind": "unproven",
+  "text": "test_out_of_scope_marker_form_never_raises: the plan leaves the result of 1.299.- open (None or Decimal), so the only assertion is no-raise, which holds already; it guards the new code against raising."
+ },
+ {
+  "card": "zerocents",
+  "round": 1,
+  "kind": "unproven",
+  "text": "test_unparseable_input_returns_none: the new rows .-, ,- and -- already return None; the plan marks them pinned (existing behaviour kept), so they fail only if the rewrite is wrongly unanchored or lacks the digit lookbehind."
+ },
+ {
+  "card": "zerocents",
+  "round": 1,
+  "kind": "unproven",
+  "text": "test_a_bare_separator_is_not_a_number: parse_price(\".-\") is None already holds; the plan marks it pinned, so it fails only if the rewrite turns a bare marker into a price."
+ }
+]

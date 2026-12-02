@@ -55,7 +55,7 @@ const staysRed = (agent, files) => {
   const changed = agent.edit(files);
   return { green: false, filesChanged: changed, failureOutput: 'still failing', summary: 'red' };
 };
-const finishedNotice = (s) => (s.world.finishLast(), s.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'finished').pop());
+const finishedReport = (s) => s.main.read(s.world.finishLast().report);
 function finishRun(world, result) {
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result }));
   const r = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
@@ -156,7 +156,7 @@ test('a file name that holds shell text runs nothing in any command of the run',
   const markers = () => allFiles(s.world.root).map((f) => path.basename(f)).filter((f) => /^(CLAIMED|TICKED|HELD|BLOCKED)$/.test(f));
   assert.deepStrictEqual(markers(), []);
 
-  // The finished notice with a held edit of such a name.
+  // The report with a held edit of such a name.
   const t = setup({ files: GREEN_FILES });
   const stopped = await go(t, {
     findings: { correctness: [finding('a fault')] },
@@ -164,32 +164,7 @@ test('a file name that holds shell text runs nothing in any command of the run',
   });
   assert.deepStrictEqual(stopped.result.uncommittedEdits, [held], stopped.result.summary);
   assert.deepStrictEqual(allFiles(t.world.root).map((f) => path.basename(f)).filter((f) => f === 'HELD'), []);
-  assert.ok(finishedNotice(t).action.includes(held), finishedNotice(t).action);
-});
-
-test('the desktop notice passes its title and body as data, never inside a script text', () => {
-  const title = 'ultimate-workflow f: run finished';
-  const body = 'held x’);calc;#.js and y\'); do shell script "id';
-  for (const platform of ['win32', 'darwin', 'linux']) {
-    const calls = [];
-    const spawn = (command, args, options) => {
-      calls.push({ command, args, options });
-      return { status: 0 };
-    };
-    assert.strictEqual(autopilot.desktopNotify(title, body, { platform, spawn }), 'sent');
-    const [{ args, options }] = calls;
-    const sent = body.replace(/"/g, ' ');
-    if (platform === 'win32') {
-      assert.ok(args.every((a) => !a.includes('calc') && !a.includes('run finished')), args.join('\n'));
-      assert.deepStrictEqual([options.env.UW_NOTIFY_TITLE, options.env.UW_NOTIFY_BODY], [title, sent]);
-      assert.match(args[args.length - 1], /CreateTextNode\(\$env:UW_NOTIFY_TITLE\)[\s\S]*CreateTextNode\(\$env:UW_NOTIFY_BODY\)/);
-    } else if (platform === 'darwin') {
-      const scripts = args.filter((a, i) => args[i - 1] === '-e');
-      assert.ok(scripts.length > 0 && scripts.every((a) => !a.includes('calc') && !a.includes('run finished')), scripts.join('\n'));
-      assert.deepStrictEqual(args.slice(-2), [title, sent]);
-    // PLAN-run-faults.md, card 10: for notify-send the text comes after `--`, so it is never read as an option.
-    } else assert.deepStrictEqual(args, ['--', title, sent]);
-  }
+  assert.ok(finishedReport(t).includes(held), finishedReport(t));
 });
 
 // ---- an answer around a fix that cannot be used ----
@@ -244,7 +219,7 @@ for (const [name, files, options, edited] of [
       assert.ok(done.labels().includes(`${name}:commit`) && done.labels().includes(`${name}:tree-hold`), done.labels().join(' '));
       assert.deepStrictEqual(done.result.uncommittedEdits, [edited], done.result.summary);
       assert.match(done.result.reviewedText, new RegExp(`NOT READY TO MERGE[^)]*${edited}`), done.result.reviewedText);
-      assert.match(finishedNotice(s).action, /^do not merge yet/);
+      assert.match(finishedReport(s), /^\*\*Do not merge this branch yet\.\*\*/m);
       if (fails && name === 'full-suite') assert.match(String(done.result.stopped), /could not be (recorded as uncommitted|committed)/);
     }
   });
@@ -343,12 +318,12 @@ test('a folder entry of volatile_paths covers a file two levels down: start, com
 
 // ---- resume, drop and parks ----
 
-const TWO_CARDS = [{ name: 'a', paths: ['src/a.js', 'src/held.js', 'demo:src/**'] }, { name: 'b', paths: ['src/b.js'] }];
+const TWO_CARDS = [{ name: 'a', paths: ['src/a.js', 'src/held.js', 'demo/src/**'] }, { name: 'b', paths: ['src/b.js'] }];
 function parked({ demo = false } = {}) {
   const world = h.createWorld({ files: GREEN_FILES });
   if (demo) world.addRepo('demo', { 'src/d.js': source(1), 'test/base.test.js': "require('node:test')('base', () => {});\n" });
   const cards = demo ? TWO_CARDS : [{ name: 'a', paths: ['src/a.js', 'src/held.js'] }, TWO_CARDS[1]];
-  world.main.write(world.planFile, h.planText({ front: { ...FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node --test' } : {}) }, cards }));
+  world.main.write(world.planFile, h.planText({ front: { ...FRONT, ...(demo ? { 'test_command@demo': 'node --test' } : {}) }, cards }));
   world.confirm();
   world.main.commit('the confirmed plan');
   world.start();
@@ -364,15 +339,13 @@ const unpark = (s) => s.world.cli(['unpark', '--plan', 'PLAN-f.md', '--card', 'a
 // These sessions work in the main checkout, which is not proven to be the run's own folder (rule 7).
 test('every resume in the main checkout refuses uncommitted work and names the files', () => {
   for (const flags of [{ resume: true }, { resumeCard: 'a' }]) {
-    const s = parked({ demo: true });
+    const s = parked();
     s.main.write('src/b.js', source('"the edit of a fix whose answer never came"'));
-    s.demo.write('src/d.js', source(9));
     const plan = s.main.read('PLAN-f.md');
     const r = s.world.start({ ...flags, refused: true });
-    assert.deepStrictEqual([r.json.ok, r.json.needs, r.json.files], [false, 'uncommitted', ['src/b.js', 'demo:src/d.js']], said(r));
+    assert.deepStrictEqual([r.json.ok, r.json.needs, r.json.files], [false, 'uncommitted', ['src/b.js']], said(r));
     assert.strictEqual(s.main.read('PLAN-f.md'), plan);
     s.main.git('checkout', '-q', 'HEAD', '--', 'src/b.js');
-    s.demo.git('checkout', '-q', 'HEAD', '--', 'src/d.js');
     s.world.start(flags);
   }
 });
@@ -396,24 +369,13 @@ function rewritePark(repo, change) {
 }
 const withoutRecord = (m) => m.split('\n').filter((l) => !/^Parked-/.test(l)).join('\n');
 
-test('a park that 5.2.x made in two repositories comes back: the same card and the same reason', () => {
+test('a park with no record of its repositories is refused, and nothing comes back in any repository', () => {
   const s = parked({ demo: true });
   rewritePark(s.main, withoutRecord);
   const r = unpark(s);
-  assert.ok(r.json && r.json.ok === true, said(r));
-  assert.deepStrictEqual([r.json.repos, s.main.read('src/held.js'), s.demo.read('src/held.js')], [['demo'], source(2), source(2)]);
-});
-
-test('a park with no record is refused when the other branch holds another reason or another card, with the manual steps', () => {
-  for (const change of [(m) => m.replace('held for the test', 'an older reason'), (m) => m.replace('card a (', 'card a-2 (')]) {
-    const s = parked({ demo: true });
-    rewritePark(s.main, withoutRecord);
-    rewritePark(s.demo, change);
-    const r = unpark(s);
-    assert.deepStrictEqual([r.json.ok, r.json.needs], [false, 'held-branch'], said(r));
-    for (const part of [/records no repositories/, /demo/, /git diff --binary uw\/parked\/f\/a\^ uw\/parked\/f\/a \| git apply --3way/, /drop-card/]) assert.match(r.json.reason, part);
-    assert.ok(!s.main.exists('src/held.js') && !s.demo.exists('src/held.js'), 'nothing came back');
-  }
+  assert.deepStrictEqual([r.json.ok, r.json.needs], [false, 'held-branch'], said(r));
+  assert.match(r.json.reason, /records no repositories/);
+  assert.ok(!s.main.exists('src/held.js') && !s.demo.exists('src/held.js'), 'nothing came back');
 });
 
 // ---- the setup command ----

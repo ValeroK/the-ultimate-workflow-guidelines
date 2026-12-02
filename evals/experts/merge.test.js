@@ -142,7 +142,7 @@ test('T3 an unresolved conflict, or edits not yet staged, fall back to the whole
   assert.ok(u.files.includes('src/f2.js'), 'worktree differs from the index: everything is reviewed');
 });
 
-test('T6 a changed-only recheck is refused while a merge is being committed', () => {
+test('T6 a changed-only review is refused while a merge is being committed', () => {
   const dir = mergeRepo({ conflict: true });
   resolve(dir);
   const p = withoutIdentity(() => experts.prepare(dir, 'working', PLUGIN, { delta: true }));
@@ -239,20 +239,11 @@ test('T8 a run that rewrote a tracked file names it and prints the line to add; 
   assert.match(more.stdout, /volatile_paths: data\/\*\.db, timings\.json/, 'the line to add keeps what is already listed');
 });
 
-test('T9 the stale-evidence refusals carry the volatile_paths hint; the never-checked one does not', () => {
-  const stale = { hash: 'h2', recheck: { hash: 'h1', final: [] }, records: {}, planExperts: [], available: ['security'] };
+test('T9 the stale-evidence refusals carry the volatile_paths hint; the never-reviewed one does not', () => {
+  const stale = { hash: 'h2', required: ['security'], records: { security: 'h1' }, available: ['security'] };
   assert.match(gates.commitGate(stale).reason, /volatile_paths/);
-  assert.match(gates.commitGate(stale).reason, /have not been re-checked against these changes/);
-  assert.doesNotMatch(gates.commitGate({ ...stale, recheck: null }).reason, /volatile_paths/);
+  assert.match(gates.commitGate(stale).reason, /no review from security covers these changes/);
+  assert.doesNotMatch(gates.commitGate({ ...stale, records: {} }).reason, /volatile_paths/);
   const moved = gates.commitGate({ run: true, skip: 'x', tests: { command: 'node full.js', script: '', hash: 'h2', record: { mode: 'full', passed: true, fingerprint: 'h1' } } });
   assert.match(moved.reason, /volatile_paths/);
-});
-
-test('T10 the docs and the changelog describe merges and the hint', () => {
-  const gatesDoc = fs.readFileSync(path.join(ROOT, 'docs', 'gates.md'), 'utf8');
-  assert.match(gatesDoc, /^### Merges \(4\.2\.1\)$/m);
-  assert.match(gatesDoc, /combined diff/);
-  const log = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
-  assert.match(log, /^## \[4\.2\.1\]/m);
-  assert.match(log, /merge/i);
 });

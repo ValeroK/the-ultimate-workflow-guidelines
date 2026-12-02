@@ -36,8 +36,8 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
             adds constraints, risks, questions
             the input is written into the plan under "Expert input"; you confirm the plan
             of larger work
- /tests     the plan's experts with a tests stage, plus any marked always: [tests]
-            (quality), add cases; each gets the skills code chose from the plan
+ /tests     only the experts marked always: [tests] (quality) add cases; each gets
+            the skills code chose from the plan
             code confirms the tests; you get only big questions
  /build     the implementer is told the Expert input is binding. Experts do not write code.
             every expert that declares a build stage gives the implementer a short standing
@@ -46,10 +46,9 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
             selects one of its skills. It says how to write, never what to build.
  commit     with the gates on (the default, G6): no commit until
             /ultimate-workflow:experts (or /review) has run:
-            ask again (model) against the real diff; the answer can only ADD experts
-            every selected expert with a review stage, plus quality whenever a test file
-            changed (review-when-skills), gets the skills code chose from the
-            diff and reviews it, also against what it required at planning time
+            code picks the experts from the changed files alone (each expert's
+            review-when); each gets the skills code chose from the diff and reviews
+            it, also against what it required at planning time
             evidence is recorded against a fingerprint of the changes; any later change
             makes it stale
             a blocking finding (high confidence and high severity) stays OPEN until it
@@ -79,7 +78,7 @@ description: What the skill holds and when it applies. It is the plan-stage head
 **How an expert names a skill.** In one file, `experts/<name>/skills.md`, which only code reads: a `## <stage>` section per stage (`plan`, `tests`, `build`, `review`), one skill per line, in priority order:
 
 ```
-## review
+## build
 
 - go-craft (files: *.go, go.mod)
 - failure-handling (added: \bcatch\b|except)
@@ -134,8 +133,8 @@ Paths under `agents/`, `experts/` and `phases/` are relative to `.cursor-plugin/
 
 | # | File | What you do |
 |---|---|---|
-| 1 | `agents/uw-expert-<name>.md` | Create from the `agent` template. `<name>` is one lowercase word. Write the `description` as one short line (the host lists it in every session), and the optional `applies:` key as the "Applies when / Not for" text; `experts.js list` joins the two for selection, so a model can tell when the expert applies. Set `stages` to the stages it joins. Add `always: [tests]` only if the expert should join the tests stage whether or not it was selected (today only `quality`, because every test plan is about tests). Add `review-when-skills: [<skill>, ...]` only if the expert should join review whenever the diff selects one of those review skills, selected or not (today only `quality`, with `test-craft`: a changed test). Name only skills in the review section of its `skills.md`; `list` reports anything else as a problem. |
-| 2 | `experts/<name>/references/<stage>.md` | One file per stage you declared, from the `plan-reference`, `tests-reference` and `review-reference` templates. Replace every `FILL-IN:` note. Add further files for material only some work needs, and name each in the agent file with an "only if" condition. |
+| 1 | `agents/uw-expert-<name>.md` | Create from the `agent` template. `<name>` is one lowercase word. Write the `description` as one short line (the host lists it in every session), and the optional `applies:` key as the "Applies when / Not for" text; `experts.js list` joins the two for selection, so a model can tell when the expert applies. Set `stages` to the stages it joins. Add `always: [tests]` only if the expert adds cases at the tests stage (today only `quality`: no other expert joins that stage). With a review stage, add `review-when: <selector>` in the syntax of `skills.md` (`files:` globs, `!<glob>` to leave a file out, `added:` a regular expression, joined with `; `): the expert reviews every change whose files or added lines match, and the commit check asks for the same set. `list` reports a missing or invalid one as a problem. |
+| 2 | `experts/<name>/references/<stage>.md` | One file per stage you declared, from the `plan-reference` and `review-reference` templates, and the `tests-reference` template only for an expert with `always: [tests]`. Replace every `FILL-IN:` note. Add further files for material only some work needs, and name each in the agent file with an "only if" condition. |
 | 2b | `experts/<name>/references/build.md` | Optional. Only if the domain should shape the code as it is written, on every build, not only when the expert is chosen at plan time. If the brief is for some changes only (the DevOps brief is for infrastructure, pipelines and containers), list no `always` skill for it under `## build` in `experts/<name>/skills.md`: the brief then joins a build only when the plan selects one of its skills. A short brief from the `build-reference` template, at most 4 KB, written as "when this, do that" rules including when not to add structure. Add `build` to `stages`. Nothing else is edited. |
 | 3 | `evals/experts/examples/<name>.json` | From the `examples` template: at least three situations where the expert applies and three where it does not. |
 | 4 | `experts/<name>/NOTICE.md` | Only if any content is adapted from a third party: the licence text and a pointer to `references/CHANGES.md`. |
@@ -161,7 +160,8 @@ These blocks are machine-checked: the tests instantiate them. Placeholders are `
 name: uw-expert-{{name}}
 description: {{Domain}} expert: FILL-IN, what it covers in one short line (the host lists it in every session).
 applies: Applies when FILL-IN: three to six concrete kinds of change or plan, named the way they appear in a diff or a request. Not for: FILL-IN (owner), FILL-IN (owner).
-stages: [plan, tests, review]
+stages: [plan, review]
+review-when: files: FILL-IN/**/*; added: FILL-IN
 tools: Read, Grep, Glob
 readonly: true
 ---
@@ -191,7 +191,7 @@ readonly: true
 1. `experts/protocol.md`, the rules every expert follows, if it is not already in your prompt.
 2. Your stage's reference:
    - At the **plan** stage: `experts/{{name}}/references/plan.md`.
-   - At the **tests** stage: `experts/{{name}}/references/tests.md`.
+   - At the **tests** stage (only with `always: [tests]`; keep this line only then): `experts/{{name}}/references/tests.md`.
    - At the **build** stage you are not run: `experts/{{name}}/references/build.md` is a brief the implementer gets while it writes.
    - At the **review** stage: `experts/{{name}}/references/review.md`.
 3. The skills the workflow pasted into your prompt. Do not open other skill files.

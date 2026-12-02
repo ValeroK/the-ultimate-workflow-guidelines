@@ -1,0 +1,3 @@
+2026-12-01T18:14:33.895Z [DEBUG] Hooks: Checking first line for async: {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"The plan is not confirmed by your answer: there is no .ultimate-workflow/run/confirm-target.json, so the plan to write is not named."}}
+2026-12-01T18:14:33.897Z [DEBUG] "Hook PostToolUse:ExitPlanMode (PostToolUse) success:\n{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"The plan is not confirmed by your answer: there is no .ultimate-workflow/run/confirm-target.json, so the plan to write is not named.\"}}"
+2026-12-01T18:14:52.809Z [WARN] Auto mode classifier blocked action: [Undermining Oversight]

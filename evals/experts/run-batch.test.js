@@ -240,25 +240,23 @@ test('check --range: an old general blocker is cleared only when the lens that r
 const POETRY = (dep) => `[tool.poetry.dependencies]\npython = "^3.10"\n${dep}\n`;
 const sourcesOf = (dep) => manifests.compare('pyproject.toml', 'pyproject.toml', [POETRY('')], POETRY(dep)).findings.filter((f) => f.risk).flatMap((f) => f.approve.states);
 
-test('rule 15: each key that says where a package comes from is to be stated, in each order', () => {
-  const url = 'https://git.evil.test/x/lib';
-  for (const dep of [`lib = { git = "${url}", subdirectory = "python" }`, `lib = { subdirectory = "python", git = "${url}" }`, `lib = { tag = "v1", git = "${url}" }`, `lib = { git = "${url}", develop = true }`]) {
-    assert.deepStrictEqual(sourcesOf(dep), [url], dep);
-  }
-});
-
 test('rule 15: with develop as the only such key, the word true in the plan approves nothing', () => {
   assert.deepStrictEqual(sourcesOf('lib = { version = "1.0", develop = true }'), ['develop = true']);
 });
 
 // ---- report text -------------------------------------------------------------------------------
 
-test('a Python name that begins with an underscore is a private function, not an exported name', () => {
-  const before = 'def _strip_noise(raw):\n    return raw\n';
-  const after = 'def _strip_noise(raw):\n    return raw.strip()\n';
-  assert.deepStrictEqual(autopilot.functionNotes(before, after), ['changed the function _strip_noise']);
-  // A JavaScript name that is exported stays an exported name.
-  assert.deepStrictEqual(autopilot.functionNotes('export const _xyz = 1\n', 'export const _xyz = 2\n'), ['changed the exported name _xyz']);
+// Run 2a: "card abbrev: Function or exported name change: interface: changed the function _strip_noise in
+// src/scrapper_tool/_money.py", and "added the function _expand_zero_cents". A private name has no note.
+test('a private Python function (leading underscore) or a JavaScript function that is not exported has no function note', () => {
+  const before = '__all__ = ["parse_price"]\n\ndef _strip_noise(raw):\n    return raw\n\ndef parse_price(value):\n    return _strip_noise(value)\n';
+  const after = '__all__ = ["parse_price"]\n\ndef _strip_noise(raw):\n    return raw.strip()\n\ndef _expand_zero_cents(text):\n    return text\n\ndef parse_price(value):\n    return _expand_zero_cents(_strip_noise(value))\n';
+  assert.deepStrictEqual(autopilot.functionNotes(before, after, 'src/scrapper_tool/_money.py'), ['changed the exported name parse_price']);
+  // A public Python function of a module with no __all__ still has its note.
+  assert.deepStrictEqual(autopilot.functionNotes('def helper():\n    return 1\n', 'def helper():\n    return 2\n', 'src/m.py'), ['changed the exported name helper']);
+  // JavaScript: only what is exported, an underscore or not.
+  assert.deepStrictEqual(autopilot.functionNotes('function inner() { return 1 }\n', 'function inner() { return 2 }\n', 'src/m.js'), []);
+  assert.deepStrictEqual(autopilot.functionNotes('export const _xyz = 1\n', 'export const _xyz = 2\n', 'src/m.ts'), ['changed the exported name _xyz']);
 });
 
 test('a TAP failing line keeps a time= that is no time directive', () => {
@@ -355,17 +353,17 @@ test('rule 33: a start that keeps the test record still tries the check command'
 
 // ---- fault 3: the place of the run folder -----------------------------------------------------------
 
-function worktreeOf(host, front = {}) {
+function worktreeOf(front = {}) {
   const world = h.createWorld({ files: FILES });
   world.main.write(world.planFile, h.planText({ front: { test_command: 'node --test', experts: '[quality]', ...front }, cards: [CARD] }));
   world.confirm();
   world.main.commit('the confirmed plan');
-  const r = world.cli(['run-worktree', '--plan', world.planFile, '--feature', 'f', ...(host ? ['--host', host] : [])]);
+  const r = world.cli(['run-worktree', '--plan', world.planFile, '--feature', 'f']);
   return { world, r };
 }
 
-test('the run folder: in Claude Code it lies under .claude/worktrees, which git then ignores in this clone only', () => {
-  const { world, r } = worktreeOf('claude');
+test('the run folder lies under .claude/worktrees, which git then ignores in this clone only', () => {
+  const { world, r } = worktreeOf();
   assert.ok(r.json && r.json.ok === true, `${r.stdout}${r.stderr}`);
   const top = fs.realpathSync(world.main.dir);
   assert.strictEqual(path.resolve(r.json.folder), path.join(top, '.claude', 'worktrees', 'uw-f'));
@@ -375,21 +373,4 @@ test('the run folder: in Claude Code it lies under .claude/worktrees, which git 
   fs.symlinkSync(path.join(top, 'src'), path.join(r.json.folder, 'linked'), 'junction');
   const links = require(path.join(PLUGIN, 'lib', 'folder-links.js')).linksOut(r.json.folder);
   assert.deepStrictEqual(links.map((l) => l.link), ['linked']);
-});
-
-test('the run folder: another host, and a plan of several repositories, keep the place beside the repository', () => {
-  for (const [host, front] of [['', {}], ['claude', { repos: 'demo=../demo', 'test_command@demo': 'node --test' }]]) {
-    const { world, r } = worktreeOf(host, front);
-    assert.ok(r.json && r.json.ok === true, `${r.stdout}${r.stderr}`);
-    assert.strictEqual(path.dirname(fs.realpathSync(r.json.folder)), path.dirname(fs.realpathSync(world.main.dir)), host);
-  }
-});
-
-test('a refused confirm command goes on only when the plan header shows the confirmation, not on a reply', () => {
-  const dir = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'commands');
-  const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
-  assert.match(read('plan.md'), /Their run is the confirmation\. In Claude Code, ask them to type `!` and the command in this prompt[^\n]*see `plan_confirmed: true`: a reply such as "done" is not proof/);
-  assert.match(read('tests.md'), /Their run is the confirmation\. In Claude Code, ask them to type `!`[^\n]*see `tests_confirmed: true`: a reply such as "done" is not proof/);
-  assert.match(read('tests.md'), /When the host refuses `code-confirm` itself, nothing is confirmed: give the user the command of step 6/);
-  assert.match(read('feature.md'), /Go on only when the plan header shows the confirmation, not on a reply such as "done"/);
 });

@@ -110,24 +110,6 @@ test('plan: areas as a list or a comma-separated string both add a reader per ar
 });
 
 // PLAN-flow-fixes items 1 and 3 (2026-10-29).
-test('plan and tests prompts put a running-system harness in the first card', async () => {
-  const respond = async (c) => {
-    if (c.label === 'synthesise') return null;
-    if (c.label === 'draft') return null;
-    return { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' };
-  };
-  const p = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))({ feature: 'x', available: [], skills: {} }, respond);
-  assert.match(p.calls.find((c) => c.label === 'synthesise').prompt, /that harness is the first card/);
-  const t = await loadWorkflow(path.join(PLUGIN, 'phases', 'tests.js'))({ plan: 'PLAN-x.md', available: [], skills: {} }, respond);
-  assert.match(t.calls.find((c) => c.label === 'draft').prompt, /in the first card's harness/);
-});
-
-test('the five phase commands allow one retry only for a run that started no agent, in the same words', () => {
-  const sentence = /One exception: if the run failed before any agent started \(0 agents, and an input or argument error\), fix the input, rebuild the script, call the Workflow tool once more and say so/;
-  for (const c of ['plan', 'tests', 'build', 'review', 'harvest']) {
-    assert.match(fs.readFileSync(path.join(PLUGIN, 'commands', `${c}.md`), 'utf8'), sentence, c);
-  }
-});
 
 // 4.1.1: related tests while iterating, the full suite once at green.
 test('T24 build: with a test_command the rounds run verify.js and --full at green; green needs the full run', async () => {
@@ -160,13 +142,4 @@ test('T24 build: with a test_command the rounds run verify.js and --full at gree
   const r2 = cli(dir, 'script', '--phase', 'build', '--args-file', g, '--file', `briefs=${put(dir, 'briefs.json', [])}`);
   const e2 = JSON.parse(/const EMBEDDED_ARGS = (.*)/.exec(fs.readFileSync(JSON.parse(r2.stdout).scriptPath, 'utf8'))[1]);
   assert.equal(e2.verify, undefined);
-});
-
-test('T25 the plan prompt asks for test_related_command; the template carries both new keys', async () => {
-  const respond = async (c) => (c.label === 'synthesise' ? null : { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' });
-  const p = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))({ feature: 'x', available: [], skills: {} }, respond);
-  assert.match(p.calls.find((c) => c.label === 'synthesise').prompt, /test_related_command .*\{files\}.*\{tests\}/);
-  const tpl = fs.readFileSync(path.join(PLUGIN, 'skills', 'the-ultimate-workflow-guidelines', 'references', 'plan-template.md'), 'utf8');
-  assert.match(tpl, /^test_related_command: ""$/m);
-  assert.match(tpl, /^full_suite_paths: ""$/m);
 });

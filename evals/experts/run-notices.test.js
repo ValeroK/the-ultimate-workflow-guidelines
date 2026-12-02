@@ -1,9 +1,8 @@
 'use strict';
 
-// PLAN-run-faults.md, card 10 (goals G3, G4 and G6): the notices of a run. In-process tests give notify a recording
-// sender or spawn function. The tests that start the product as separate processes remove ULTIMATE_WORKFLOW_NOTIFY and
-// load lib/notify-recorder.js into every child process, so no call reaches a real notifier. They count the calls in the
-// recorder's log; the `desktop` field of notifications.jsonl is not proof of a send.
+// PLAN-run-faults.md, card 10 (goals G3, G4 and G6): a held decision and each stop of a run reach the report, with the
+// command that acts on it (5.7.0: the plugin sends no notice of its own; the host says when the session waits). Then the
+// run's shell commands, which take names with shell syntax as literal text.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -12,11 +11,8 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const h = require('./lib/run-harness.js');
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
-const autopilot = require('../../.cursor-plugin/ultimate-workflow/experts/autopilot.js');
 
-const RECORDER = path.join(__dirname, 'lib', 'notify-recorder.js');
 const RUN = path.join(h.PLUGIN, 'phases', 'run.js');
-const STOP_NEXT = 'Next: read the report, then /ultimate-workflow:feature --resume';
 
 const source = (value) => `module.exports = ${value};\n`;
 const testOf = (name, value) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name} is ${value}', () => assert.strictEqual(require('../src/${name}.js'), ${value}));\n`;
@@ -41,19 +37,6 @@ const fixes = (agent, files, extra = {}) => {
   return h.built(agent.verify({ targeted: 'node --test' }), changed, extra);
 };
 const refuseCommits = (agent) => fs.writeFileSync(path.join(agent.world.main.dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho refused by the hook >&2\nexit 1\n', { mode: 0o755 });
-
-/** From here on every child process of the world has the recorder, and notices are on. Proven before the product runs. */
-function record(world, mode = '') {
-  const log = path.join(world.root, 'notifier.log');
-  Object.assign(world.env, { NODE_OPTIONS: `--require "${h.fwd(RECORDER)}"`, UW_NOTIFY_LOG: log, UW_NOTIFY_MODE: mode });
-  delete world.env.ULTIMATE_WORKFLOW_NOTIFY;
-  const probe = world.sh('node -p "require(\'child_process\').uwNotifyRecorder === true"');
-  assert.strictEqual(probe.stdout.trim(), 'true', `the recorder is not loaded in a child process: ${probe.stdout}${probe.stderr}`);
-  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
-    .map((c) => ({ ...c, title: c.title !== undefined ? c.title : c.args[c.args.length - 2], body: c.body !== undefined ? c.body : c.args[c.args.length - 1] }));
-  const of = (kind) => calls().filter((c) => c.title.endsWith(kind === 'finished' ? ' run finished' : ` ${kind}`));
-  return { calls, of };
-}
 
 function setup({ files = FILES, cards = [CARD] } = {}) {
   const world = h.createWorld({ files });
@@ -93,238 +76,28 @@ const STOPS = {
 };
 
 for (const [name, row] of Object.entries(STOPS)) {
-  test(`a held decision and each run stop send one desktop notice when they happen: ${name}`, async () => {
+  test(`a held decision and each run stop reach the report with the command that acts on it: ${name}`, async () => {
     const world = setup({ files: row.files || FILES, cards: row.plan || [CARD] });
-    const notices = record(world);
     const started = world.start();
-    const seen = [];
-    const mark = (label) => seen.push({ label, stops: notices.of('stopped').length, held: notices.of('needs-decision').length });
     const done = await world.run(started, models({
       findings: row.findings || {},
       ...(row.cards ? { cards: row.cards } : {}),
-      override: async (agent) => {
-        if (agent.label === 'harvest') mark('harvest');
-        return row.override ? row.override(agent) : undefined;
-      },
-    }), { before: (step) => mark(step.label) });
+      ...(row.override ? { override: row.override } : {}),
+    }));
     const { result } = done;
     assert.match(String(result.stopped), row.reason, result.summary);
     if (row.reach) assert.ok(done.labels().includes(row.reach), done.labels().join(' '));
-    // Every later step of the run already has the one stop call.
-    const later = seen.filter((s) => s.label === 'harvest');
-    if (!row.held) assert.ok(later.length > 0, JSON.stringify(seen.map((s) => s.label)));
-    for (const s of later) assert.strictEqual(s.stops, 1, `at ${s.label}: ${JSON.stringify(notices.calls())}`);
-    assert.strictEqual(notices.of('finished').length, 0, 'the script sends no end notice');
-    world.finish(done.result);
-    const stops = notices.of('stopped');
-    assert.strictEqual(stops.length, 1, JSON.stringify(notices.calls()));
-    assert.match(stops[0].body, row.reason);
-    assert.ok(stops[0].body.includes(STOP_NEXT), `the next command is whole: ${stops[0].body}`);
-    assert.strictEqual(stops[0].title, `ultimate-workflow f: ${row.card ? `card ${row.card} ` : ''}stopped`);
-    const held = notices.of('needs-decision');
-    assert.deepStrictEqual(held.map((c) => c.title), (row.held || []).map((c) => `ultimate-workflow f: card ${c} needs-decision`), JSON.stringify(held));
-    for (const [i, c] of held.entries()) {
-      assert.match(c.body, /needs a decision the plan does not state/);
-      assert.ok(c.body.includes(`Next: /ultimate-workflow:feature --resume ${row.held[i]} --accept`), `the next command is there: ${c.body}`);
+    assert.ok(!done.labels().some((l) => /notify/.test(l)), `no step sends a notice: ${done.labels().join(' ')}`);
+    const report = world.main.read(world.finish(result).report);
+    const stopped = report.split('\n').find((l) => l.startsWith('**The run stopped:**')) || '';
+    assert.match(stopped, row.reason, report);
+    for (const card of row.held || []) {
+      assert.match(report, new RegExp(`^- ${card} \\(needs-decision\\): needs a decision the plan does not state`, 'm'), report);
+      assert.ok(report.includes(`Run: \`/ultimate-workflow:feature --resume ${card} --accept`), `the command of card ${card} is in the report:\n${report}`);
     }
-    if (row.held) assert.strictEqual(seen.find((s) => s.label === 'b:tests-before').held, 1, 'the held notice comes before the next card');
-    assert.strictEqual(notices.of('finished').length, 1, 'the end notice stays');
-    assert.strictEqual(notices.calls().length, stops.length + held.length + 1, JSON.stringify(notices.calls()));
+    assert.ok(!fs.existsSync(path.join(world.main.dir, '.ultimate-workflow', 'run', 'f', 'notifications.md')), 'no notice file');
   });
 }
-
-// ---- which kinds, how often ----
-
-/** In-process: notices on, with a recording sender in place of the operating system program. */
-function inProcess(fn) {
-  const world = h.createWorld({ files: { 'x.txt': 'x\n' } });
-  const saved = process.env.ULTIMATE_WORKFLOW_NOTIFY;
-  delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
-  const sent = [];
-  const send = (kind, extra = {}) => autopilot.notify(world.main.dir, { feature: 'f', kind, reason: `a ${kind} notice`, desktop: (title) => (sent.push(title), 'sent'), ...extra });
-  try {
-    fn({ world, sent, send });
-  } finally {
-    if (saved === undefined) delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
-    else process.env.ULTIMATE_WORKFLOW_NOTIFY = saved;
-  }
-}
-const linesOf = (world, name) => world.main.read(`.ultimate-workflow/run/f/${name}`).split('\n').filter(Boolean);
-
-test('only a held decision, a stop and the end reach the desktop', () => {
-  inProcess(({ sent, send }) => {
-    const DESKTOP = ['needs-decision', 'stopped', 'finished'];
-    const files = autopilot.NOTIFY_KINDS.filter((k) => !DESKTOP.includes(k));
-    // Many file-only events, each of another card, do not use the limit.
-    for (let i = 0; i < 40; i++) for (const kind of files) assert.strictEqual(send(kind, { card: `c${i}` }).desktop, 'file-only', kind);
-    assert.deepStrictEqual(sent, []);
-    for (const kind of DESKTOP) assert.strictEqual(send(kind, { card: kind === 'finished' ? '' : 'late' }).desktop, 'sent', kind);
-    assert.strictEqual(sent.length, 3);
-  });
-});
-
-test('one desktop notice is sent per card and kind across separate processes', () => {
-  const world = setup({ files: GREEN_FILES });
-  const notices = record(world);
-  world.start();
-  const notify = (kind, card) => {
-    const r = world.cli(['notify', '--feature', 'f', '--kind', kind, '--card', card, '--reason', `${kind} of ${card}`]);
-    assert.ok(r.json && r.json.ok === true, `${r.stdout}${r.stderr}`);
-  };
-  notify('needs-decision', 'a');
-  notify('needs-decision', 'a');
-  assert.strictEqual(notices.calls().length, 1, JSON.stringify(notices.calls()));
-  notify('needs-decision', 'b');
-  assert.strictEqual(notices.calls().length, 2);
-  notify('stopped', 'a');
-  assert.strictEqual(notices.calls().length, 3);
-  assert.strictEqual(linesOf(world, 'notifications.md').length, 4, 'every notice is in the file');
-  // A new run can send again.
-  world.start({ resume: true });
-  notify('needs-decision', 'a');
-  assert.strictEqual(notices.calls().length, 4, JSON.stringify(notices.calls()));
-});
-
-test('the limit per run holds and the end notice is still sent', () => {
-  inProcess(({ world, sent, send }) => {
-    const limit = autopilot.NOTIFY_LIMIT;
-    assert.ok(Number.isInteger(limit) && limit > 0, `NOTIFY_LIMIT is exported: ${limit}`);
-    const results = [];
-    for (let i = 0; i < limit + 2; i++) results.push(send(i % 2 ? 'stopped' : 'needs-decision', { card: `c${i}` }).desktop);
-    assert.strictEqual(sent.length, limit);
-    assert.deepStrictEqual(results.slice(limit), ['file-only', 'file-only']);
-    assert.strictEqual(send('finished').desktop, 'sent');
-    assert.strictEqual(sent.length, limit + 1);
-    assert.strictEqual(linesOf(world, 'notifications.md').length, limit + 3);
-  });
-});
-
-test('the off setting silences the new notices and keeps the file', () => {
-  const world = setup({ files: GREEN_FILES });
-  const notices = record(world);
-  world.env.ULTIMATE_WORKFLOW_NOTIFY = 'off';
-  for (const kind of ['needs-decision', 'stopped', 'finished']) {
-    const r = world.cli(['notify', '--feature', 'f', '--kind', kind, '--reason', 'x']);
-    assert.strictEqual(r.json.desktop, 'off', r.stdout);
-  }
-  assert.deepStrictEqual(notices.calls(), []);
-  assert.strictEqual(linesOf(world, 'notifications.md').length, 3);
-});
-
-// ---- a notice that fails ----
-
-test('a notice that fails never changes or hides the stop: notify stays ok and records the failure', () => {
-  inProcess(({ world, send }) => {
-    const spawned = (answer) => (title, body) => autopilot.desktopNotify(title, body, { platform: 'linux', spawn: answer });
-    const rows = [
-      ['the sender throws', () => { throw new Error('no bus'); }, /^failed: no bus/],
-      ['the program is missing', spawned(() => ({ error: { code: 'ENOENT' }, status: null })), /^failed: ENOENT/],
-      ['it exits non-zero', spawned(() => ({ status: 1, stderr: 'no service\n' })), /^failed: exit 1/],
-      ['it times out', spawned(() => ({ error: { code: 'ETIMEDOUT' }, status: null })), /^failed: ETIMEDOUT/],
-    ];
-    for (const [i, [name, desktop, says]] of rows.entries()) {
-      const r = send('needs-decision', { card: `c${i}`, desktop });
-      assert.strictEqual(r.ok, true, name);
-      assert.match(r.desktop, says, name);
-      assert.match(JSON.parse(linesOf(world, 'notifications.jsonl').pop()).desktop, says, name);
-    }
-  });
-});
-
-/** The run of two held cards, and what the user sees of it, with the ids, times and folders taken out. */
-async function heldRun({ mode = '', broken = false } = {}) {
-  const world = setup({ files: GREEN_FILES, cards: [CARD, SECOND] });
-  const notices = record(world, mode);
-  const started = world.start();
-  // A folder in the place of a notice file: it cannot be appended to, also by root.
-  if (broken) for (const name of ['notifications.md', 'notifications.jsonl']) fs.mkdirSync(path.join(world.main.dir, '.ultimate-workflow', 'run', 'f', name), { recursive: true });
-  const done = await world.run(started, models(TWO_HELD));
-  world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
-  const finish = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
-  assert.ok(finish.json && finish.json.ok === true, `${finish.stdout}${finish.stderr}`);
-  const ended = finish.json.finish.notice;
-  const normal = (text) => String(text).split(world.root).join('ROOT').replace(/\b[0-9a-f]{7,40}\b/g, 'ID').replace(/\d{4}-\d\d-\d\d(T[\d:.]+Z)?/g, 'DAY');
-  const seen = {
-    cards: done.result.cards.map((c) => [c.card, c.status, c.branch, c.parkOk, normal(c.reason)]),
-    stopped: normal(done.result.stopped),
-    summary: normal(done.result.summary),
-    report: normal(world.main.read(finish.json.report)).replace(/^.*\b(tokens|duration|agents)\b.*$/gim, ''),
-    parked: world.main.git('for-each-ref', '--format=%(refname)', 'refs/heads/uw/parked').split('\n').filter(Boolean),
-  };
-  return { world, done, notices, seen, ended };
-}
-
-test('a notice that fails never changes or hides the stop: the run ends as with a notice that works', async () => {
-  const good = await heldRun();
-  assert.match(good.seen.stopped, /two cards in a row/);
-  assert.strictEqual(good.seen.parked.length, 2, JSON.stringify(good.seen.parked));
-  assert.strictEqual(good.notices.calls().length, 4, JSON.stringify(good.notices.calls()));
-  for (const mode of ['throw', 'missing', 'exit', 'timeout']) {
-    const bad = await heldRun({ mode });
-    assert.deepStrictEqual(bad.seen, good.seen, mode);
-    assert.strictEqual(bad.notices.calls().length, 4, mode);
-    const answers = [...bad.done.commands.filter((c) => / notify /.test(c.command)).map((c) => c.json), bad.ended];
-    assert.ok(answers.length >= 4 && answers.every((a) => a && a.ok === true), `${mode}: ${JSON.stringify(answers)}`);
-    const kept = linesOf(bad.world, 'notifications.jsonl').map((l) => JSON.parse(l));
-    assert.strictEqual(kept.filter((n) => /^failed: /.test(n.desktop)).length, 4, `${mode}: ${JSON.stringify(kept)}`);
-  }
-});
-
-test('a notice that fails never changes or hides the stop: a notice file that cannot be written', async () => {
-  const good = await heldRun();
-  const bad = await heldRun({ broken: true });
-  assert.deepStrictEqual(bad.seen.cards, good.seen.cards);
-  assert.strictEqual(bad.seen.stopped, good.seen.stopped);
-  assert.deepStrictEqual(bad.seen.parked, good.seen.parked);
-  assert.strictEqual(bad.notices.calls().length, 4, 'the user still gets each notice');
-  const answers = [...bad.done.commands.filter((c) => / notify /.test(c.command)).map((c) => c.json), bad.ended];
-  assert.ok(answers.length >= 4 && answers.every((a) => a && a.ok === true && /notifications\.md/.test(a.fileError)), JSON.stringify(answers));
-});
-
-// ---- the text of a notice is data ----
-
-test('notice title and body are passed as data on every platform', () => {
-  const HOSTILE = [
-    '-t "q" $(touch PWNED) `touch PWNED` \';calc;# <b a="1">&amp;</b>\nsecond line',
-    '--help another text with \' and $HOME and </text>',
-  ];
-  for (const platform of ['win32', 'darwin', 'linux']) {
-    const calls = HOSTILE.map((text) => {
-      let call = null;
-      const spawn = (command, args, options) => ((call = { command, args, options }), { status: 0 });
-      assert.strictEqual(autopilot.desktopNotify(`title ${text}`, text, { platform, spawn }), 'sent');
-      assert.ok(!call.options.shell, `${platform}: no shell`);
-      return call;
-    });
-    // What arrives is the text with the characters of a line break, a quote, a backtick and a dollar made spaces.
-    const arrives = (text) => text.replace(/[\r\n"`$]/g, ' ').slice(0, 300);
-    for (const [i, call] of calls.entries()) {
-      const [title, body] = [`title ${HOSTILE[i]}`, HOSTILE[i]].map(arrives);
-      if (platform === 'win32') {
-        assert.deepStrictEqual([call.options.env.UW_NOTIFY_TITLE, call.options.env.UW_NOTIFY_BODY].map((t) => t.trim()), [title.slice(0, 120), body].map((t) => t.trim()));
-        for (const a of call.args) assert.ok(!/PWNED|calc|another text/.test(a), a);
-      } else if (platform === 'darwin') {
-        assert.deepStrictEqual(call.args.slice(-2).map((t) => t.trim()), [title.slice(0, 120), body].map((t) => t.trim()));
-        const scripts = call.args.filter((a, n) => call.args[n - 1] === '-e');
-        for (const a of scripts) assert.ok(!/PWNED|calc|another text/.test(a), a);
-        // No argument after the script can be read as an option of osascript.
-        for (const a of call.args.slice(-2)) assert.ok(!a.startsWith('-'), a);
-      } else {
-        assert.strictEqual(call.args[0], '--', JSON.stringify(call.args));
-        assert.deepStrictEqual(call.args.slice(1), [title.slice(0, 120), body]);
-      }
-    }
-    // A text with a leading dash too, as a title of its own.
-    let dashed = null;
-    autopilot.desktopNotify('-e', '-e do shell script', { platform, spawn: (command, args) => ((dashed = args), { status: 0 }) });
-    if (platform === 'darwin') assert.ok(dashed.slice(-2).every((a) => !a.startsWith('-')), JSON.stringify(dashed));
-    if (platform !== 'darwin') assert.strictEqual(calls[0].command, platform === 'win32' ? 'powershell.exe' : 'notify-send');
-    if (platform !== 'linux') {
-      const script = (call) => (platform === 'win32' ? call.args : call.args.slice(0, -2));
-      assert.deepStrictEqual(script(calls[0]), script(calls[1]), `${platform}: the script is the same for two texts`);
-    }
-  }
-});
 
 // ---- the run's shell commands ----
 

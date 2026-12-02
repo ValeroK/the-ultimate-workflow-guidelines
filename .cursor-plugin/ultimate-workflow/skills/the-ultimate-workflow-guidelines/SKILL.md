@@ -100,7 +100,7 @@ The Workflow *operationalizes* the Principles — each step cites the principle 
 
 **Entry point:** for any feature request or PRD, run `/ultimate-workflow:feature <what you want>`. It picks the tier (see [*How much of the workflow*](#how-much-of-the-workflow-skip-light-or-full)), runs the phase commands in order, and stops only where [`memory/holds.md`](../../memory/holds.md) says: the confirmation of the plan of larger work, a big question, a blocking finding or a real failure. Code confirms the tests, and light work does not wait. The phase commands stay available one at a time.
 
-**Tokens.** Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project. Test runs through `node hooks/verify.js` print a summary and the failures; the whole output is in `.ultimate-workflow/verify.log`. Past 600k tokens of context a reminder suggests `/handoff` and a new session.
+**Tokens.** Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project. Test runs through `node hooks/verify.js` print a summary and the failures; the whole output is in `.ultimate-workflow/verify.log`.
 
 ### How to stop and ask
 
@@ -184,7 +184,7 @@ For any non-trivial task, follow this loop:
 
 ### Domain experts
 
-Where `agents/uw-expert-*.md` exist (nine ship with this plugin: architect, softarch, developer, devops, quality, security, frontend, genai, data), the phase commands bring them in: at plan a model asks which apply and each chosen one adds constraints, at tests they add cases (quality always does), at build their standing briefs shape how code is written (the devops brief only when the plan names infrastructure, pipeline or container files), and before a commit they review the diff. The plan records the decision on its `experts:` line; `experts: []` is a decision too. Shared skills from `experts/skills/` are pasted into an expert's prompt by code. On a host without the phase scripts, invoke `uw-expert-<name>` yourself at the stages its `stages` line names, and read its skills the one way: `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" skills --stage plan` (at tests `--stage tests --plan <plan file>`) prints them; at build and review `experts.js brief` and `prepare` choose them. How it works: `commands/plan.md`, `commands/review.md`, `commands/experts.md`.
+Where `agents/uw-expert-*.md` exist (nine ship with this plugin: architect, softarch, developer, devops, quality, security, frontend, genai, data), the phase commands bring them in: at plan a model asks which apply and each chosen one adds constraints, at tests the quality expert adds cases, at build their standing briefs shape how code is written (the devops brief only when the plan names infrastructure, pipeline or container files), and before a commit they review the diff. Code picks the reviewers from the changed files alone, by each expert's `review-when`. Shared skills from `experts/skills/` are pasted into an expert's prompt by code. On a host without the phase scripts, invoke `uw-expert-<name>` yourself at the stages its `stages` line names, and read its skills the one way: `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" skills --stage plan` (at tests `--stage tests --plan <plan file>`) prints them; at build and review `experts.js brief` and `prepare` choose them. How it works: `commands/plan.md`, `commands/review.md`, `commands/experts.md`.
 
 ### The commit check: one blocking check, on by default
 
@@ -193,7 +193,7 @@ The phase commands make ordering structural -- a phase you have not started cann
 With a `PLAN-<feature>.md` open, a commit by hand that changes source is refused only for these two. The refusal lists each missing one with the command that fixes it:
 
 - **Confirmation.** The tests are confirmed through the confirm step. Larger work also needs the user's confirmation of the plan (`tier: light` needs none). A new confirmation is asked only when the goals, the needs or a command that a run executes changed, or a new big question is open. A plan with no record of what the user confirmed asks again when it changed.
-- **Experts.** The domain experts the plan names reviewed exactly these changes (`/ultimate-workflow:experts`), with no blocking finding open. Only a finding with high confidence and high severity blocks. Repair it without a question; ask only to leave it open.
+- **Experts.** The domain experts the plan names reviewed exactly these changes (`/ultimate-workflow:review`, or `/ultimate-workflow:experts` after a later change), with no blocking finding open. Only a finding with high confidence and high severity blocks. Repair it without a question; ask only to leave it open.
 
 Two things only warn by hand: a missing, old or failed full test run, and a memory problem. One check decides whether a full run covers the changes: it counts only a passing run of the plan's test command, and of its check command when it has one, on the same tree. Only when the user explicitly tells you to override it, run `node "${CLAUDE_PLUGIN_ROOT}/hooks/verify.js" --override --reason "<the user's words>"`: the commit check then says "overridden". It is for commits by hand only: it refuses while a run is active, and a run never counts it. Never run it on your own. While iterating, the tests related to the change are enough; the full suite (`verify.js --full`) runs at the end of a build and in the experts check. Tests that failed before the work are recorded and shown. A commit of the unattended run still needs passing tests.
 
@@ -226,7 +226,7 @@ An open `PLAN-*.md` in the project matters only when the request is about it. On
 | Tier | When | Flow |
 |---|---|---|
 | **Skip** | Typo or formatting; a single-line fix with an obvious cause; a pure-doc edit; a rename or move with no behaviour change | Make the change directly. |
-| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `tier: light` and `experts: []` (no wait for a confirmation), tests (critics and quality still run), build, experts check |
-| **Full** | Real scope; a contract, schema, security or infrastructure change; work split into cards; a PRD or new project | plan with experts, tests, build per card, review, experts check, harvest |
+| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `tier: light` and no experts (no wait for a confirmation), tests (critics and quality still run), build, experts check |
+| **Full** | Real scope; a contract, schema, security or infrastructure change; work split into cards; a PRD or new project | plan with experts, tests, build per card, review, harvest |
 
 When unsure, choose the bigger tier. A PRD or a new project starts with `project-bootstrap-guidelines`, then runs the full tier once per roadmap milestone, never one plan for the whole PRD.

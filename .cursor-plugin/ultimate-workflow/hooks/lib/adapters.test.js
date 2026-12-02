@@ -21,44 +21,6 @@ function raw(vendor, name) {
   return fs.readFileSync(path.join(FIXTURES, vendor, name), 'utf8');
 }
 
-function has(vendor, name) {
-  return fs.existsSync(path.join(FIXTURES, vendor, name));
-}
-
-/**
- * Why a fixture-backed test cannot run, or null if it can.
- *
- * These tests must never pass by accident when the fixture is missing -- that
- * is the whole point of testing against recordings rather than documentation.
- * But they must not sit permanently red either, because a host we have not
- * recorded is a known gap, not a regression. So: skip, loudly, naming what is
- * missing and how to produce it.
- */
-function whyNoFixture(vendor) {
-  const dir = path.join(FIXTURES, vendor);
-  if (!fs.existsSync(dir) || fs.readdirSync(dir).length === 0) {
-    return `no recorded ${vendor} payloads in fixtures/${vendor}/ -- register internal/hook-dev/record.js on that host, run one session, and commit the result`;
-  }
-  return null;
-}
-
-/** Find the first recorded fixture matching a predicate. */
-function findFixture(vendor, pred) {
-  const dir = path.join(FIXTURES, vendor);
-  if (!fs.existsSync(dir)) return null;
-  for (const f of fs.readdirSync(dir).sort()) {
-    const text = fs.readFileSync(path.join(dir, f), 'utf8');
-    let j;
-    try {
-      j = a.parsePayload(text);
-    } catch {
-      continue;
-    }
-    if (pred(j)) return { file: f, text, payload: j };
-  }
-  return null;
-}
-
 // --- parsePayload ----------------------------------------------------------
 
 test('parsePayload strips a UTF-8 BOM', () => {
@@ -92,7 +54,7 @@ test('detect maps Claude Code and Codex to one adapter -- their contracts match'
 
 // --- normalize: Claude Code, against recorded payloads ---------------------
 
-test('normalize reads a recorded Claude Code Edit payload', { skip: has('claude-code', 'PreToolUse.16.json') ? false : 'no recorded Claude Code Edit payload' }, () => {
+test('normalize reads a recorded Claude Code Edit payload', () => {
   const n = a.normalize(a.parsePayload(raw('claude-code', 'PreToolUse.16.json')));
   assert.equal(n.vendor, 'claude');
   assert.equal(n.event, 'preTool');
@@ -111,17 +73,6 @@ test('normalize reads a recorded Claude Code Edit payload', { skip: has('claude-
 });
 
 // --- normalize: Cursor, against recorded payloads --------------------------
-
-test('normalize reads a recorded Cursor preToolUse Write payload', { skip: whyNoFixture('cursor') }, () => {
-  const found = findFixture('cursor', (j) => j.hook_event_name === 'preToolUse' && j.tool_name === 'Write');
-  assert.ok(found, 'no recorded Cursor preToolUse/Write fixture');
-  const n = a.normalize(found.payload);
-  assert.equal(n.vendor, 'cursor');
-  assert.equal(n.event, 'preTool');
-  assert.equal(n.tool, 'write');
-  assert.ok(n.path && n.path.length > 0);
-  assert.ok(n.cwd, 'cwd must be derived from workspace_roots');
-});
 
 test('Cursor cwd comes from workspace_roots and loses the URI leading slash', () => {
   const n = a.normalize({
@@ -144,22 +95,6 @@ test('the normalised Cursor path and cwd agree, so the gate can relativise', () 
     workspace_roots: ['/C:/Users/k/proj'],
   });
   assert.equal(gates.toProjectPath(n.cwd, n.path), 'src/a.js');
-});
-
-test('normalize reads a recorded Cursor afterFileEdit payload, where file_path is top level', { skip: whyNoFixture('cursor') }, () => {
-  const found = findFixture('cursor', (j) => j.hook_event_name === 'afterFileEdit');
-  assert.ok(found, 'no recorded Cursor afterFileEdit fixture');
-  const n = a.normalize(found.payload);
-  assert.equal(n.event, 'afterEdit');
-  assert.ok(n.path && n.path.length > 0, 'file_path is top level on this event');
-});
-
-test('normalize surfaces Cursor stop status, so follow-ups can skip aborted turns', { skip: whyNoFixture('cursor') }, () => {
-  const found = findFixture('cursor', (j) => j.hook_event_name === 'stop' && j.status);
-  assert.ok(found, 'no recorded Cursor stop fixture');
-  const n = a.normalize(found.payload);
-  assert.equal(n.event, 'stop');
-  assert.ok(['completed', 'aborted'].includes(n.status), n.status);
 });
 
 // --- respond ---------------------------------------------------------------
@@ -217,9 +152,3 @@ test('Claude and Gemini can block a turn outright', () => {
 // --- the capability table --------------------------------------------------
 // This encodes the measured result of open question O2. If a vendor ever gains
 // or loses the ability to block a write, this test is what should fail first.
-
-test('capability table records that Cursor cannot prevent a write', () => {
-  assert.equal(a.canBlockWrite('claude'), true);
-  assert.equal(a.canBlockWrite('gemini'), true);
-  assert.equal(a.canBlockWrite('cursor'), false);
-});

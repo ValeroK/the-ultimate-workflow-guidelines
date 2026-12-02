@@ -30,8 +30,8 @@ const COOKBOOK = fs.readFileSync(path.join(ROOT, 'docs', 'adding-an-expert.md'),
 
 // The whole flow through the real entry points: the real gate.js as the host would run it
 // (a payload on stdin, an exit code and a decision on the way out), the real experts.js
-// commands, and the real workflow scripts under a stub that answers for the model. What is
-// not covered is a real model deciding which experts apply; that is measured separately.
+// commands, and the real workflow scripts under a stub that answers for the model. Code picks the
+// review experts from the changed files (each agent's review-when).
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), `uw-${prefix}-`));
 const write = (file, text) => {
@@ -93,17 +93,17 @@ const reasonOf = (r) => {
 const experts = (payload, dir, args, input) =>
   spawnSync(process.execPath, [path.join(payload, 'experts', 'experts.js'), ...args], { cwd: dir, input, encoding: 'utf8' });
 
-/** What the review phase does around the workflow, with the model's recheck answering `names`. */
-async function review(payload, dir, plan, { recheck = [], expertsArg } = {}) {
-  const prep = JSON.parse(experts(payload, dir, ['prepare']).stdout);
-  const planned = JSON.parse(experts(payload, dir, ['read', '--plan', plan]).stdout).experts;
+/** What the review phase does around the workflow: the experts are the ones prepare picked from the diff. `delta` makes it
+ * the experts check before a commit (`prepare --delta`, the selectors alone); without it, a final review, which always has security. */
+async function review(payload, dir, plan, { delta = false } = {}) {
+  const prep = JSON.parse(experts(payload, dir, ['prepare', ...(delta ? ['--delta'] : [])]).stdout);
   const run = loadWorkflow(path.join(payload, 'phases', 'review.js'));
   const { result } = await run(
-    { range: 'working', available: prep.available, experts: expertsArg || planned, diffFile: prep.diffFile, expertsDir: path.join(payload, 'experts'), plan, skills: prep.skills, expertsOnly: true },
-    (call) => (call.label === 'recheck' ? { experts: recheck.map((name) => ({ name, why: 'x' })) } : { findings: [], lensVerdict: `clean through ${call.label}` })
+    { range: 'working', available: prep.available, experts: prep.experts, diffFile: prep.diffFile, expertsDir: path.join(payload, 'experts'), plan, skills: prep.skills, expertsOnly: true },
+    (call) => ({ findings: [], lensVerdict: `clean through ${call.label}` })
   );
-  const rec = experts(payload, dir, ['record', '--stage', 'review', '--plan', plan], JSON.stringify({ ok: result.ok, expertLane: result.expertLane }));
-  return { result, rec };
+  const rec = experts(payload, dir, ['record', '--stage', 'review'], JSON.stringify({ ok: result.ok, expertLane: result.expertLane }));
+  return { result, rec, prep };
 }
 
 // ---- the flow, with the shipped security expert ---------------------------------
@@ -121,18 +121,18 @@ test('the flow end to end: a source edit is only reminded, a commit waits for th
   assert.strictEqual(planRec.status, 0, planRec.stderr);
   assert.strictEqual(decision(gate(payload, dir, writeEdit(dir))), 'allow');
 
-  // 3. Code is written. A commit is refused: no one has re-checked.
+  // 3. Code is written. A commit is refused: the experts its files call for have not reviewed it.
   write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
   r = gate(payload, dir, bash('git add -A && git commit -m "feat"'));
   assert.strictEqual(decision(r), 'deny');
-  assert.match(reasonOf(r), /Gate G6: the domain experts have not been re-checked/);
+  assert.match(reasonOf(r), /Gate G6: no review from developer, softarch covers these changes/);
   assert.match(reasonOf(r), /\/ultimate-workflow:experts/);
   assert.strictEqual(decision(gate(payload, dir, bash('git status'))), 'allow', 'other commands are untouched');
 
-  // 4. The check runs; the commit is allowed.
-  const out = await review(payload, dir, plan);
+  // 4. The check runs (the experts check before a commit, `--delta`); the commit is allowed.
+  const out = await review(payload, dir, plan, { delta: true });
   assert.strictEqual(out.rec.status, 0, out.rec.stderr);
-  assert.deepStrictEqual(out.result.expertLane.ran, ['security']);
+  assert.deepStrictEqual(out.result.expertLane.ran, ['developer', 'softarch'], 'picked from the diff, not from the plan');
   assert.strictEqual(decision(gate(payload, dir, bash('git commit -m "feat"'))), 'allow');
   assert.strictEqual(JSON.parse(experts(payload, dir, ['check', '--plan', plan]).stdout).ok, true);
 
@@ -162,9 +162,9 @@ test('a hook payload that cannot be parsed fails open, commit command or not', (
   assert.strictEqual(r.status, 0);
 });
 
-test('a changed test file brings quality into review even when nobody selected it; a source-only change does not', async () => {
+test('a changed test file brings quality into review; a source-only change does not', async () => {
   const { payload } = pluginCopy();
-  const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]');
+  const { dir, plan } = project();
   write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
   let out = await review(payload, dir, plan);
   assert.ok(!out.result.expertLane.ran.includes('quality'), 'no test file changed, so quality stays out');
@@ -172,37 +172,25 @@ test('a changed test file brings quality into review even when nobody selected i
   write(path.join(dir, 'src', 'a.test.js'), "require('node:assert').strictEqual(require('./a.js'), 2);\n");
   out = await review(payload, dir, plan);
   assert.strictEqual(out.rec.status, 0, out.rec.stderr);
-  assert.ok(out.result.expertLane.added.includes('quality'), JSON.stringify(out.result.expertLane));
-  assert.deepStrictEqual(out.result.expertLane.ran.sort(), ['quality', 'security']);
+  assert.deepStrictEqual(out.result.expertLane.ran.sort(), ['developer', 'quality', 'security', 'softarch'], 'a final review always has security');
   assert.ok(out.result.expertLane.skillsLoaded.quality.includes('test-craft'));
 });
 
-test('the recheck can add an expert at commit time, and the commit then waits for that expert too', async () => {
-  const { payload, examples } = pluginCopy();
-  scaffoldExpert({
-    payload,
-    examples,
-    cookbook: COOKBOOK,
-    name: 'infra',
-    domain: 'infrastructure',
-    fill: { applies: ['Adds a pipeline step', 'Changes a deployment file', 'Edits the container build'], does_not_apply: ['Fixes a typo in the README', 'Renames a CSS class', 'Adds a unit test for a helper'] },
-  });
+test('a Dockerfile picks devops from the diff alone, and the commit then waits for devops', async () => {
+  const { payload } = pluginCopy();
   const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]');
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
-
-  // The recheck finds that infra also applies. Both experts must review.
-  const out = await review(payload, dir, plan, { recheck: ['infra'] });
+  write(path.join(dir, 'Dockerfile'), 'FROM node:22\n');
+  const out = await review(payload, dir, plan, { delta: true }); // the experts check before a commit: the selectors alone
   assert.strictEqual(out.rec.status, 0, out.rec.stderr);
-  assert.deepStrictEqual(out.result.expertLane.added, ['infra']);
-  assert.deepStrictEqual(out.result.expertLane.ran.sort(), ['infra', 'security']);
+  assert.deepStrictEqual(out.prep.experts, ['devops'], 'the plan line names security; the diff decides');
+  assert.deepStrictEqual(out.result.expertLane.ran, ['devops']);
   assert.strictEqual(decision(gate(payload, dir, bash('git commit -am x'))), 'allow');
-  assert.deepStrictEqual(JSON.parse(experts(payload, dir, ['read', '--plan', plan]).stdout).experts, ['security', 'infra'], 'recorded into the plan, add-only');
 
-  // Now suppose infra's review never happened (its record is gone): the commit is refused, naming it.
-  fs.rmSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'infra.json'));
+  // Now suppose devops's review never happened (its record is gone): the commit is refused, naming it.
+  fs.rmSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'devops.json'));
   const r = gate(payload, dir, bash('git commit -am x'));
   assert.strictEqual(decision(r), 'deny');
-  assert.match(reasonOf(r), /infra/);
+  assert.match(reasonOf(r), /devops/);
 });
 
 test('a brand-new expert is picked up by every part of the flow with no edit beyond its own files', async () => {
@@ -217,6 +205,10 @@ test('a brand-new expert is picked up by every part of the flow with no edit bey
     stages: ['plan', 'review'],
     fill: { applies: ['Adds a new screen', 'Changes a form flow', 'Edits a navigation menu'], does_not_apply: ['Fixes a typo in the README', 'Adds a database index', 'Bumps a patch dependency'] },
   });
+  // Its author says which changes it reviews, in its own agent file.
+  const agentFile = path.join(payload, 'agents', 'uw-expert-uiux.md');
+  const agentText = fs.readFileSync(agentFile, 'utf8').replace(/^review-when:.*\r?\n/m, '');
+  fs.writeFileSync(agentFile, agentText.replace(/^(stages: .*\r?\n)/m, '$1review-when: files: src/**/*\n'));
 
   // discovery
   const list = JSON.parse(experts(payload, tmp('x'), ['list']).stdout);
@@ -245,13 +237,13 @@ test('a brand-new expert is picked up by every part of the flow with no edit bey
   assert.deepStrictEqual(testsOut.result.expertLane.ran, ['quality']);
   assert.ok(!testsOut.calls.some((c) => c.label === 'tests:uiux'));
 
-  // the commit gate waits for it
-  const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [uiux]');
+  // the review picks it from the diff, and the commit gate waits for it
+  const { dir, plan } = project();
   write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
   assert.strictEqual(decision(gate(payload, dir, bash('git commit -am x'))), 'deny');
   const out = await review(payload, dir, plan);
   assert.strictEqual(out.rec.status, 0, out.rec.stderr);
-  assert.deepStrictEqual(out.result.expertLane.ran, ['uiux']);
+  assert.ok(out.result.expertLane.ran.includes('uiux'), JSON.stringify(out.result.expertLane.ran));
   assert.strictEqual(decision(gate(payload, dir, bash('git commit -am x'))), 'allow');
 });
 
@@ -263,15 +255,14 @@ test('a failed expert review leaves the commit blocked', async () => {
   const run = loadWorkflow(path.join(payload, 'phases', 'review.js'));
   const { result } = await run(
     { available: prep.available, experts: ['security'], diffFile: prep.diffFile, expertsDir: path.join(payload, 'experts'), skills: prep.skills, expertsOnly: true },
-    (call) => {
-      if (call.label === 'recheck') return { experts: [] };
+    () => {
       throw new Error('agent crashed');
     }
   );
   // Every lens failed, so the workflow says so and is not ok; recording it is refused, and no
   // evidence exists to satisfy the gate.
   assert.strictEqual(result.ok, false);
-  const rec = experts(payload, dir, ['record', '--stage', 'review', '--plan', plan], JSON.stringify({ ok: result.ok, expertLane: result.expertLane }));
+  const rec = experts(payload, dir, ['record', '--stage', 'review'], JSON.stringify({ ok: result.ok, expertLane: result.expertLane }));
   assert.strictEqual(rec.status, 2);
   assert.match(rec.stderr, /not ok/);
   const r = gate(payload, dir, bash('git commit -am x'));
@@ -288,34 +279,36 @@ test('a refused commit leaves a stamp, and status.js reports the experts state',
   const s = spawnSync(process.execPath, [path.join(payload, 'hooks', 'status.js'), '--json'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on' } });
   const j = JSON.parse(s.stdout);
   assert.strictEqual(j.lastCheck.outcome, 'refused');
-  assert.strictEqual(j.experts.decided, false);
+  assert.deepStrictEqual(j.experts.required, ['developer', 'softarch']);
   assert.deepStrictEqual([...j.experts.available].sort(), JSON.parse(experts(payload, dir, ['list']).stdout).map((e) => e.name).sort());
   assert.strictEqual(j.experts.commit.allowed, false);
 });
 
 // ---- high-confidence findings are raised and resolved -----------------------------------
 
-const HIGH = { expert: 'security', file: 'src/a.js', line: 3, what: 'The admin check lets support read any order', confidence: 'high', status: 'confirmed' };
+// config/auth.yaml calls for the security expert alone.
+const AUTH = path.join('config', 'auth.yaml');
+const HIGH = { expert: 'security', file: 'config/auth.yaml', line: 3, what: 'The admin check lets support read any order', confidence: 'high', status: 'confirmed' };
 
 async function reviewWith(payload, dir, plan, findings) {
   const prep = JSON.parse(experts(payload, dir, ['prepare']).stdout);
   const run = loadWorkflow(path.join(payload, 'phases', 'review.js'));
   const { result } = await run(
-    { available: prep.available, experts: ['security'], diffFile: prep.diffFile, expertsDir: path.join(payload, 'experts'), plan, skills: prep.skills, expertsOnly: true },
+    { available: prep.available, experts: prep.experts, diffFile: prep.diffFile, expertsDir: path.join(payload, 'experts'), plan, skills: prep.skills, expertsOnly: true },
     (call) => {
-      if (call.label === 'recheck') return { experts: [] };
       if (call.phase === 'Lenses') return { lensVerdict: 'checked', findings: findings.map((f) => ({ file: f.file, line: f.line, what: f.what, howItFails: 'a support account reads any order', confidence: f.confidence })) };
       return { verdicts: findings.map((_, index) => ({ index, verdict: 'confirmed', reason: 'reachable' })) };
     }
   );
-  const rec = experts(payload, dir, ['record', '--stage', 'review', '--plan', plan], JSON.stringify({ ok: result.ok, expertLane: result.expertLane }));
+  assert.deepStrictEqual(prep.experts, ['security']);
+  const rec = experts(payload, dir, ['record', '--stage', 'review'], JSON.stringify({ ok: result.ok, expertLane: result.expertLane }));
   return { result, rec };
 }
 
 test('an open high finding blocks the commit through the real gate, a fix resolves it, and the gate says why until then', async () => {
   const { payload } = pluginCopy();
   const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]');
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2; // admin bypass\n');
+  write(path.join(dir, AUTH), 'roles:\n  support: all\n  admin: bypass\n');
 
   const first = await reviewWith(payload, dir, plan, [HIGH]);
   assert.strictEqual(first.rec.status, 0, first.rec.stderr);
@@ -324,12 +317,11 @@ test('an open high finding blocks the commit through the real gate, a fix resolv
   const r = gate(payload, dir, bash('git commit -am feat'));
   assert.strictEqual(decision(r), 'deny');
   assert.match(reasonOf(r), /1 blocking finding is still open/);
-  assert.match(reasonOf(r), /src\/a\.js:3/);
-  assert.match(reasonOf(r), /Do not dismiss one on your own authority/);
+  assert.match(reasonOf(r), /config\/auth\.yaml:3/);
   assert.strictEqual(JSON.parse(experts(payload, dir, ['check', '--plan', plan]).stdout).ok, false);
 
   // The fix. The old review no longer describes the code, so a new one is needed, and it is clean.
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, AUTH), 'roles:\n  support: own\n');
   assert.strictEqual(decision(gate(payload, dir, bash('git commit -am fix'))), 'deny', 'a changed tree needs a new review');
   const second = await reviewWith(payload, dir, plan, []);
   assert.strictEqual(second.rec.status, 0, second.rec.stderr);
@@ -339,7 +331,7 @@ test('an open high finding blocks the commit through the real gate, a fix resolv
 test('a finding the user dismisses stops blocking, with their reason kept', async () => {
   const { payload } = pluginCopy();
   const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]');
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2; // admin bypass\n');
+  write(path.join(dir, AUTH), 'roles:\n  support: all\n  admin: bypass\n');
   const first = await reviewWith(payload, dir, plan, [HIGH]);
   const id = JSON.parse(first.rec.stdout).open[0].id;
 
@@ -357,7 +349,7 @@ test('a finding the user dismisses stops blocking, with their reason kept', asyn
 test('a medium finding is reported but does not block the commit', async () => {
   const { payload } = pluginCopy();
   const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]');
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, AUTH), 'roles:\n  support: all\n');
   await reviewWith(payload, dir, plan, [{ ...HIGH, confidence: 'medium' }]);
   assert.strictEqual(decision(gate(payload, dir, bash('git commit -am feat'))), 'allow');
 });
@@ -365,7 +357,7 @@ test('a medium finding is reported but does not block the commit', async () => {
 test('status shows how many high findings are open', async () => {
   const { payload } = pluginCopy();
   const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]');
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, AUTH), 'roles:\n  support: all\n');
   await reviewWith(payload, dir, plan, [HIGH]);
   const s = spawnSync(process.execPath, [path.join(payload, 'hooks', 'status.js')], { cwd: dir, encoding: 'utf8', env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on' } });
   assert.match(s.stdout, /open blocking findings: 1/);

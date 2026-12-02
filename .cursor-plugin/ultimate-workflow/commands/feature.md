@@ -15,7 +15,7 @@ Decide from the request and the code it touches, then tell the user the tier in 
 |---|---|---|
 | **Skip** | A typo, formatting, a one-line fix with an obvious cause, a pure doc edit, a rename with no behaviour change | Make the change directly. No plan, no phases. Stop here. |
 | **Light** | A small feature or fix: a few files, a clear scope, no new module, contract, schema or external service. Its plan says `tier: light` | plan (no experts, no wait), tests, build, experts check |
-| **Full** | A new feature with real scope, anything that changes a contract, schema, security or infrastructure, anything split into cards, a PRD or a new project | plan (with experts), tests, build per card, review, experts check, harvest |
+| **Full** | A new feature with real scope, anything that changes a contract, schema, security or infrastructure, anything split into cards, a PRD or a new project | plan (with experts), tests, build per card, review, harvest |
 
 When unsure between light and full, choose full.
 
@@ -27,43 +27,42 @@ When unsure between light and full, choose full.
 
 ## 2. Run the phases
 
-**More than one repository.** When the request changes code in more than one repository, `plan.md` asks the user one time which is the main one, and the plan is written there with the others named in its header (`repos:`). Never write one plan in each repository for one feature, and never give a card a path that leaves the repository with `../`.
+**More than one repository.** The session folder is the root: one plan, with card paths from it (`api/src/**`), for every repository under it. Never write one plan in each repository for one feature, and never give a card a path that leaves the session folder with `../`.
 
 **A plan that arrives with its tests.** When `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" plan-state --plan <plan file>` says the plan has a Tests section that is not confirmed (`tests: true`, `testsConfirmed: false`), `tests.md` asks the user one question first: confirm the section as it is, or run the tests phase and replace it. Do not run the phase before the answer.
 
 At each stop for the user, follow what `plan.md` and `tests.md` say: the document is written by code from the Workflow output file and shown in the plan view (never summarised from the cut-off completion notice), and the open questions are raised one at a time, each with the issue, what each answer changes, and the pros and cons.
 
 **Light**
-1. `plan.md`, with `"light": true` in its arguments and an empty expert list: pass `available` as `[]`, so no expert is consulted at plan. Record `experts: []` with `experts.js select --plan <plan file> --add ""`. Do not wait for a confirmation (`plan.md`, "Light work does not wait"). **Stop only for a big question, or for a setup command, which the user confirms.**
-2. `tests.md`. The critics and the experts that join the tests stage (quality always does) still run: on real cards this stage caught most of the defects. Code confirms the tests ("tests confirmed by code"). **Stop only for a big question.**
+1. `plan.md`, with `"light": true` in its arguments and an empty expert list: pass `available` as `[]`, so no expert is consulted at plan. Do not wait for a confirmation (`plan.md`, "Light work does not wait"). **Stop only for a big question, or for a setup command, which the user confirms.**
+2. `tests.md`. The critics and the quality expert still run: on real cards this stage caught most of the defects. Code confirms the tests ("tests confirmed by code"). **Stop only for a big question.**
 3. `build.md`.
-4. `experts.md`, the check before a commit.
+4. `experts.md`: the one review before a commit, by the experts only.
 
 **Full, with the Workflow tool (Claude Code):** follow `${CLAUDE_PLUGIN_ROOT}/phases/run.md` instead of the list below. It runs the same phases, stops as they do, and then builds, checks and commits every card in one unattended run on its own branch, with review and harvest at the end and one report. It is the default for the Full tier because a card-by-card main conversation was 89% of the tokens on a real project. Use the list below only when the user asks to go card by card, or the host has no Workflow tool.
 
 **Full**
-1. `plan.md`, with `"cards": true` in its arguments: the plan the user confirms has the `## Cards` section. The first card is the harness that needs the running system, when there is one. **Stop for the user's confirmation of the plan.** On Claude Code the user answers once, in the plan dialog: before plan mode, while writing is still allowed, `plan.md` asks where the run works (this folder or a new folder) and names the plan to write in `.ultimate-workflow/run/confirm-target.json` (nothing can be written in plan mode), and the plugin's hook of `ExitPlanMode` writes the confirmed plan, with `run_folder: here` or `new` in its header, from that answer. Check `plan-state` afterwards; run the confirm command yourself only when the hook did not confirm. The run then asks no folder question while the folder is as it was.
+1. `plan.md`, with `"cards": true` in its arguments: the plan the user confirms has the `## Cards` section. The first card is the harness that needs the running system, when there is one. **Stop for the user's confirmation of the plan.** On Claude Code the user approves it in the plan dialog, and the plugin's hook of `ExitPlanMode` writes the confirmed plan. Elsewhere the user confirms in chat and runs the confirm command (`plan.md` step 5).
 2. `tests.md`. The user confirms the plan only: code confirms the tests (`experts.js code-confirm`) and the session reports "tests confirmed by code"; it stops and asks the user only for a big question.
 3. `build.md`, once per card, in order, with `brief --section "<card heading>"`.
 
 **The build is always the build phase.** When the user wants the cards built in one go with the tests at the end, or the unattended run cannot start, run `build.md` one time for the whole plan: its test writer and its implementer run on Sonnet by default, and it ends with one full run. Never give the build to a general-purpose agent, and never start an agent for it with no model named: such an agent runs on the session model, which on an Opus session is the most costly way to write the code. If you must call an agent directly for build work, it is `uw-implementer` with the model `sonnet`.
-4. `review.md` on the whole change.
-5. `experts.md`, the check before a commit. When nothing changed since the review, its prepare says `upToDate` and the check runs no experts again: it only runs `check`.
-6. `harvest.md`. Its proposals wait for the user, as that command says.
+4. `review.md` on the uncommitted changes. Its record is the evidence the commit gate reads: do not run `experts.md` after it. Only a change made after the review needs a new one; for a small fix, `experts.md` re-reviews the files that changed since.
+5. `harvest.md`. Its proposals wait for the user, as that command says.
 
 ## 3. When to stop
 
 Stop and hand over to the user, with what happened and what you need, only for:
 
-- the confirmation of the plan of larger work and a big question, which are the user's and never yours. **If the host refuses the confirm command**, show the user the exact command, written for the shell they type in (PowerShell on Windows), and ask them to run it themself (`plan.md` and `tests.md` say how). Go on only when the plan header shows the confirmation, not on a reply such as "done";
+- the confirmation of the plan of larger work and a big question, which are the user's and never yours. Go on only when the plan header shows the confirmation, not on a reply such as "done";
 - a blocking finding (high confidence and high severity) that you propose to leave open. Repair a blocking finding without a question; never dismiss one yourself;
 - a build that stops: failing tests came back after their root-cause analysis, code could not read their names in 5 failed rounds, or another stop that `build.md` names (a build with no `feature` and `cli` also stops after 3 rounds);
 - a gate refusal you cannot satisfy by following the phase that it names;
 - a run that fails after the one retry the phase commands allow.
 
-Anything else (choosing the next phase, the ledger step, the experts check before a commit) is yours to do without asking.
+Anything else (choosing the next phase, the ledger step, the review before a commit) is yours to do without asking.
 
-Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project. When the conversation grows long, a reminder appears; at the next stopping point suggest `/handoff` and a new session.
+Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project. When the conversation grows long, suggest `/handoff` and a new session at the next stopping point.
 
 ## 4. At the end
 
@@ -72,11 +71,11 @@ For a roadmap milestone, mark it done in `ROADMAP.md` and add a dated entry to `
 Run `${CLAUDE_PLUGIN_ROOT}/commands/value.md` for this feature's runs, and give the user:
 
 - what was built and where;
-- the experts check result;
+- the review result (the experts check, for Light);
 - what it cost: the ledger's tokens and time;
 - the catches it recorded;
 - any workarounds you needed.
 
-Commit only if the user asks. The experts check has already made the commit possible. The one exception is the Full tier through `phases/run.md`: it commits each card to its own `uw/run/<feature>` branch, never to the user's, and the user merges that branch.
+Commit only if the user asks. The review (for Light, the experts check) has already made the commit possible. The one exception is the Full tier through `phases/run.md`: it commits each card to its own `uw/run/<feature>` branch, never to the user's, and the user merges that branch.
 
 After the commit has landed, set `phase: done` in the plan's front matter, so the gates stop reading it and the next feature's plan is the active one. Never before the commit: the gates ignore a finished plan, so its commit would skip the experts and full-test checks.

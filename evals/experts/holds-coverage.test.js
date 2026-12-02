@@ -33,8 +33,9 @@ const editRecord = (world, edit) => world.main.write('.ultimate-workflow/verify.
 function review(world) {
   const prep = world.cli(['prepare', '--range', 'working']);
   assert.strictEqual(prep.status, 0, prep.stderr);
-  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', available: [], selected: [], ran: [], failed: [], recheck: true, findings: [] } }));
-  const r = world.cli(['record', '--stage', 'review', '--plan', world.planFile, '--result', '.ultimate-workflow/run/lane.json']);
+  const chosen = JSON.parse(prep.stdout).experts;
+  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', available: chosen, selected: chosen, ran: chosen, failed: [], findings: [] } }));
+  const r = world.cli(['record', '--stage', 'review', '--result', '.ultimate-workflow/run/lane.json']);
   assert.strictEqual(r.status, 0, said(r));
 }
 

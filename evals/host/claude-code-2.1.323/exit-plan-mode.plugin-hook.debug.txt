@@ -1,0 +1,3 @@
+2026-12-01T18:50:26.521Z [DEBUG] Hooks: PostToolUse:ExitPlanMode [node "$CLAUDE_PROJECT_DIR/.claude/hooks/recorder.js"] finished with status 0 (22ms)
+2026-12-01T18:50:26.541Z [DEBUG] Hooks: PostToolUse:ExitPlanMode [node "<HOME>/Projects/the-ultimate-workflow-guidelines/.cursor-plugin/ultimate-workflow/hooks/gate.js"] (plugin ultimate-workflow@inline) finished with status 0 (41ms)
+2026-12-01T18:50:26.542Z [DEBUG] "Hook PostToolUse:ExitPlanMode (PostToolUse) success:\n{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"The plan is confirmed by your answer; PLAN-cart-total-qty.md written.\"}}"

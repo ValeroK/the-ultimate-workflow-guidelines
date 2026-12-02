@@ -54,7 +54,7 @@ function project(planText, { byHand = false } = {}) {
   made.push(dir);
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-wiring-home-'));
   made.push(box);
-  const env = { ...process.env, HOME: box, USERPROFILE: box, ULTIMATE_WORKFLOW_GATES: 'off', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+  const env = { ...process.env, HOME: box, USERPROFILE: box, ULTIMATE_WORKFLOW_GATES: 'off' };
   delete env.NODE_TEST_CONTEXT;
   const node = (...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: dir, encoding: 'utf8', env });
   git(dir, 'init', '-q', '-b', 'main');

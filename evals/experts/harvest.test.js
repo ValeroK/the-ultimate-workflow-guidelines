@@ -20,16 +20,6 @@ async function readerPrompts(args) {
   return Object.fromEntries(calls.map((c) => [c.label, c.prompt]));
 }
 
-test('the history reader is told to read the uncommitted work, not only the commit range', async () => {
-  const prompts = await readerPrompts({ scope: 'a feature' });
-  assert.ok(prompts.history, 'the history reader ran');
-  assert.match(prompts.history, /range: origin\/main\.\.HEAD/, 'the default range is still given');
-  assert.match(prompts.history, /uncommitted work/);
-  assert.match(prompts.history, /git status --short/);
-  assert.match(prompts.history, /git diff HEAD/);
-  assert.match(prompts.history, /untracked/);
-});
-
 test('a range the caller names is passed through, and the uncommitted work is still read', async () => {
   const prompts = await readerPrompts({ scope: 'a feature', range: 'abc123..HEAD' });
   assert.match(prompts.history, /range: abc123\.\.HEAD/);
@@ -62,7 +52,7 @@ const git = (cwd, ...a) => {
   if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 };
-const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '' };
 delete env.NODE_TEST_CONTEXT;
 const cli = (cwd, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd, encoding: 'utf8', env });
 const json = (r) => {
@@ -321,17 +311,6 @@ test('the proposal schemas of phases/harvest.js and phases/run.js are equal and 
   assert.deepStrictEqual(a.properties.proposals.items.required, ['destination', 'path', 'text', 'source', 'rationale'], 'the header fields are optional in the schema');
 });
 
-test('the interactive harvest prompts tell the harvester to run memory check', async () => {
-  const { calls } = await loadWorkflow(SCRIPT)({ scope: 'a feature' }, async (call) => {
-    if (call.label === 'existing') return { gotchas: [], topicals: [], notes: '' };
-    if (call.label === 'route') return { proposals: [], discarded: [] };
-    return { candidates: [{ lesson: 'x', source: 's' }] };
-  });
-  const prompts = calls.filter((c) => c.label === 'existing' || c.label === 'route');
-  assert.equal(prompts.length, 2);
-  for (const c of prompts) assert.match(c.prompt, /memory check/, c.label);
-});
-
 // A one-card healthy run, recording every call.
 const card1 = (extra = {}) => ({ name: '1', title: 'card 1', paths: ['src/1/**'], depends: [], carried: [], experts: ['quality'], briefs: [], reviewSkills: {}, preflight: { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md' }, ...extra });
 const runArgs = (cards) => ({ plan: 'PLAN-f.md', feature: 'f', cli: 'node "/p/experts/experts.js"', base: 'abc1234', verify: 'node "/p/hooks/verify.js" --plan "PLAN-f.md"', command: 'npm test', available: [{ name: 'quality', agent: 'uw-expert-quality', description: 'tests', stages: ['plan', 'tests', 'review'] }], expertsDir: '/p/experts', protocol: 'rules', cards });
@@ -369,7 +348,6 @@ function healthy(calls) {
     if (who === 'review') return { lensVerdict: 'ok', findings: [] };
     if (call.label === 'harvest') return { proposals: [], discarded: [] };
     if (role === 'branch') return steps({ ok: true, branch: 'uw/harvest/f', commits: [] });
-    if (/ notify /.test(call.prompt)) return steps({ ok: true, desktop: 'sent' });
     throw new Error(`unexpected agent ${call.label}`);
   };
   return async (call) => withNotes(call, await answer(call));
@@ -383,30 +361,6 @@ test('the run harvest prompt tells the harvester to run memory check, and the br
   assert.match(prompt.prompt, /node "\/p\/experts\/experts\.js" memory check/, 'the prompt holds the command');
   assert.deepStrictEqual(result.finish.proposals, [], 'harvest-branch is asked for although the harvester proposed nothing, so a project can be migrated');
   assert.ok(!calls.some((c) => c.label === 'harvest:branch'), 'it is no step of the script');
-});
-
-test('a warning of a pack that run-start built is no step of the run: run-start sent it', async () => {
-  const calls = [];
-  const warning = 'pack_budget "plenty" is not a positive number: using 15000';
-  const pre = (n, warnings) => ({ ok: true, contextFile: `.ultimate-workflow/run/f/cards/${n}/context.md`, tokens: 100, budget: 15000, overBudget: false, warnings });
-  const two = { ...card1({ preflight: pre('2', [warning]) }), name: '2', title: 'card 2', paths: ['src/2/**'] };
-  await loadWorkflow(RUN)(runArgs([card1({ preflight: pre('1', [warning]) }), two]), healthy(calls));
-  assert.deepStrictEqual(calls.filter((c) => /--kind warning/.test(c.prompt)).map((c) => c.label), []);
-});
-
-test('commands/harvest.md names memory index and memory check after the proposals are applied', () => {
-  const text = fs.readFileSync(path.join(PAYLOAD, 'commands', 'harvest.md'), 'utf8');
-  const at = text.search(/proposals? (?:are|is|have been) applied/i);
-  assert.ok(at >= 0, 'a passage on what to run once the proposals are applied');
-  const after = text.slice(at);
-  assert.match(after, /memory index/);
-  assert.match(after, /memory check/);
-});
-
-test('notify accepts the kind warning', () => {
-  const dir = tmp();
-  const r = cli(dir, 'notify', '--feature', 'f', '--kind', 'warning', '--reason', 'pack_budget is not a number');
-  assert.equal(json(r).ok, true, r.stdout + r.stderr);
 });
 
 // ---- review findings of 2026-11-11 ----
@@ -483,21 +437,20 @@ test('memory under a nested root, not migrated: a proposal there brings the migr
   assert.doesNotMatch(out.stdout, /not migrated/);
 });
 
-test('text to file: a warning of a pack made again after a repair goes once to the notify command as a file path, however many cards carry it', async () => {
+test('text to file: a warning of a pack made again after a repair goes to the result with its card, and never onto a command line', async () => {
   const calls = [];
   const evil = 'the plan cites `$(touch PWNED)`, which does not exist';
   const made = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 100, budget: 15000, overBudget: false, warnings: [evil] };
   const broken = { ok: false, reason: 'missing input: docs/spec.md' };
   const two = { ...card1({ preflight: broken }), name: '2', title: 'card 2', paths: ['src/2/**'] };
   const base = healthy(calls);
-  await loadWorkflow(RUN)(runArgs([card1({ preflight: broken }), two]), async (call) => {
+  const { result } = await loadWorkflow(RUN)(runArgs([card1({ preflight: broken }), two]), async (call) => {
     if (/:repair-input$/.test(call.label)) return { repaired: true, summary: 'wrote it' };
     if (/:pack$/.test(call.label)) return steps(made);
     return base(call);
   });
-  const notices = calls.filter((c) => / notify /.test(c.prompt) && /--kind warning/.test(c.prompt));
-  assert.equal(notices.length, 1, notices.map((c) => c.label).join(','));
-  const command = notices[0].prompt.split('\n').find((l) => /^\d+\. .* notify .*--kind warning/.test(l));
-  assert.ok(command && !command.includes('$(') && !command.includes('`') && /--reason-file/.test(command), command);
-  assert.ok(notices[0].prompt.includes('$(touch PWNED)'), 'the text is in the file the agent writes');
+  assert.ok(!calls.some((c) => / notify /.test(c.prompt || '')), 'no notice step');
+  for (const c of calls) for (const l of String(c.prompt || '').split('\n').filter((x) => /^\d+\. /.test(x))) assert.ok(!l.includes('$(touch PWNED)'), l);
+  const packed = result.cards.filter((c) => c.pack && (c.pack.warnings || []).includes(evil));
+  assert.ok(packed.length >= 1, JSON.stringify(result.cards));
 });

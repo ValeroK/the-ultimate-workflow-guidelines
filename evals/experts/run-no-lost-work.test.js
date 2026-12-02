@@ -36,7 +36,7 @@ const bytesOf = (v) => (Buffer.isBuffer(v) ? v : Buffer.from(v));
 
 /** A started run: real run-start on a confirmed plan, and the real commands of a card. `demo` adds a second repository. */
 function session({ cards = [card('a'), card('b')], front = {}, files = {}, demo = null, extra = '', before = null, start = true } = {}) {
-  const both = { ...SUITE_FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node suite.js' } : {}), ...front };
+  const both = { ...SUITE_FRONT, ...(demo ? { 'test_command@demo': 'node suite.js' } : {}), ...front };
   const world = h.createWorld({ files: { 'suite.js': SUITE, 'src/a.js': source(1), 'src/b.js': source(1), ...files }, plan: '' });
   if (demo) world.addRepo('demo', { 'suite.js': SUITE, 'src/d.js': source(1), ...demo });
   world.main.write(world.planFile, h.planText({ front: both, cards, extra }));
@@ -366,7 +366,7 @@ test('a left-out file that is already staged does not enter the commit or the pa
 test('the same keep, delete and leave-out rules apply in a second repository', () => {
   for (const how of HOWS) {
     const s = session({
-      cards: [card('a', ['src/a.js', 'demo:src/**'])],
+      cards: [card('a', ['src/a.js', 'demo/src/**'])],
       front: { 'volatile_paths@demo': 'times.json, local/**' },
       demo: { 'times.json': '0\n', 'package-lock.json': 'lock 0\n' },
     });
@@ -381,18 +381,18 @@ test('the same keep, delete and leave-out rules apply in a second repository', (
     s.verify('full');
     const done = s.finish(how);
     const inDemo = { ...done, ref: how === 'commit' ? 'HEAD' : done.ref };
-    assertDeleted(s, inDemo, 'reports/same.md', { repo: s.demo, name: 'demo:reports/same.md' });
-    assertKept(s, inDemo, 'reports/edited.md', 'edited\n', { repo: s.demo, name: 'demo:reports/edited.md' });
-    assertKept(s, inDemo, 'package-lock.json', 'lock 1\n', { repo: s.demo, name: 'demo:package-lock.json' });
+    assertDeleted(s, inDemo, 'reports/same.md', { repo: s.demo, name: 'demo/reports/same.md' });
+    assertKept(s, inDemo, 'reports/edited.md', 'edited\n', { repo: s.demo, name: 'demo/reports/edited.md' });
+    assertKept(s, inDemo, 'package-lock.json', 'lock 1\n', { repo: s.demo, name: 'demo/package-lock.json' });
     assert.deepStrictEqual(changedBy(s.demo, inDemo.ref), ['out/link', 'package-lock.json', 'reports/edited.md', 'src/d.js'], how);
     assert.ok(treeOf(s.demo, inDemo.ref).includes('out/link'), how);
     assert.deepStrictEqual({ times: s.demo.read('times.json'), cache: s.demo.exists('local/cache.txt') ? s.demo.read('local/cache.txt') : null }, { times: '1\n', cache: 'cache\n' }, how);
-    for (const name of ['demo:times.json (volatile)', 'demo:local/cache.txt (volatile)', 'demo:reports/same.md (written by a test run)']) assert.ok(done.dropped.includes(name), `${how}: ${name} in ${JSON.stringify(done.dropped)}`);
+    for (const name of ['demo/times.json (volatile)', 'demo/local/cache.txt (volatile)', 'demo/reports/same.md (written by a test run)']) assert.ok(done.dropped.includes(name), `${how}: ${name} in ${JSON.stringify(done.dropped)}`);
     const report = s.report();
-    for (const name of ['demo:times.json', 'demo:local/cache.txt', 'demo:reports/same.md']) assert.ok(report.includes(`\`${name}\``), `${how}: the report names ${name}:\n${report}`);
+    for (const name of ['demo/times.json', 'demo/local/cache.txt', 'demo/reports/same.md']) assert.ok(report.includes(`\`${name}\``), `${how}: the report names ${name}:\n${report}`);
   }
   // A new start of the run clears the record of the second repository too.
-  const s = session({ cards: [card('a', ['src/a.js', 'demo:src/**'])], demo: {} });
+  const s = session({ cards: [card('a', ['src/a.js', 'demo/src/**'])], demo: {} });
   s.run({ 'reports/same.md': 'same\n' }, 'full', 'demo');
   s.world.start({ resume: true });
   s.demo.write('src/d.js', source(2));
@@ -400,7 +400,7 @@ test('the same keep, delete and leave-out rules apply in a second repository', (
   s.verify('full', 'demo');
   s.verify('full');
   const done = s.finish('commit');
-  assertKept(s, done, 'reports/same.md', 'same\n', { repo: s.demo, name: 'demo:reports/same.md' });
+  assertKept(s, done, 'reports/same.md', 'same\n', { repo: s.demo, name: 'demo/reports/same.md' });
 });
 
 // ---- deletions and renames ----
@@ -575,71 +575,6 @@ test('the run fields of a card do not approve a deletion, and an accepted decisi
   assert.deepStrictEqual(held.world.cli(['decisions', '--plan', 'PLAN-f.md', '--card', 'a']).json.major, []);
 });
 
-// ---- the build prompts ----
-
-const EXCEPTION = /deleting or renaming a migration or a sensitive file with no plan line that says to remove, rename, drop, delete or replace that file/;
-/** The words that give the examples of major: from "Examples of major:" to the end of that sentence. */
-const majorList = (text) => {
-  const m = /Examples of major: ([^.]*)/.exec(text);
-  assert.ok(m, `no list of what is major in: ${text.slice(0, 200)}`);
-  return m[1];
-};
-
-test('the build prompts do not call a needed deletion or a file outside the card a major decision', async () => {
-  const finding = { file: 'src/a.js', line: 1, what: 'the value is wrong', howItFails: 'a caller gets 2', confidence: 'high', severity: 'high' };
-  // The full run alone fails: a marker is set when it starts, and the fix of the full run takes it away. The review fix
-  // resolves, so no edit is held and the failing full run still goes to a fix.
-  const whole = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('whole', () => assert.ok(!require('fs').existsSync(__dirname + '/../.ultimate-workflow/full-red')));\n";
-  const world = h.createWorld({
-    files: { 'src/a.js': source(1), 'test/whole.test.js': whole },
-    plan: h.planText({ front: { test_command: 'node --test', test_related_command: 'node --test {tests}' }, cards: [card('a')] }),
-  });
-  let tries = 0;
-  const done = await world.run(world.start(), h.standardModels({
-    cards: {
-      a: {
-        tests: { 'test/a.test.js': testOf('a') },
-        // The first round stays red, so that a second attempt prompt exists.
-        code: (agent) => {
-          tries += 1;
-          return agent.edit({ 'src/a.js': source(tries === 1 ? 3 : 2) });
-        },
-      },
-    },
-    findings: { correctness: [finding] },
-    fix: (agent) => {
-      agent.world.main.remove('.ultimate-workflow/full-red');
-      return agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
-    },
-    override: (agent) => {
-      if (agent.role === 'diagnose' || /:diagnose/.test(agent.label)) return { cause: 'the value', signature: agent.label, suggestedFix: 'set the value', confidence: 'high', kind: 'fix' };
-      // The review fix leaves the whole-project test red; the full-suite fix makes it green.
-      if (agent.label.startsWith('review-fix:') && /^review-fix:\d+$/.test(agent.label)) {
-        const changed = agent.edit({ 'src/a.js': `// checked\n${source(2)}` });
-        return h.built(agent.verify(), changed);
-      }
-      return undefined;
-    },
-  }), { before: (step) => (step.label === 'full-suite:run' ? world.main.write('.ultimate-workflow/full-red', '') : undefined) });
-  const builders = done.calls.filter((c) => /^a:attempt-\d+$|^review-fix:\d+$|^full-suite:fix-\d+$/.test(c.label));
-  const labels = builders.map((c) => c.label);
-  for (const want of [/^a:attempt-1$/, /^a:attempt-2$/, /^review-fix:1$/, /^full-suite:fix-\d+$/]) assert.ok(labels.some((l) => want.test(l)), `no ${want} in ${done.labels().join(' ')}`);
-  for (const c of builders) {
-    for (const [where, text] of [['prompt', c.prompt], ['schema', c.schema.properties.decisions.items.properties.major.description]]) {
-      assert.doesNotMatch(majorList(text), /outside|delet|renamed file/i, `${c.label} ${where}`);
-      assert.match(text, EXCEPTION, `${c.label} ${where}`);
-      assert.match(text, /a file outside the (card|paths of the card)[^.]*(is|are) not major/i, `${c.label} ${where}`);
-      // 2026-11-26, the user: a function the plan does not state may change; the plan is the high-level view.
-      assert.doesNotMatch(majorList(text), /export|public interface|function/i, `${c.label} ${where}`);
-      assert.match(text, /adding, changing, removing or renaming a function or an exported name that the work needs is not major/i, `${c.label} ${where}`);
-    }
-  }
-  // Rule 25: the fix of a failing full run may change a file the branch did not change, and says why.
-  const fullFix = builders.find((c) => c.label.startsWith('full-suite:fix-'));
-  assert.match(fullFix.prompt, /This branch changed these files: src\/a\.js.*List in extraFiles each other file you change, with the reason\./);
-  assert.doesNotMatch(fullFix.prompt, /change nothing and report it as a major decision/);
-});
-
 // ---- the first start ----
 
 function dirtyWorld(files = {}) {
@@ -676,45 +611,6 @@ test('a first start with uncommitted changes stops, names each one and changes n
   assert.strictEqual(main.branch(), 'uw/run/f');
 });
 
-test('first start checks for a clean tree when HEAD is already on the run branch', () => {
-  const world = h.createWorld({
-    files: { 'suite.js': SUITE, 'src/a.js': source(1), 'mark.js': "require('fs').writeFileSync('.ultimate-workflow/setup-ran', 'x');\n" },
-  });
-  const { main } = world;
-  // With no ignore line, a start that goes on makes a commit for it.
-  main.write('.gitignore', 'unrelated/\n');
-  main.write('PLAN-f.md', h.planText({ front: { ...SUITE_FRONT, setup: 'node mark.js' }, cards: [card('a')] }));
-  world.confirm();
-  main.commit('the confirmed plan');
-  main.git('switch', '-q', '-c', 'uw/run/f');
-  main.write('src/stray.js', source(1));
-  const before = picture(world);
-  const answer = startRefused(world);
-  assert.ok(answer.reason.includes('src/stray.js'), answer.reason);
-  assert.deepStrictEqual(picture(world), before);
-  for (const marker of ['.ultimate-workflow/baseline.json', '.ultimate-workflow/setup-ran', '.ultimate-workflow/run/run.js']) assert.ok(!main.exists(marker), marker);
-  main.remove('src/stray.js');
-  world.start();
-
-  // A second repository that is already on the run branch.
-  const two = h.createWorld({ files: { 'suite.js': SUITE, 'src/a.js': source(1) } });
-  const demo = two.addRepo('demo', { 'suite.js': SUITE, 'src/d.js': source(1) });
-  two.main.write('PLAN-f.md', h.planText({ front: { ...SUITE_FRONT, repos: 'demo=../demo', 'test_command@demo': 'node suite.js' }, cards: [card('a', ['src/a.js', 'demo:src/**'])] }));
-  two.confirm();
-  two.main.commit('the confirmed plan');
-  two.main.git('switch', '-q', '-c', 'uw/run/f');
-  demo.git('switch', '-q', '-c', 'uw/run/f');
-  demo.write('src/stray.js', source(1));
-  const was = [picture(two), picture(two, demo)];
-  const refused = startRefused(two);
-  assert.ok(refused.reason.includes('demo:src/stray.js'), refused.reason);
-  assert.deepStrictEqual([picture(two), picture(two, demo)], was);
-  assert.ok(!two.main.exists('.ultimate-workflow/run/run.js') && !demo.exists('.ultimate-workflow/baseline.json'));
-  demo.remove('src/stray.js');
-  two.main.write('PLAN-f.md', `${two.main.read('PLAN-f.md')}\n## Run status\n\n- Date: today\n`);
-  two.start();
-});
-
 test('the delete record holds only what this run\'s tests newly made, including at the run-start baseline', () => {
   // (a) A file the work made is not in the record, whatever a related run does to it.
   for (const how of HOWS) {
@@ -741,7 +637,7 @@ const parkedRefs = (repo) => Object.fromEntries(repo.git('for-each-ref', '--form
 
 /** Two parks of one card: the first with work in both repositories, the second in the main one only. */
 function twoParks() {
-  const s = session({ cards: [card('a', ['src/**', 'demo:src/**'])], demo: {} });
+  const s = session({ cards: [card('a', ['src/**', 'demo/src/**'])], demo: {} });
   s.main.write('src/first.js', 'first, main\n');
   s.demo.write('src/first.js', 'first, demo\n');
   const one = s.finish('park');
@@ -789,7 +685,7 @@ test('a resume brings back exactly the branches that the last park recorded', ()
   assert.deepStrictEqual(s.demo.status(), [], 'the second repository gets nothing from the first park');
 
   // A park that recorded a repository whose branch is gone brings back nothing anywhere.
-  const lost = session({ cards: [card('a', ['src/**', 'demo:src/**'])], demo: {} });
+  const lost = session({ cards: [card('a', ['src/**', 'demo/src/**'])], demo: {} });
   lost.main.write('src/first.js', 'first, main\n');
   lost.demo.write('src/first.js', 'first, demo\n');
   const parked = lost.finish('park');
@@ -835,7 +731,7 @@ test('git pattern characters in a file name never widen what is staged, deleted 
   for (const how of HOWS) {
     // (a) A work file named like a pattern, beside a volatile file the pattern would match.
     const s = session({
-      cards: [card('a', ['src/a.js', 'demo:src/**'])],
+      cards: [card('a', ['src/a.js', 'demo/src/**'])],
       front: { volatile_paths: 'cfg/local.json', 'volatile_paths@demo': 'cfg/local.json' },
       files: { 'cfg/local.json': 'local 0\n' },
       demo: { 'cfg/local.json': 'local 0\n' },

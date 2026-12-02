@@ -23,33 +23,23 @@ const say = (s = '') => out.push(s);
 const SHOWN = ['plan_confirmed', 'tests_confirmed', 'prd_confirmed', 'design_confirmed', 'test_command'];
 
 /**
- * Where the domain experts stand: what the plan decided, and whether a commit would pass the commit check
- * right now. Never throws.
+ * Where the domain experts stand: which experts the changes call for, and whether a commit would pass the commit
+ * check right now. Never throws.
  */
 function expertsReport(cwd, state) {
   if (state.stage !== 'feature' || !state.file) return null;
   try {
-    const parsed = expertsLib.readExperts(fs.readFileSync(state.file, 'utf8'));
     const evidence = expertsLib.commitEvidence(cwd, state.file, undefined, { stage: state.stage, script: expertsLib.verifyScript() });
     const verdict = gates.commitGate(evidence);
     return {
-      decided: parsed.present,
-      selected: parsed.experts,
+      required: evidence.required || [],
       available: expertsLib.list().experts.map((e) => e.name),
-      effective: (() => {
-        try {
-          const e = expertsLib.effectiveExperts(cwd, state.file);
-          return { source: e.source, cards: e.cards, experts: e.experts, planExperts: e.planExperts, ...(e.reason ? { reason: e.reason } : {}) };
-        } catch {
-          return null;
-        }
-      })(),
       openFindings: (evidence.open || []).length,
       commit: verdict.allow ? { allowed: true, reason: null, ...(verdict.outcome ? { outcome: verdict.outcome, why: verdict.why } : {}), missing: [] } : { allowed: false, reason: verdict.reason, missing: (verdict.missing || []).map((m) => m.kind) },
       lastCheck: stateLib.readCommitStamp(cwd),
     };
   } catch (err) {
-    return { decided: false, selected: [], available: [], openFindings: 0, commit: { allowed: true, reason: null, missing: [] }, lastCheck: null, error: err && err.message ? err.message : 'unknown error' };
+    return { required: [], available: [], openFindings: 0, commit: { allowed: true, reason: null, missing: [] }, lastCheck: null, error: err && err.message ? err.message : 'unknown error' };
   }
 }
 
@@ -141,10 +131,7 @@ function render(r) {
   if (e) {
     say('');
     say('Experts:');
-    say(`         ${e.decided ? `decided: [${e.selected.join(', ')}]` : 'no decision recorded in the plan yet'}`);
-    if (e.effective && e.effective.source === 'card' || e.effective.source === 'cards') {
-      say(`         card ${e.effective.cards.join(', ')}: [${e.effective.experts.join(', ')}] (plan: ${e.effective.planExperts.length}) -- the commit is held to these`);
-    }
+    say(`         these changes call for: ${e.required.length ? `[${e.required.join(', ')}]` : 'none'}`);
     say(`         available: ${e.available.join(', ') || 'none'}`);
     if (e.openFindings > 0) say(`         open blocking findings: ${e.openFindings} (${gates.EXPERTS_CLI} findings)`);
     say(`         commit: ${e.commit.allowed ? 'allowed now' : `BLOCKED -- ${e.commit.reason}`}`);

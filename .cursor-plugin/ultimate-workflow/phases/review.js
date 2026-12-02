@@ -4,7 +4,6 @@ export const meta = {
   whenToUse:
     'After implementation, before opening a PR. Runs orthogonal lenses in parallel, then tries to refute what they found. Writes nothing.',
   phases: [
-    { title: 'Recheck', detail: 'ask again which domain experts apply to the real diff; can only add' },
     { title: 'Lenses', detail: 'independent reviewers, one concern each' },
     { title: 'Verify', detail: 'adversarial pass -- refute what cannot be substantiated' },
   ],
@@ -35,21 +34,18 @@ const extraLenses = ((args && args.lenses) || '')
 
 // @shared core-lenses
 
-// @shared selection
 // @shared lane-helpers
 
 // Domain experts run as extra lenses under their own agent type. Which experts exist is
 // whatever experts/experts.js found in the agents folder (args.available); which of them
-// were chosen at planning time is args.experts (read from the plan). Before the lenses run,
-// the same question is asked again of the real diff and the answer is merged in by code:
-// the diff can add an expert and can never remove one.
+// review is args.experts, which experts.js prepare chose in code from the diff alone.
 //
 // A review that was not told what is available stops, because a skipped list would look
 // exactly like "no expert was needed". Opting out is explicit (args.noExperts) and recorded.
 const noExperts = Boolean(args && args.noExperts)
 const expertsOnly = Boolean(args && args.expertsOnly)
 const available = (args && args.available) || []
-const planned = asList(args && args.experts)
+const chosen = asList(args && args.experts)
 
 if (!noExperts) {
   if (!args || args.available === undefined || args.available === null) {
@@ -61,20 +57,19 @@ if (!noExperts) {
   if (!wellFormedAvailable(available)) {
     return { ok: false, error: 'args.available is not the output of experts/experts.js list. Nothing was reviewed.' }
   }
-  const unknownPlanned = planned.filter((n) => !available.some((e) => e.name === n))
-  if (unknownPlanned.length > 0) {
-    return { ok: false, error: `The plan names expert(s) that are not installed: ${unknownPlanned.join(', ')}. Nothing was reviewed.`, available: available.map((e) => e.name) }
+  const unknown = chosen.filter((n) => !available.some((e) => e.name === n))
+  if (unknown.length > 0) {
+    return { ok: false, error: `args.experts names expert(s) that are not installed: ${unknown.join(', ')}. Nothing was reviewed.`, available: available.map((e) => e.name) }
   }
   const missing = available.length > 0 ? ['diffFile', 'expertsDir', 'skills'].filter((k) => !args[k]) : []
   if (missing.length > 0) {
     return { ok: false, error: `Experts need ${missing.join(' and ')} in args (experts/experts.js prepare produces the diff file and the skills). Nothing was reviewed.` }
   }
 }
-if (noExperts && (planned.length > 0 || expertsOnly)) {
-  return { ok: false, error: 'noExperts contradicts experts/expertsOnly: pass one or the other. Nothing was reviewed.' }
+if (noExperts && expertsOnly) {
+  return { ok: false, error: 'noExperts contradicts expertsOnly: pass one or the other. Nothing was reviewed.' }
 }
 
-// @shared recheck
 // @shared experts-check
 // @shared review-core
 // @shared read-first
@@ -86,11 +81,6 @@ const droppedFor = (name) => {
   const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
   return (entry && Array.isArray(entry.dropped) ? entry.dropped : []).filter((x) => typeof x === 'string')
 }
-// The names of the review skills prepare chose for an expert, for `review-when-skills`.
-const skillNames = (name) => {
-  const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
-  return entry && Array.isArray(entry.skills) ? entry.skills.map((x) => x && x.name) : []
-}
 
 // The review itself is the shared reviewRange (lib/phase-shared.js), the same code the run uses at its end.
 return await reviewRange({
@@ -100,11 +90,9 @@ return await reviewRange({
   noExperts,
   expertsOnly,
   available,
-  planned,
-  keep: args && args.keep,
+  experts: chosen,
   delta: args && args.delta,
   deltaFile: args && args.deltaFile,
-  recheck: args && args.recheck,
   diffFile: args && args.diffFile,
   marker: args && args.marker,
   expertsDir: args && args.expertsDir,
@@ -112,6 +100,5 @@ return await reviewRange({
   deps: args && args.deps,
   skillsFor,
   droppedFor,
-  skillNames,
-  phases: { recheck: 'Recheck', lenses: 'Lenses', verify: 'Verify' },
+  phases: { lenses: 'Lenses', verify: 'Verify' },
 })

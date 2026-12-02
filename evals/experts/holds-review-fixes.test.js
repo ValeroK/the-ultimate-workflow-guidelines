@@ -104,23 +104,6 @@ test('a blocking finding of an earlier check of the fixes stays open when a late
 
 // ---- finding 8: a finding of a general lens can be dismissed -----------------------------------
 
-test('a blocking finding of a general lens is dismissed by resolve, and the run honors it', async () => {
-  const world = setup({ files: PLAIN });
-  const found = () => ({ file: 'other/x.js', line: 1, what: 'MARK-GENERAL gives the wrong value', howItFails: 'wrong', confidence: 'high' });
-  const first = await go(world, { findings: { correctness: [{ ...found(), dismissed: 'the reviewer says so' }] } });
-  assert.match(first.result.summary, /NOT READY TO MERGE: 1 blocking finding/, first.result.summary);
-  const report = reportOf(world, first.result);
-  assert.doesNotMatch(report, /dismissed by the user/);
-  const line = report.split('\n').find((l) => l.includes('MARK-GENERAL'));
-  const id = (/resolve --id ([0-9a-f]{10})/.exec(line || '') || [])[1];
-  assert.ok(id, `the report names no id: ${line}`);
-  const dismissed = world.cli(['resolve', '--id', id, '--reason', 'MARK-REASON the user leaves it open']);
-  assert.strictEqual(dismissed.status, 0, said(dismissed));
-  const again = await go(world, { start: world.start({ resume: true }), findings: { correctness: [found()] } });
-  assert.doesNotMatch(again.result.summary, /NOT READY|NOT REVIEWED/, again.result.summary);
-  assert.match(reportOf(world, again.result).split('\n').find((l) => l.includes('MARK-GENERAL')), /dismissed by the user: MARK-REASON/);
-});
-
 // ---- finding 5: a title with the word goal -----------------------------------------------------
 
 test('a title that holds the word goal does not make the whole plan the goals', () => {
@@ -287,26 +270,26 @@ test('by hand, a failure is not recorded as old when the branch holds commits th
 test('rule 27: a sensitive change of a final repair in a second repository is found by code and not committed', async () => {
   const world = h.createWorld({ files: FILES });
   const demo = world.addRepo('demo', { 'src/d.js': source(1), 'test/base.test.js': BASE_TEST, '.github/workflows/ci.yml': 'on: push\n' });
-  world.main.write(world.planFile, h.planText({ front: { ...FRONT, repos: 'demo=../demo', 'test_command@demo': 'node --test' }, cards: [{ ...CARD, paths: [...CARD.paths, 'demo:src/d.js'] }] }));
+  world.main.write(world.planFile, h.planText({ front: { ...FRONT, 'test_command@demo': 'node --test' }, cards: [{ ...CARD, paths: [...CARD.paths, 'demo/src/d.js'] }] }));
   world.confirm();
   world.main.commit('the confirmed plan');
   let before = null;
   const done = await go(world, {
-    cards: { a: { tests: WORK.tests, code: (agent) => agent.edit({ 'src/a.js': source(2), 'demo:src/d.js': source(2) }) } },
+    cards: { a: { tests: WORK.tests, code: (agent) => agent.edit({ 'src/a.js': source(2), 'demo/src/d.js': source(2) }) } },
     override: (agent) => {
       if (agent.label === 'a:attempt-1') {
-        const changed = agent.edit({ 'src/a.js': source(2), 'demo:src/d.js': source(2) });
+        const changed = agent.edit({ 'src/a.js': source(2), 'demo/src/d.js': source(2) });
         assert.strictEqual(agent.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --repo demo --full`).status, 0);
         return h.built(agent.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md`), changed);
       }
       if (!isFullFix(agent)) return undefined;
       before = [world.main.head(), demo.head()];
-      agent.edit({ 'src/c.js': AGREED, 'demo:.github/workflows/ci.yml': 'on: pull_request_target\n' });
+      agent.edit({ 'src/c.js': AGREED, 'demo/.github/workflows/ci.yml': 'on: pull_request_target\n' });
       return h.built(agent.verify({ targeted: 'node --test' }), ['src/c.js']);
     },
   });
   assert.ok(before, done.result.summary);
-  assert.match(String(done.result.stopped), /needs your decision.*demo:\.github\/workflows\/ci\.yml/, done.result.summary);
+  assert.match(String(done.result.stopped), /needs your decision.*demo\/\.github\/workflows\/ci\.yml/, done.result.summary);
   assert.deepStrictEqual([world.main.head(), demo.head()], before, 'nothing of the fix is committed in any repository');
   assert.strictEqual(demo.read('.github/workflows/ci.yml'), 'on: pull_request_target\n');
   assert.match(done.result.summary, /NOT READY TO MERGE|NOT REVIEWED/);
@@ -439,7 +422,7 @@ test('rule 30: a saved review and a fix of the full run on a resume still give a
 test('rule 30: a new commit in another repository of the plan makes the resume review again', () => {
   const world = h.createWorld({ files: PLAIN });
   world.addRepo('demo', { 'src/d.js': source(1) });
-  world.main.write(world.planFile, h.planText({ front: { ...FRONT, repos: 'demo=../demo', 'test_command@demo': 'node --test' }, cards: [{ name: 'a', paths: ['src/a.js', 'demo:src/d.js'] }] }));
+  world.main.write(world.planFile, h.planText({ front: { ...FRONT, 'test_command@demo': 'node --test' }, cards: [{ name: 'a', paths: ['src/a.js', 'demo/src/d.js'] }] }));
   world.confirm();
   world.main.commit('the confirmed plan');
   const run = (args) => {

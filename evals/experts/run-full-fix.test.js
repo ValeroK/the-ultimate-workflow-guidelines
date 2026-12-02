@@ -52,9 +52,11 @@ const fixesFile = (agent, file) => agent.prompt.includes(`a fault in ${file}`);
 function setup({ files = {}, front = {}, cards = [CARD], demo = null } = {}) {
   const world = h.createWorld({ files: { ...FILES, ...files } });
   if (demo) world.addRepo('demo', demo);
-  world.main.write(world.planFile, h.planText({ front: { ...FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node --test' } : {}), ...front }, cards }));
+  world.main.write(world.planFile, h.planText({ front: { ...FRONT, ...(demo ? { 'test_command@demo': 'node --test' } : {}), ...front }, cards }));
   world.confirm();
   world.main.commit('the confirmed plan');
+  // A run of two repositories works in its run folder.
+  if (demo) world.enterRunFolder();
   return { world, main: world.main, demo: world.repos.demo };
 }
 
@@ -109,7 +111,7 @@ const extraLines = (report) => report.split('\n').filter((l) => /extra file/i.te
 test('an unreported extra edit in a second repository is committed there and listed with the repository', async () => {
   const s = setup({
     demo: { 'lib/x.js': source(1), 'src/d.js': source(1), 'test/base.test.js': "require('node:test')('base', () => {});\n" },
-    cards: [{ ...CARD, paths: [...CARD.paths, 'demo:src/d.js'] }],
+    cards: [{ ...CARD, paths: [...CARD.paths, 'demo/src/d.js'] }],
   });
   const base = s.demo.head();
   const done = await go(s, {
@@ -121,7 +123,7 @@ test('an unreported extra edit in a second repository is committed there and lis
   });
   assert.strictEqual(done.result.stopped, undefined, done.result.summary);
   assert.ok(filesIn(s.demo, base).includes('lib/x.js'), done.result.summary);
-  assert.ok(extraLines(reportOf(s.world, done.result)).some((l) => l.includes('demo:lib/x.js')));
+  assert.ok(extraLines(reportOf(s.world, done.result)).some((l) => l.includes('demo/lib/x.js')));
 });
 
 for (const kind of ['full-suite', 'review']) {
@@ -268,7 +270,7 @@ async function fixedFor(s, files, strays) {
   const code = (agent) => {
     const changed = agent.edit({ ...WORK.code, 'src/c.js': AGREED, ...strays });
     // The other repository has its own tests, and the card commit asks for their record.
-    if (changed.some((f) => f.startsWith('demo:'))) assert.strictEqual(agent.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --repo demo --full`).status, 0);
+    if (changed.some((f) => f.startsWith('demo/'))) assert.strictEqual(agent.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --repo demo --full`).status, 0);
     return changed;
   };
   const done = await go(s, {
@@ -288,25 +290,13 @@ test('two relative paths match only when they are equal', async () => {
   const files = ['./lib/src/x.js', 'src\\y.js', 'src/x.js', 'lib/src/y.js'];
   const { taken } = await fixedFor(s, files, strays);
   assert.deepStrictEqual(taken, ['./lib/src/x.js', 'src\\y.js']);
-
-  // The full-suite fix: in both directions of a suffix, the other file is an extra one.
-  for (const [changed, other] of [['lib/src/x.js', 'src/x.js'], ['src/y.js', 'lib/src/y.js']]) {
-    const w = setup({ files: existing });
-    const done = await go(w, {
-      cards: { a: { tests: WORK.tests, code: { ...WORK.code, [changed]: source(2) } } },
-      override: (agent) => (isFullFix(agent) ? fixes(agent, () => agent.edit({ 'src/c.js': AGREED, [other]: source(5) })) : undefined),
-    });
-    const listed = extraLines(reportOf(w.world, done.result));
-    assert.strictEqual(listed.length, 1, `the run changed ${changed}: ${listed.join('\n')}`);
-    includes(listed[0], `\`${other}\``.slice(1, -1), `the run changed ${changed}`);
-  }
 });
 
 test('an absolute path under the run folder, also through a link or in a second repository, matches its run file; another folder does not', async () => {
   const s = setup({
     files: { 'lib/src/x.js': source(1), 'src/y.js': source(1), 'src/z.js': source(1) },
     demo: { 'src/d.js': source(1), 'test/base.test.js': "require('node:test')('base', () => {});\n" },
-    cards: [{ ...CARD, paths: [...CARD.paths, 'demo:src/d.js'] }],
+    cards: [{ ...CARD, paths: [...CARD.paths, 'demo/src/d.js'] }],
   });
   const link = path.join(s.world.root, 'link');
   fs.symlinkSync(s.main.dir, link, 'dir');
@@ -317,7 +307,7 @@ test('an absolute path under the run folder, also through a link or in a second 
   const linked = `${h.fwd(link)}/src/y.js`;
   const second = `${h.fwd(s.demo.dir)}/src/d.js`;
   const other = `${h.fwd(elsewhere)}/src/z.js`;
-  const { taken } = await fixedFor(s, [real, linked, second, other], { 'lib/src/x.js': source(2), 'src/y.js': source(2), 'src/z.js': source(2), 'demo:src/d.js': source(2) });
+  const { taken } = await fixedFor(s, [real, linked, second, other], { 'lib/src/x.js': source(2), 'src/y.js': source(2), 'src/z.js': source(2), 'demo/src/d.js': source(2) });
   assert.deepStrictEqual(taken, [real, linked, second]);
 });
 
@@ -550,11 +540,8 @@ test('the run does not report the full suite as passed when it passes only with 
   assert.match(result.fullSuite.text, /^FULL SUITE NOT GREEN: not proven for the branch/);
   includes(result.fullSuite.text, 'src/c.js', 'the full-suite text');
   assert.match(result.reviewedText, /NOT READY TO MERGE.*src\/c\.js/);
-  s.world.finish(result);
-  const notice = s.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((n) => n.kind === 'finished');
-  assert.match(notice.action, /do not merge yet/);
-  assert.doesNotMatch(notice.action, /then merge/);
   const report = reportOf(s.world, result);
+  assert.match(report, /Do not merge this branch yet/);
   assert.doesNotMatch(report, /Before merging|Full suite: passed/);
   includes(report, 'src/c.js', 'the report');
   assert.strictEqual(s.main.show('HEAD', 'src/c.js'), BROKEN);

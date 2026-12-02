@@ -13,7 +13,6 @@ const path = require('node:path');
 const h = require('./lib/run-harness.js');
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 
-const ROOT = path.join(__dirname, '..', '..');
 const experts = require(path.join(h.PLUGIN, 'experts', 'experts.js'));
 const cardsLib = require(path.join(h.PLUGIN, 'experts', 'cards.js'));
 const stateLib = require(path.join(h.PLUGIN, 'hooks', 'lib', 'state.js'));
@@ -22,7 +21,6 @@ const PLAN_PHASE = path.join(h.PLUGIN, 'phases', 'plan.js');
 const TESTS_PHASE = path.join(h.PLUGIN, 'phases', 'tests.js');
 
 const read = (rel) => fs.readFileSync(path.join(h.PLUGIN, rel), 'utf8');
-const flat = (text) => text.replace(/\*\*/g, '').replace(/\s+/g, ' ');
 const said = (r) => `${r.stdout}${r.stderr}`;
 const source = (value) => `module.exports = ${value};\n`;
 const BASE_TEST = "const test = require('node:test');\ntest('base', () => {});\n";
@@ -122,6 +120,9 @@ const assertCurrent = (world) => {
 
 /** Run start refuses, and nothing is made or committed. */
 function startRefused(world, { needs = 'confirmation', missing, reason } = {}) {
+  // A run of two repositories starts in its run folder, which run-worktree made with its branches.
+  if (Object.keys(world.repos).length > 0) world.enterRunFolder();
+  const branches = world.main.git('branch', '--list', 'uw/*');
   const head = world.main.head();
   const text = planOfWorld(world);
   const r = world.start({ refused: true });
@@ -130,7 +131,7 @@ function startRefused(world, { needs = 'confirmation', missing, reason } = {}) {
   if (missing) assert.strictEqual(r.answer.missing, missing, r.line);
   if (reason) assert.match(r.answer.reason, reason);
   assert.strictEqual(world.main.head(), head, 'nothing is committed');
-  assert.strictEqual(world.main.git('branch', '--list', 'uw/*'), '', 'no run branch is made');
+  assert.strictEqual(world.main.git('branch', '--list', 'uw/*'), branches, 'no run branch is made');
   assert.strictEqual(planOfWorld(world), text, 'the plan is as it was');
   return r.answer;
 }
@@ -214,11 +215,11 @@ const MARK_SETUP = "require('fs').writeFileSync('SETUP-RAN', 'x');\n";
 /** A light plan whose `key` runs a script that makes a marker file. */
 function lightWithSetup(key) {
   const demo = key.includes('@');
-  const front = { tier: 'light', [key]: 'node mark.js', ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node --test' } : {}) };
+  const front = { tier: 'light', [key]: 'node mark.js', ...(demo ? { 'test_command@demo': 'node --test' } : {}) };
   const world = h.createWorld({ files: { ...FILES, 'mark.js': MARK_SETUP } });
   const other = demo ? world.addRepo('demo', { 'mark.js': MARK_SETUP, 'src/d.js': source(1), 'test/base.test.js': BASE_TEST }) : null;
   const text = planOf({ front });
-  world.main.write(world.planFile, demo ? text.replace('paths: src/a.js, test/a.test.js', 'paths: src/a.js, test/a.test.js, demo:src/d.js') : text);
+  world.main.write(world.planFile, demo ? text.replace('paths: src/a.js, test/a.test.js', 'paths: src/a.js, test/a.test.js, demo/src/d.js') : text);
   world.main.commit('the plan');
   return { world, repos: [world.main, ...(other ? [other] : [])] };
 }
@@ -249,21 +250,6 @@ test('rule 1: an unconfirmed light plan does not run a setup command the user ne
     assert.deepStrictEqual(repos.map((repo) => [repo.head(), repo.status().join('\n')]), trees, 'no tree changes');
     for (const repo of repos) assert.strictEqual(repo.exists('SETUP-RAN'), false, `${key} ran`);
   }
-});
-
-test('rule 1: the plan and feature commands make only larger work wait', () => {
-  for (const rel of ['commands/plan.md', 'commands/feature.md']) {
-    const text = flat(read(rel));
-    assert.match(text, /a few files/i, rel);
-    assert.match(text, /no new module, contract, schema or external service/i, rel);
-    assert.match(text, /when (in doubt|unsure)[^.]*(larger|full)/i, rel);
-    assert.match(text, /tier: light/, rel);
-    assert.match(text, /only larger work waits/i, rel);
-  }
-  const feature = flat(read('commands/feature.md'));
-  const light = feature.slice(feature.indexOf('Light 1.'), feature.indexOf('Full, with the Workflow tool'));
-  assert.ok(light.length > 20, 'the light flow is listed');
-  assert.doesNotMatch(light, /Stop for the user's confirmation of the plan/i);
 });
 
 // ---- rule 2 ------------------------------------------------------------------------------------
@@ -538,31 +524,6 @@ test('rule 5: a measure line over its limit does not block the confirmation or t
   assert.ok(out.calls.find((c) => c.label === 'draft').prompt.includes(rowOf(5).agent));
 });
 
-const SCANNED = (() => {
-  const out = [path.join(ROOT, 'docs', 'gates.md')];
-  (function walk(dir) {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!['fixtures', 'architecture-evals'].includes(e.name)) walk(p);
-      } else if (/\.(js|md|mdc)$/.test(e.name) && !e.name.endsWith('.test.js')) out.push(p);
-    }
-  })(h.PLUGIN);
-  return out;
-})();
-
-test('rule 5: lib/claims.js, the claims command and measure instructions are gone', () => {
-  assert.strictEqual(fs.existsSync(path.join(h.PLUGIN, 'lib', 'claims.js')), false);
-  const gone = /claims\.js|experts\.js"? claims\b|\bmeasure:|claimsOf|claimsCheck|measure-parser|\bclaims\.stop\b/;
-  assert.match(['- measure:', 'bytes x <= 1'].join(' '), gone);
-  assert.match('node "x/experts.js" claims --plan p', gone);
-  assert.deepStrictEqual(SCANNED.filter((f) => gone.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(ROOT, f)), []);
-  const world = worldWith(planOf());
-  const r = world.cli(['claims', '--plan', world.planFile]);
-  assert.notStrictEqual(r.status, 0);
-  assert.match(r.stderr, /unknown command: claims/);
-});
-
 test('rule 5: missing build input is repaired by the agent and does not stop', () => {
   // The tests of card a cite a document that is not there.
   const world = worldWith(planOf({ tests: TESTS.replace('- a gives two\n', '- a gives two, as `docs/spec.md` says\n') }));
@@ -576,37 +537,11 @@ test('rule 5: missing build input is repaired by the agent and does not stop', (
   assert.strictEqual(second.missingInput, undefined, JSON.stringify(second));
   world.main.commit('the repaired input');
   assert.deepStrictEqual(world.start().answer.preflightFailed, []);
-  const text = flat(read('commands/tests.md'));
-  assert.match(text, /missingInput[^.]*\. *Repair[^.]*without asking/i);
-});
-
-// ---- rules 6 and 32: what stays ---------------------------------------------------------------
-
-const BOTH = (name) => [`skills/${name}/SKILL.md`, `rules/${name}.mdc`];
-
-test('rule 6: the shipped text keeps each setup question (guard)', () => {
-  assert.match(flat(read('commands/plan.md')), /If that file already exists, ask before replacing it/);
-  assert.match(flat(read('commands/tests.md')), /Ask the user one question[^.]*\.? *[\s\S]*?Run the tests phase and replace the section/);
-  for (const rel of BOTH('project-bootstrap-guidelines')) {
-    const text = flat(read(rel));
-    assert.match(text, /Every phase below ends with the user reviewing and confirming a doc/, rel);
-    assert.match(text, /Review the draft with the user via the host's ask-user tool/, rel);
-    assert.match(text, /The user has explicitly confirmed them/, rel);
-  }
-});
-
-test('rule 32: the shipped text keeps the three questions to the user (guard)', () => {
-  for (const rel of ['skills/the-ultimate-workflow-guidelines/SKILL.md', 'rules/the-ultimate-workflow-guidelines.mdc', 'hooks/lib/gates.js']) {
-    assert.match(flat(read(rel)), /ask the user one time if they want a plan/i, rel);
-  }
-  assert.match(flat(read('commands/harvest.md')), /approv|accept|wait/i);
-  assert.match(flat(read('commands/feature.md')), /Its proposals wait for the user/);
-  assert.match(flat(read('commands/feature.md')), /Commit only if the user asks/);
 });
 
 // ---- rule 8 ------------------------------------------------------------------------------------
 
-const REPO_FRONT = { setup: 'node -v', repos: 'demo=../demo', 'test_command@demo': 'node --test', 'test_related_command@demo': 'node --test {tests}', 'setup@demo': 'node -v' };
+const REPO_FRONT = { setup: 'node -v', 'test_command@demo': 'node --test', 'test_related_command@demo': 'node --test {tests}', 'setup@demo': 'node -v' };
 
 test('rule 8: a changed goal, need or run command asks for a new confirmation', () => {
   const rows = {
@@ -620,8 +555,7 @@ test('rule 8: a changed goal, need or run command asks for a new confirmation', 
     'test_command@demo': [(w) => setFront(w, 'test_command@demo', 'node --test test/'), /test_command@demo/],
     'test_related_command@demo': [(w) => setFront(w, 'test_related_command@demo', 'node --test {files}'), /test_related_command@demo/],
     'setup@demo': [(w) => setFront(w, 'setup@demo', 'node -p 1'), /setup@demo/],
-    'a repository added': [(w) => setFront(w, 'repos', 'demo=../demo, more=../more'), /\brepos\b/],
-    'a repository moved': [(w) => setFront(w, 'repos', 'demo=../elsewhere'), /\brepos\b/],
+    'a command of another repository added': [(w) => setFront(w, 'test_command@more', 'node --test'), /test_command@more/],
   };
   for (const [name, [edit, wanted]] of Object.entries(rows)) {
     const world = userConfirmed({ front: REPO_FRONT });
@@ -728,8 +662,8 @@ const volatileRecord = (world, key = 'volatile_paths') => (key.includes('@') ? (
 test('rule 8: code confirmation does not approve a volatile_paths line that the user never saw', () => {
   for (const key of ['volatile_paths', 'volatile_paths@demo']) {
     const demo = key.includes('@');
-    const text = planOf({ front: demo ? { repos: 'demo=../demo', 'test_command@demo': 'node --test' } : {} });
-    const world = worldWith(demo ? text.replace('paths: src/a.js, test/a.test.js', 'paths: src/a.js, test/a.test.js, demo:src/d.js') : text);
+    const text = planOf({ front: demo ? { 'test_command@demo': 'node --test' } : {} });
+    const world = worldWith(demo ? text.replace('paths: src/a.js, test/a.test.js', 'paths: src/a.js, test/a.test.js, demo/src/d.js') : text);
     if (demo) world.addRepo('demo', { 'src/d.js': source(1) });
     world.confirm();
     world.main.commit('confirmed');

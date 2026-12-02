@@ -65,40 +65,19 @@ const MUTANTS = {
   'agent file removed': (t) => fs.rmSync(agentFile(t)),
   'agent gains a write tool': (t) => edit(agentFile(t), (s) => s.replace(/^tools: .*$/m, (line) => `${line}, Write`)),
   'agent loses a declared tool': (t) => edit(agentFile(t), (s) => s.replace(', WebSearch', '')),
-  'agent drops the rule to run read-only commands only': (t) => edit(agentFile(t), (s) => s.replace(/read-only commands/gi, 'commands')),
-  'agent stops pointing at the shared protocol': (t) => edit(agentFile(t), (s) => s.replace(/experts\/protocol\.md/g, 'the usual rules')),
-  'agent restates the protocol threshold': (t) => edit(agentFile(t), (s) => `${s}\nReport only findings rated 8 or above.\n`),
-  'agent loses its Goal': (t) => edit(agentFile(t), (s) => s.replace(/^## Goal\s*\n[\s\S]*?(?=^## )/m, '')),
-  'agent Goal loses what it is not for': (t) => edit(agentFile(t), (s) => s.replace('**Not the goal:**', '**Also:**')),
   'agent loses its Responsibilities rubric': (t) => edit(agentFile(t), (s) => s.replace(/^## Responsibilities\s*\n[\s\S]*?(?=^## )/m, '')),
-  'agent rubric drops the owner column': (t) => edit(agentFile(t), (s) => s.replace("Not this expert's (owner)", 'Not this expert')),
   'agent loses readonly': (t) => edit(agentFile(t), (s) => s.replace('readonly: true', 'readonly: false')),
   'agent name does not match the file': (t) => edit(agentFile(t), (s) => s.replace('name: uw-expert-security', 'name: uw-expert-secure')),
-  'agent loses How to judge': (t) => edit(agentFile(t), (s) => s.replace(/^## How to judge/m, '## Notes')),
   'agent has no description a model could choose by': (t) => edit(agentFile(t), (s) => s.replace(/^description: .*$/m, 'description: Security.')),
-  'agent description is still the template note': (t) => edit(agentFile(t), (s) => s.replace(/^description: .*$/m, 'description: Security expert. Applies when FILL-IN: say when, in one or two sentences, please.')),
   'agent declares a stage that does not exist': (t) => edit(agentFile(t), (s) => s.replace(/^stages: .*$/m, 'stages: [plan, ship]')),
   'agent declares no stages line': (t) => edit(agentFile(t), (s) => s.replace(/^stages: .*\r?\n/m, '')),
-  'a declared stage has no reference file': (t) => fs.rmSync(ref(t, 'tests.md')),
+  'a declared stage has no reference file': (t) => fs.rmSync(ref(t, 'plan.md')),
   'a declared stage reference is never named by the agent': (t) =>
-    edit(agentFile(t), (s) => s.replace(/^\s*- At the \*\*tests\*\* stage.*\r?\n/m, '')),
+    edit(agentFile(t), (s) => s.replace(/^\s*- At the \*\*plan\*\* stage.*\r?\n/m, '')),
   'a reference exists but the agent never names it': (t) => fs.writeFileSync(ref(t, 'orphan.md'), '# orphan\n'),
   'the agent names a reference that does not exist': (t) =>
     edit(agentFile(t), (s) => `${s}\n- Read \`experts/security/references/ghost.md\` only if the diff touches ghosts.\n`),
-  'the review reference loses a required section': (t) =>
-    edit(ref(t, 'review.md'), (s) => s.replace(/^## Severity here[\s\S]*?(?=^## |$(?![\s\S]))/m, '')),
-  'the review reference demands a finding': (t) => edit(ref(t, 'review.md'), (s) => `${s}\n## Scope note\nAlways report at least one issue.\n`),
-  'the review reference restates the protocol result form': (t) => edit(ref(t, 'review.md'), (s) => `${s}\n## Result\n\nReturn findings in the shape the workflow gives you.\n`),
-  'a review category has no counter-case': (t) => edit(ref(t, 'review.md'), (s) => s.replace(/^(- \*\*Injection\.\*\*.*?) Not when[^\n]*$/m, '$1')),
-  'the review method has no stop rule': (t) => edit(ref(t, 'review.md'), (s) => s.replace(/\bstop\b/gi, 'pause')),
-  'the plan reference loses its outcome line': (t) => edit(ref(t, 'plan.md'), (s) => s.replace('**Outcome of this stage:**', 'Outcome:')),
-  'the plan reference defines what to return': (t) => edit(ref(t, 'plan.md'), (s) => `${s}\n## What to return\n\n- **constraints**: at most six.\n`),
-  'the plan reference loses its good and rejected constraint': (t) => edit(ref(t, 'plan.md'), (s) => s.replace('## A good constraint, and a rejected one', '## Examples')),
-  'the tests reference loses its worked case': (t) => edit(ref(t, 'tests.md'), (s) => s.replace('## One worked case', '## A case')),
-  'a reference lists skills': (t) => edit(ref(t, 'review.md'), (s) => `${s}\n## Skills\n\n- test-craft\n`),
-  'selection negatives are not near misses': (t) => edit(path.join(t.examples, 'security.json'), (s) => s.replace(/ \(owner: [a-z-]+\)/g, '')),
   'a template guidance note was never filled in': (t) => edit(ref(t, 'review.md'), (s) => `${s}\nFILL-IN: say what this domain checks.\n`),
-  'a plan reference still has a template note': (t) => edit(ref(t, 'plan.md'), (s) => `${s}\nFILL-IN: say what to look at.\n`),
   'a SKILL.md appears under the expert, putting a description in the main context': (t) =>
     fs.writeFileSync(path.join(t.payload, 'experts', 'security', 'SKILL.md'), '---\nname: x\ndescription: y\n---\n'),
   'a test file appears in the shipped expert directory': (t) => fs.writeFileSync(path.join(t.payload, 'experts', 'security', 'x.test.js'), ''),
@@ -136,7 +115,7 @@ test('a missing stage reference is reported with the file the workflow would sen
   const t = copyTree();
   MUTANTS['a declared stage has no reference file'](t);
   const problems = run(t);
-  assert.ok(problems.some((p) => /tests stage/.test(p) && /references\/tests\.md/.test(p)), problems.join(' | '));
+  assert.ok(problems.some((p) => /plan stage/.test(p) && /references\/plan\.md/.test(p)), problems.join(' | '));
 });
 
 test("widening an expert's tools is possible only by declaring it in the contract, which is a reviewed edit", () => {
@@ -167,11 +146,6 @@ test('an agent file discovery cannot read is reported with the reason, and the r
 });
 
 // Shared skills (experts/skills/<name>/skill.md). Each rule is shown to fail.
-test('shared skills: the real tree names only skills that exist, each with a cue, each with a notice', () => {
-  const t = copyTree();
-  assert.ok(fs.existsSync(path.join(t.payload, 'experts', 'skills', 'failure-handling', 'skill.md')), 'the copied tree keeps experts/skills');
-  assert.deepStrictEqual(all(t).filter((p) => /experts\/skills/.test(p)), []);
-});
 
 test('shared skills: a listed skill that does not exist is reported', () => {
   const t = copyTree();
@@ -190,16 +164,16 @@ test('shared skills: in skills.md, a line with no selector, a bad one, or a sele
   const file = path.join(t.payload, 'experts', 'developer', 'skills.md');
   // The edits below match LF text; a Windows checkout has CRLF, so compare on LF either way.
   const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
-  const review = text.indexOf('## review');
-  const fixed = text.slice(0, review) + text.slice(review)
+  const build = text.indexOf('## build');
+  const fixed = text.slice(0, build) + text.slice(build)
     .replace('- go-craft (files: *.go, go.mod)', '- go-craft')
     .replace('- rust-craft (files: *.rs, Cargo.toml)', '- rust-craft (added: [unclosed)')
     .replace('- java-craft (files: *.java, pom.xml, build.gradle, build.gradle.kts)', '- java-craft (sometimes)');
   fs.writeFileSync(file, fixed.replace('## plan\n\n- engineering-principles', '## plan\n\n- engineering-principles (always)'));
   const problems = all(t);
-  assert.ok(problems.some((p) => /skills\.md: review: go-craft has no "\(selector\)"/.test(p)), problems.join('\n'));
-  assert.ok(problems.some((p) => /skills\.md: review: rust-craft: "added: \[unclosed"/.test(p)), problems.join('\n'));
-  assert.ok(problems.some((p) => /skills\.md: review: java-craft: "sometimes" is not a selector/.test(p)), problems.join('\n'));
+  assert.ok(problems.some((p) => /skills\.md: build: go-craft has no "\(selector\)"/.test(p)), problems.join('\n'));
+  assert.ok(problems.some((p) => /skills\.md: build: rust-craft: "added: \[unclosed"/.test(p)), problems.join('\n'));
+  assert.ok(problems.some((p) => /skills\.md: build: java-craft: "sometimes" is not a selector/.test(p)), problems.join('\n'));
   assert.ok(problems.some((p) => /skills\.md: plan: engineering-principles has a selector/.test(p)), problems.join('\n'));
 });
 

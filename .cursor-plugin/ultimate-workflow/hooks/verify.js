@@ -345,45 +345,10 @@ function branchCommits(cwd) {
 /** A folder of the unattended run: there, only the run's start takes a record (--baseline), never a full run. */
 const ofRun = (cwd) => Boolean(runFeature(cwd)) || fs.existsSync(require('../lib/run-folder.js').activeFile(cwd));
 
-// What can stand before and after a test name in a plan that names it. A space is not enough: a name that is only a
-// prefix of the test the plan names is another test.
-const NAMED_BEFORE = /(?:^|[`"'(\[‘“]|::|: |, )$/;
-const NAMED_AFTER = /^(?:$|[`"')\]’”]|[.,;:!?](?:\s|$)| --| —| –| - | \()/;
-
-// A line that keeps a test failing does not ask the work to repair it: a gate that deselects it, or words that say it is a
-// known failure that stays, with no word of repair. A plain "old" is not enough: "repairs the old failing test" asks for
-// the repair.
-const KEPT_FAILING = /\b(?:known(?: baseline| old| pre-existing)? failures?|baseline failures?|pre-?existing failures?|stays? failing|must still fail|still fails?|left failing)\b/i;
-const REPAIR_WORDS = /\b(?:repair|repairs|repairing|fix|fixes|fixing|make[sd]? (?:it |them )?pass|passes after|must pass|turns? green)\b/i;
-
-/** Whether a line of the plan names this failing test as one to write, change or repair: whole, or by the part after its last `::`. */
-function planNames(lines, failure) {
-  const names = [...new Set([failure, failure.split('::').pop()])].filter(Boolean);
-  const file = failure.includes('::') ? failure.split('::')[0] : '';
-  return lines.some((line) => {
-    const text = line.replace(/^\s*(?:(?:[-*+]|\d+[.)]|#{1,6})\s+)?(?:\[[ xX]\]\s+)?/, '').trimEnd();
-    const named = names.some((name) => {
-      for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
-        if (NAMED_BEFORE.test(text.slice(0, at)) && NAMED_AFTER.test(text.slice(at + name.length))) return true;
-      }
-      return false;
-    });
-    if (!named) return false;
-    // A name that is the argument of --deselect is kept out, whatever else the line says.
-    const deselected = names.some((name) => new RegExp(`--deselect[= ]+[\`'"]?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
-    if (deselected) return false;
-    // The test's own name and file do not count as words of the line.
-    let rest = text;
-    for (const n of [failure, ...names, file].filter(Boolean).sort((a, b) => b.length - a.length)) rest = rest.split(n).join(' ');
-    if (REPAIR_WORDS.test(rest)) return true;
-    return !KEPT_FAILING.test(rest);
-  });
-}
-
 const sayRestored = (r) => console.log(r.unchecked ? `verify: the record of old failures ${r.file} could not be checked (git cannot read its saved copy)` : `verify: an agent changed the record of old failures (${r.file}); code restored it`);
 const isPlanFile = (file) => Boolean(file) && /(^|[\\/])PLAN-[^\\/]+\.md$/i.test(file) && fs.existsSync(file);
 const knownTitle = (repo) => (repo ? `Known failures in ${repo}` : 'Known failures');
-const knownSection = (repo) => new RegExp(`^## ${knownTitle(repo)}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |(?![\\s\\S]))`, 'm');
+const knownSection = (repo) => new RegExp(`^## ${knownTitle(repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |(?![\\s\\S]))`, 'm');
 
 /** The names of the list of old failures that the plan text holds, sorted. */
 function knownListOf(planText, repo = '') {
@@ -396,24 +361,15 @@ function listInPlan(planFile, names, repo) {
   if (isPlanFile(planFile) && (names.length > 0 || knownSection(repo).test(fs.readFileSync(planFile, 'utf8')))) writeKnownFailures(planFile, names, repo);
 }
 
-/** Record the failing tests of a tree that holds nothing of the work, those the plan names left out. */
+/** Record the failing tests of a tree that holds nothing of the work: every one is old (rule 9). */
 function recordOld(cwd, { command, exit, names, planFile = '', repo = '' }) {
-  const planText = planFile && fs.existsSync(planFile) ? fs.readFileSync(planFile, 'utf8') : '';
-  // Without the sections code writes itself: the recorded list does not name its own tests.
-  const lines = experts.confirmedLines(planText);
-  const excluded = names.filter((n) => planNames(lines, n));
-  const failures = names.filter((n) => !excluded.includes(n));
   const at = new Date().toISOString();
-  const rec = { command, head: headSha(cwd), exit, failures, recognised: true, accepted: true, by: 'code', at, acceptedAt: at, ...(excluded.length ? { excluded } : {}), ...(planFile ? { plan: path.basename(planFile) } : {}) };
+  const rec = { command, head: headSha(cwd), exit, failures: names, recognised: true, accepted: true, by: 'code', at, acceptedAt: at, ...(planFile ? { plan: path.basename(planFile) } : {}) };
   writeJson(cwd, BASELINE, rec);
-  listInPlan(planFile, failures, repo);
-  if (failures.length > 0) {
-    console.log(`verify: ${require('../lib/holds.js').rowOf(9).user}: ${failures.length} test${failures.length === 1 ? '' : 's'} recorded, and a full run passes while only these fail:`);
-    for (const n of failures) console.log(`  - ${n}`);
-  }
-  if (excluded.length > 0) {
-    console.log('verify: not recorded, because the plan names them, so the work has to make them pass:');
-    for (const n of excluded) console.log(`  - ${n}`);
+  listInPlan(planFile, names, repo);
+  if (names.length > 0) {
+    console.log(`verify: ${require('../lib/holds.js').rowOf(9).user}: ${names.length} test${names.length === 1 ? '' : 's'} recorded, and a full run passes while only these fail:`);
+    for (const n of names) console.log(`  - ${n}`);
   }
   return rec;
 }
@@ -945,16 +901,17 @@ function main(argv, startDir = process.cwd()) {
   // In a run the records of old failures are the code's: an edit of one is undone before it is read. It runs from the
   // plan's folder, before --repo moves, and covers every repository of the run. A call that takes or accepts a record does not.
   if (!opts.baseline && !opts.acceptBaseline) require('../lib/records.js').guard(cwd).forEach(sayRestored);
-  // A plan for several repositories (lib/repos.js): `--repo demo` runs the commands the plan's header gives
-  // for that repository (`test_command@demo`, `test_related_command@demo`) in its folder, and the records are there.
+  // A run of several repositories: `--repo api` runs the commands the plan's header gives for the repository in the
+  // folder `api` of the run folder (`test_command@api`, `test_related_command@api`) there, and the records are there.
   if (opts.repo) {
     if (!opts.plan) {
-      console.error('verify: --repo needs --plan <the plan of the main repository>');
+      console.error('verify: --repo needs --plan <the plan of the run folder>');
       return 2;
     }
-    const found = require('../lib/repos.js').resolve(cwd, planText).repos.find((r) => r.name === opts.repo);
+    const reposLib = require('../lib/repos.js');
+    const found = reposLib.placesIn(cwd, require('../experts/cards.js').parseCards(planText)).find((r) => r.name && r.name === opts.repo);
     if (!found) {
-      console.error(`verify: the plan ${opts.plan} declares no repository "${opts.repo}" that can be used (see its header line repos:)`);
+      console.error(`verify: no card of the plan ${opts.plan} has a path in a repository at the folder "${opts.repo}"`);
       return 2;
     }
     const own = {};

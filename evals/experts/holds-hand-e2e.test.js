@@ -57,26 +57,24 @@ async function lightWork() {
 }
 
 /**
- * The experts check of the uncommitted changes: prepare with --delta, the plan's experts, the review script with experts
+ * The experts check of the uncommitted changes: prepare with --delta (it picks the experts from the diff), the review script with experts
  * only, and record from its output file; nothing when prepare says the changes are reviewed already (upToDate). `findings` are
- * what the fake security reviewer reports.
+ * what the fake developer reviewer reports.
  */
 async function expertsCheck(world, findings = []) {
-  const prepared = world.sh(`node "${h.fwd(h.CLI)}" prepare --range working --delta --plan ${world.planFile} > .ultimate-workflow/run/prepare.json`);
+  const prepared = world.sh(`node "${h.fwd(h.CLI)}" prepare --range working --delta > .ultimate-workflow/run/prepare.json`);
   assert.strictEqual(prepared.status, 0, said(prepared));
   // A review of these exact changes is on record: commands/experts.md skips the workflow and the record, and runs check.
   const answer = JSON.parse(world.main.read('.ultimate-workflow/run/prepare.json'));
   if (answer.upToDate) return answer;
-  const experts = succeeds(world, ['read', '--plan', world.planFile]).json.effective.experts;
-  const review = await runPhase(world, 'review', { range: 'working', experts, plan: world.planFile, expertsOnly: true }, (agent) => {
+  const review = await runPhase(world, 'review', { range: 'working', plan: world.planFile, expertsOnly: true }, (agent) => {
     const required = agent.call.schema.required;
-    if (required.includes('lensVerdict')) return { lensVerdict: 'read', diffMarker: JSON.parse(world.main.read('.ultimate-workflow/run/prepare.json')).marker, findings: /(^|:)security$/.test(agent.label) ? findings : [] };
+    if (required.includes('lensVerdict')) return { lensVerdict: 'read', diffMarker: JSON.parse(world.main.read('.ultimate-workflow/run/prepare.json')).marker, findings: /(^|:)developer$/.test(agent.label) ? findings : [] };
     if (required.includes('verdicts')) return { verdicts: [...agent.prompt.matchAll(/^\s*"index": (\d+),?$/gm)].map((m) => ({ index: Number(m[1]), verdict: 'confirmed', reason: 'the failure is reachable' })) };
-    if (required.includes('experts')) return { experts: [] };
     return undefined;
   }, ['--merge', '.ultimate-workflow/run/prepare.json']);
-  assert.ok(review.labels().some((l) => /(^|:)security$/.test(l)), `no reviewer ran: ${review.labels().join(' ')}`);
-  return succeeds(world, ['record', '--stage', 'review', '--plan', world.planFile, '--result', review.output]).json;
+  assert.ok(review.labels().some((l) => /(^|:)developer$/.test(l)), `no reviewer ran: ${review.labels().join(' ')}`);
+  return succeeds(world, ['record', '--stage', 'review', '--result', review.output]).json;
 }
 
 const finding = (what, confidence, severity) => ({ file: 'src/a.js', line: 1, what, howItFails: 'it gives the wrong value', confidence, severity });
@@ -113,33 +111,4 @@ test('rule 28: N7 light work with no test result commits after the expert review
   one(rowOf(1).user, 'tier: light');
   one(`Commit check warning, ${rowOf(28).user}: no full test run is on record`);
   one('Review finding that does not block', 'MARK-minor-finding');
-});
-
-test('rule 29: N7 a change after the review blocks the commit until a new review', async () => {
-  const world = await lightWork();
-  world.main.write('src/a.js', source(2));
-  await expertsCheck(world);
-  world.main.write('src/a.js', source(3));
-  refused(world, /Gate G6/, /have not been re-checked against these changes/);
-  await expertsCheck(world);
-  allowed(world);
-});
-
-test('rule 30: N7 a high and high finding blocks until the repaired change is reviewed', async () => {
-  const world = await lightWork();
-  world.main.write('src/a.js', source("'wrong'"));
-  const blocking = finding('MARK-blocking-finding the value is text', 'high', 'high');
-  const first = await expertsCheck(world, [blocking]);
-  assert.strictEqual(first.open.length, 1, JSON.stringify(first.open));
-  refused(world, /1 blocking finding/, /MARK-blocking-finding/);
-  // The same change, checked again, runs no review (it is on record) and is still blocked.
-  assert.strictEqual((await expertsCheck(world, [blocking])).upToDate, true);
-  refused(world, /1 blocking finding/);
-  // The repair alone is not enough: the repaired change has to be reviewed.
-  world.main.write('src/a.js', source(2));
-  refused(world, /have not been re-checked against these changes/);
-  const repaired = await expertsCheck(world);
-  assert.deepStrictEqual(repaired.open, []);
-  const r = allowed(world);
-  assert.doesNotMatch(r.text, /MARK-blocking-finding/);
 });

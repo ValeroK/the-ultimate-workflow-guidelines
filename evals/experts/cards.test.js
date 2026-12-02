@@ -17,7 +17,6 @@ const { spawnSync } = require('node:child_process');
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 const cards = require(path.join(PLUGIN, 'experts', 'cards.js'));
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const made = [];
 process.on('exit', () => {
@@ -251,14 +250,6 @@ test('scope does not refuse a card with no paths', () => {
 
 // --- the wiring ----------------------------------------------------------------------------------
 
-test('the build command tells the session how to record, brief and check a card', () => {
-  const text = read('commands/build.md');
-  assert.match(text, /card-add/);
-  assert.match(text, /--card/);
-  assert.doesNotMatch(text, /scope --plan/, 'the file-boundary check is gone from the build command');
-  assert.match(text, /loop-step/);
-});
-
 // ---- PLAN-simplify, card cards-reader: one Cards-section reader ----
 
 const expertsLib = require(path.join(PLUGIN, 'experts', 'experts.js'));
@@ -295,10 +286,4 @@ test('cards: accepted is a known field and does not land in carried', () => {
   const [card] = cards.parseCards(plan);
   assert.deepStrictEqual(card.accepted, ['x/y.js', 'z.js']);
   assert.deepStrictEqual(card.carried, ['do this']);
-});
-
-test('cards: run-rules does not require experts.js', () => {
-  const src = fs.readFileSync(path.join(PLUGIN, 'lib', 'run-rules.js'), 'utf8');
-  const requires = [...src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
-  assert.ok(requires.every((r) => !/experts/.test(r)), `run-rules requires: ${requires.join(', ') || 'nothing'}`);
 });

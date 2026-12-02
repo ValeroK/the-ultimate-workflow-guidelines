@@ -15,11 +15,10 @@ const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-work
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 const lib = require(path.join(PLUGIN, 'lib', 'plan-state.js'));
 const tmpDirs = require('./lib/tmp-dirs.js');
-const read = (...p) => fs.readFileSync(path.join(PLUGIN, ...p), 'utf8');
 
 const tmp = (name = 'uw-plan-state-') => tmpDirs.make(name);
 const env = () => {
-  const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+  const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '' };
   delete e.NODE_TEST_CONTEXT;
   return e;
 };
@@ -170,16 +169,6 @@ test('plan-state 8: --replace-section with --confirm tests_confirmed writes the 
   assert.equal(started.ok, true, JSON.stringify(started));
 });
 
-test('plan-state 9-10: the commands ask one question for a plan that has its tests, and replace the section', () => {
-  const tests = read('commands', 'tests.md');
-  assert.match(tests, /plan-state --plan <plan file>` first/);
-  assert.match(tests, /Ask the user one question/);
-  assert.match(tests, /\*\*Confirm the section as it is\.\*\* No phase runs and no agent is used/);
-  assert.match(tests, /\*\*Run the tests phase and replace the section\.\*\*/);
-  assert.match(tests, /`present \.\.\. --replace-section Tests` in place of `--append`: a plan never gets a second `## Tests` section/);
-  assert.match(read('commands', 'feature.md'), /plan-state --plan <plan file>` says the plan has a Tests section that is not confirmed[\s\S]*?Do not run the phase before the answer/);
-});
-
 // --- resume-target ---------------------------------------------------------------------------------------------------
 
 const RUNPLAN = (feature) => `${HEAD.replace('# PLAN: x', `# PLAN: ${feature}`)}\n${TESTS}`;
@@ -299,14 +288,6 @@ test('resume-target 7: the plan that is gone is named as run-start was given it,
   assert.equal(r.ok, false);
   assert.match(r.reason, /the plan of the run is not here \(PLAN-the-file\.md\)/);
   assert.ok(!r.reason.includes('PLAN-feat.md'));
-});
-
-test('resume-target 8: run.md makes it the first step of a resume, and the session starts nothing on ok false', () => {
-  const md = read('phases', 'run.md');
-  const resume = md.slice(md.indexOf('## Resume'));
-  assert.match(resume, /The first step of every resume is one command:\*\* `node "\$\{CLAUDE_PLUGIN_ROOT\}\/experts\/experts\.js" resume-target`/);
-  assert.match(resume, /Act only on its answer/);
-  assert.match(resume, /tell the user that, ask, and start nothing/);
 });
 
 // The experts check of the whole change (2026-11-19): "## Test data" and "### Test strategy" are other sections.

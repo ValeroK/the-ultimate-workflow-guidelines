@@ -12,7 +12,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const h = require('./lib/run-harness.js');
-const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 
 const source = (value) => `module.exports = ${value};\n`;
 const testOf = (name, value) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name} is ${value}', () => assert.strictEqual(require('../src/${name}.js'), ${value}));\n`;
@@ -29,22 +28,19 @@ process.on('exit', () => {
 function project({ files = {}, demo = null, extra = '', front = {}, cards = [CARD] } = {}) {
   const world = h.createWorld({ files: { 'src/a.js': source(1), 'test/base.test.js': BASE_TEST, ...files } });
   if (demo) world.addRepo('demo', { 'test/base.test.js': BASE_TEST, ...demo });
-  const both = { ...FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node --test' } : {}), ...front };
-  const all = demo ? [...cards, { name: 'd', paths: ['demo:**'] }] : cards;
+  const both = { ...FRONT, ...(demo ? { 'test_command@demo': 'node --test' } : {}), ...front };
+  const all = demo ? [...cards, { name: 'd', paths: ['demo/**'] }] : cards;
   world.main.write(world.planFile, h.planText({ front: both, extra, cards: all }));
   world.confirm();
   world.main.commit('the confirmed plan');
   return world;
 }
 
-/** Write (null deletes) files; `demo:name` is in the second repository. */
+/** Write (null deletes) files; `demo/name` is in the second repository. */
 function change(world, files) {
   for (const [name, text] of Object.entries(files)) {
-    const demo = name.startsWith('demo:');
-    const repo = demo ? world.repos.demo : world.main;
-    const file = demo ? name.slice(5) : name;
-    if (text === null) repo.remove(file);
-    else repo.write(file, text);
+    if (text === null) world.main.remove(name);
+    else world.main.write(name, text);
   }
 }
 
@@ -108,7 +104,7 @@ test('G1: the run level of a row decides stop or note in the decisions check', (
   const world = project();
   const cases = [
     [18, { 'src/k.js': 'const k = process.env.NEW_KEY;\n' }, 'env: reads the environment variable NEW_KEY in src/k.js'],
-    ['function', { 'src/f.js': 'function added() {}\n' }, 'interface: added the function added in src/f.js'],
+    ['function', { 'src/f.js': 'export function added() {}\n' }, 'interface: added the exported name added in src/f.js'],
   ];
   for (const [rule, files, entry] of cases) {
     fs.writeFileSync(holdsFile, `${original}\nmodule.exports.rowOf(${JSON.stringify(rule)}).run = 'stop';\n`);
@@ -136,7 +132,7 @@ test('rule 15: a new dependency or package source that the plan does not state s
     ['a new registry option', { 'requirements.txt': '--extra-index-url=https://pypi.evil.test/simple\nflask==1.0\n' }, /^dependency: added the package source .*pypi\.evil\.test\/simple in requirements\.txt$/],
   ];
   for (const [why, files, entry] of rows) stops(judged(world, files), [entry], why);
-  stops(judged(world, { 'demo:package.json': pkg({ 'left-pad': '1.3.0' }) }), ['dependency: added dependency left-pad@1.3.0 in demo:package.json'], 'the second repository');
+  stops(judged(world, { 'demo/package.json': pkg({ 'left-pad': '1.3.0' }) }), ['dependency: added dependency left-pad@1.3.0 in demo/package.json'], 'the second repository');
 
   const types = [
     ['pyproject.toml', '[project]\nname = "x"\ndependencies = []\n', '[project]\nname = "x"\ndependencies = ["evil==1.0"]\n'],
@@ -362,20 +358,24 @@ const FORMATS = {
 };
 
 test('rule 15: each manifest format is read, and only a new package or source stops', () => {
-  const world = project({ files: Object.fromEntries(Object.entries(FORMATS).map(([f, x]) => [f, x.base])) });
+  // The reader of each format, on its own: a note has no risky finding, a stop has one, and neither is broken.
+  const manifests = require(path.join(h.PLUGIN, 'lib', 'manifests.js'));
   for (const [file, rows] of Object.entries(FORMATS)) {
-    for (const [why, text] of rows.notes) {
-      const out = judged(world, { [file]: text });
-      goes(out, [DEP], `${file}, ${why}`);
-      assert.strictEqual((out.broken || []).length, 0, `${file}, ${why}: ${JSON.stringify(out.broken)}`);
-    }
-    for (const [why, text] of rows.stops) {
-      const out = judged(world, { [file]: text });
-      assert.strictEqual((out.broken || []).length, 0, `${file}, ${why}: ${JSON.stringify(out.broken)}`);
-      assert.ok(out.major.some((d) => d.kind === 'dependency' && d.what.includes(file)), `${file}, ${why}: ${JSON.stringify(out)}`);
-      assert.deepStrictEqual(out.major.filter((d) => d.kind !== 'dependency'), [], `${file}, ${why}`);
+    for (const [kind, list] of [['note', rows.notes], ['stop', rows.stops]]) {
+      for (const [why, text] of list) {
+        const out = manifests.compare(file, file, [rows.base], text);
+        assert.ok(!out.broken, `${file}, ${why}: ${JSON.stringify(out.broken)}`);
+        assert.strictEqual(out.findings.some((f) => f.risk), kind === 'stop', `${file}, ${why}: ${JSON.stringify(out.findings)}`);
+      }
     }
   }
+  // One note and one stop through the decisions command.
+  const [file, rows] = Object.entries(FORMATS)[0];
+  const world = project({ files: { [file]: rows.base } });
+  goes(judged(world, { [file]: rows.notes[0][1] }), [DEP], `${file}, ${rows.notes[0][0]}`);
+  const out = judged(world, { [file]: rows.stops[0][1] });
+  assert.ok(out.major.some((d) => d.kind === 'dependency' && d.what.includes(file)), JSON.stringify(out));
+  assert.deepStrictEqual(out.major.filter((d) => d.kind !== 'dependency'), [], file);
   // A form that code cannot prove safe does not stop when the plan states the changed line.
   const line = 'install_requires=["requests", "idna"],';
   const stated = project({ files: { 'setup.py': 'setup(\n)\n' }, extra: `In setup.py, add the line \`${line}\`` });
@@ -492,7 +492,7 @@ test('rule 16: a common data removal stops', () => {
   for (const [why, text] of Object.entries(unclearRb)) stops(judged(world, { 'db/migrate/002_users.rb': text }), [/^schema: .*which removes data/], why);
   // A second repository, and a rollback in an existing file.
   const second = project({ demo: {} });
-  stops(judged(second, { 'demo:migrations/002.sql': 'DROP TABLE x;\n' }, { card: 'd' }), [/^schema: added the schema or migration demo:migrations\/002\.sql, which removes data/]);
+  stops(judged(second, { 'demo/migrations/002.sql': 'DROP TABLE x;\n' }, { card: 'd' }), [/^schema: added the schema or migration demo\/migrations\/002\.sql, which removes data/]);
 });
 
 test('rule 16: other schema changes are notes', () => {
@@ -564,16 +564,19 @@ test('rule 20: a deleted or renamed package access setting or workflow with no p
 
 const NOTE_FILES = {'.env.example': 'example environment', '.env.sample': 'example environment', '.env.template': 'example environment', Dockerfile: 'container', 'docker-compose.yml': 'container' };
 
-test('rule 17: example environment files and container files are notes and the final review gets them', async () => {
+// One whole run for rules 17 and 18: the notes of the example and container files reach the final review, and a new
+// environment variable reaches the report under "Check before release".
+test('rules 17 and 18: example environment and container files and a new environment variable are notes that reach the review and the report', async () => {
   const world = project({ files: Object.fromEntries(Object.keys(NOTE_FILES).map((f) => [f, 'A=1\n'])) });
   const added = project();
   for (const [file, what] of Object.entries(NOTE_FILES)) {
     exact(judged(world, { [file]: 'A=2\n' }), [], [`security: changed the ${what} file ${file}`], file);
     exact(judged(added, { [file]: 'A=1\n' }), [], [`security: added the ${what} file ${file}`], file);
   }
+  exact(judged(added, { 'src/k.js': 'const k = process.env.NEW_KEY;\n' }), [], ['env: reads the environment variable NEW_KEY in src/k.js']);
   const run = project();
   const done = await run.run(run.start(), h.standardModels({
-    cards: { a: { tests: { 'test/a.test.js': testOf('a', 2) }, code: { 'src/a.js': source(2), ...Object.fromEntries(Object.keys(NOTE_FILES).map((f) => [f, 'SECRET_VALUE_IN_FILE=1\n'])) } } },
+    cards: { a: { tests: { 'test/a.test.js': testOf('a', 2) }, code: { 'src/a.js': `const k = process.env.NEW_KEY;\n${source(2)}`, ...Object.fromEntries(Object.keys(NOTE_FILES).map((f) => [f, 'SECRET_VALUE_IN_FILE=1\n'])) } } },
   }));
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
   const prompts = done.calls.filter((c) => /^review:(correctness|simplicity|surgical-scope|test-coverage|quality|security|developer)$/.test(c.label));
@@ -582,6 +585,12 @@ test('rule 17: example environment files and container files are notes and the f
     for (const [file, what] of Object.entries(NOTE_FILES)) assert.ok(c.prompt.includes(`added the ${what} file ${file}`), `${c.label} does not name ${file}`);
     assert.ok(!c.prompt.includes('SECRET_VALUE_IN_FILE'));
   }
+  run.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
+  const r = run.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', run.planFile]);
+  assert.strictEqual(r.json && r.json.ok, true, said(r));
+  const part = /\n## Check before release\n\n((?:- .*\n?)+)/.exec(run.main.read(r.json.report));
+  assert.ok(part, r.json.report);
+  assert.match(part[1], /card a: New environment variable, check before release: env: reads the environment variable NEW_KEY in src\/a\.js/);
 });
 
 test('rule 17: the note exemption does not cover a real sensitive file', () => {
@@ -608,22 +617,6 @@ test('rule 17: the note exemption does not cover a real sensitive file', () => {
   }
 });
 
-// ---- rule 18 -----------------------------------------------------------------------------------
-
-test('rule 18: a new environment variable is a note under check before release', async () => {
-  const world = project();
-  exact(judged(world, { 'src/k.js': 'const k = process.env.NEW_KEY;\n' }), [], ['env: reads the environment variable NEW_KEY in src/k.js']);
-  const run = project();
-  const done = await run.run(run.start(), h.standardModels({ cards: { a: { tests: { 'test/a.test.js': testOf('a', 2) }, code: { 'src/a.js': `const k = process.env.NEW_KEY;\n${source(2)}` } } } }));
-  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
-  run.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
-  const r = run.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', run.planFile]);
-  assert.strictEqual(r.json && r.json.ok, true, said(r));
-  const report = run.main.read(r.json.report);
-  const part = /\n## Check before release\n\n((?:- .*\n?)+)/.exec(report);
-  assert.ok(part, report);
-  assert.match(part[1], /card a: New environment variable, check before release: env: reads the environment variable NEW_KEY in src\/a\.js/);
-});
 
 // ---- rule 19 -----------------------------------------------------------------------------------
 
@@ -762,73 +755,43 @@ test('rule 21: an accepted decision stays covered', () => {
   goes(decide(world, { declared: [{ what: 'kept the cache in memory', major: true }] }), [/covered by the decision the user accepted/]);
 });
 
-/** The prompt and the schema of each call that can declare decisions, in a run with each of them. */
-async function declaringCalls() {
-  const finding = (line) => ({ file: 'src/a.js', line, what: `the value is wrong at ${line}`, howItFails: 'a caller gets 2', confidence: 'high', severity: 'high' });
-  const whole = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('whole', () => assert.ok(!require('fs').existsSync(__dirname + '/../.ultimate-workflow/full-red')));\n";
-  const all = [];
-  for (const findings of [[finding(1)], [finding(1), finding(2)]]) {
-    const world = project({ files: { 'test/whole.test.js': whole } });
-    let tries = 0;
-    const done = await world.run(world.start(), h.standardModels({
-      cards: { a: { tests: { 'test/a.test.js': testOf('a', 2) }, code: (agent) => { tries += 1; return agent.edit({ 'src/a.js': source(tries === 1 ? 3 : 2) }); } } },
-      findings: { correctness: findings },
-      fix: (agent) => {
-        agent.world.main.remove('.ultimate-workflow/full-red');
-        return agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
-      },
-      override: (agent) => {
-        if (/:diagnose/.test(agent.label)) return { cause: 'the value', signature: agent.label, suggestedFix: 'set the value', confidence: 'high', kind: 'fix' };
-        if (/^review-fix:\d+$/.test(agent.label)) {
-          const changed = agent.edit({ 'src/a.js': `// checked\n${source(2)}` });
-          return h.built(agent.verify(), changed, /List in resolved /.test(agent.prompt) ? { resolved: [1, 2] } : {});
-        }
-        return undefined;
-      },
-    }), { before: (step) => (step.label === 'full-suite:run' ? world.main.write('.ultimate-workflow/full-red', '') : undefined) });
-    all.push(...done.calls.filter((c) => /^a:attempt-\d+$|^review-fix:\d+$|^full-suite:fix-\d+$/.test(c.label)));
-  }
-  for (const want of [/^a:attempt-1$/, /^a:attempt-2$/, /^review-fix:1$/, /^full-suite:fix-\d+$/]) assert.ok(all.some((c) => want.test(c.label)), `no ${want} in ${all.map((c) => c.label).join(' ')}`);
-  return all;
-}
-
-let declaring = null;
-const declaringOnce = () => (declaring = declaring || declaringCalls());
-
-/** The sentences that give examples of major, or say what is major by a list. */
-const majorExamples = (text) => [...text.matchAll(/(?:Examples of major:|Major:|True for)\s*([^.]*)/g)].map((m) => m[1]);
-// An item that rules 15 to 20 or the function rule make a note.
+// An item that rules 15 to 20 or the function rule make a note: it must never be given as an example of major.
 const NOTE_ITEMS = [/environment variable/i, /new or changed dependency/i, /a dependency, a/i, /(?<!existing )(?<!existing migration, )\ba schema or migration(?!,? that)/i, /security or permission configuration/i, /example environment|container file/i, /manifest/i, /lockfile/i, /export|public interface|function/i, /outside|delet|rename/i, /version/i];
 
-test('rule 21: the instructions give no note as an example of major', async () => {
-  for (const c of await declaringOnce()) {
-    const examples = majorExamples(c.prompt);
-    assert.ok(examples.length > 0, `${c.label}: no examples of major`);
-    for (const list of examples) for (const item of NOTE_ITEMS) assert.doesNotMatch(list, item, `${c.label}: ${list}`);
-    assert.match(c.prompt, /major change of the behaviour, the flow or the goals/i, c.label);
-    assert.match(c.prompt, /also when a dispute about a test led to it/i, c.label);
-    assert.match(c.prompt, /a choice only about a test is not major/i, c.label);
-    assert.doesNotMatch(c.prompt, /dependency manifest with no plan line/i, c.label);
-  }
-  // The correction pass: the build loop of a card with a dispute asks the code round again.
+/** The sentences that give examples of major. */
+const majorExamples = (text) => [...text.matchAll(/(?:Examples of major:|Major:|True for)\s*([^.]*)/g)].map((m) => m[1]);
+
+test('rule 21: the build agents\' prompts and decisions schema give no note as an example of major, and say what is major', async () => {
+  const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
+  // The build phase script with fake agents: a card whose first attempt fails, so a correction round runs too.
   const build = await loadWorkflow(path.join(h.PLUGIN, 'phases', 'build.js'))({ plan: 'PLAN-f.md', available: [], skills: {} }, (c) => {
     if (c.label === 'write-tests') return { filesWritten: ['test/a.test.js'], testsFailAsExpected: true, unexpectedlyPassing: [], testCommand: 't', targetedCommand: 't', summary: 's' };
     if (/^attempt-/.test(c.label)) return { green: c.label !== 'attempt-1', filesChanged: [], summary: 's', failureOutput: 'x' };
     return { cause: 'x', signature: 'y', suggestedFix: 'z', confidence: 'low' };
   });
   const attempts = build.calls.filter((c) => /^attempt-/.test(c.label));
-  assert.ok(attempts.length > 0, build.calls.map((c) => c.label).join(' '));
-  for (const c of attempts) for (const list of majorExamples(c.prompt)) for (const item of NOTE_ITEMS) assert.doesNotMatch(list, item, `${c.label}: ${list}`);
-});
-
-test('rule 21: the schema descriptions give no note as an example of major', async () => {
-  for (const c of await declaringOnce()) {
+  assert.ok(attempts.length >= 2, build.calls.map((c) => c.label).join(' '));
+  for (const c of attempts) {
     const description = c.schema.properties.decisions.items.properties.major.description;
-    const both = `${c.prompt}\n${JSON.stringify(c.schema)}`;
-    const examples = majorExamples(both);
-    assert.ok(majorExamples(description).length > 0, `${c.label}: ${description}`);
+    const examples = majorExamples(`${c.prompt}\n${description}`);
+    assert.ok(majorExamples(description).length > 0, `${c.label}: the schema gives examples of major`);
     for (const list of examples) for (const item of NOTE_ITEMS) assert.doesNotMatch(list, item, `${c.label}: ${list}`);
-    for (const text of [c.prompt, description]) assert.match(text, /major change of the behaviour, the flow or the goals/i, c.label);
+    for (const text of [c.prompt, description]) {
+      assert.match(text, /major change of the behaviour, the flow or the goals/i, c.label);
+      assert.match(text, /also when a dispute about a test led to it/i, c.label);
+      assert.match(text, /a choice only about a test is not major/i, c.label);
+    }
+  }
+  // The review-fix and full-suite fix agents of a run declare decisions through the same schema: fixInLoop defaults to
+  // BUILT, and FULL_BUILT keeps BUILT's properties, so their `major` description is the one checked above.
+  const run = fs.readFileSync(path.join(h.PLUGIN, 'phases', 'run.js'), 'utf8');
+  assert.match(run, /async function fixInLoop\([^)]*\{ schema = BUILT,/);
+  assert.match(run, /const FULL_BUILT = \{ \.\.\.BUILT, properties: \{ \.\.\.BUILT\.properties,/);
+  for (const tag of ['review-fix', 'full-suite']) {
+    const call = new RegExp(`fixInLoop\\('${tag}'[^\\n]*`).exec(run);
+    assert.ok(call, `${tag} goes through fixInLoop`);
+    for (const m of call[0].matchAll(/schema: ([^,]*)/g)) assert.match(m[1], /(?:^|[^A-Z])(?:FULL_)?BUILT\b/, `${tag} keeps a BUILT schema: ${m[1]}`);
+    if (/schema: /.test(call[0]) && /properties: \{/.test(call[0])) assert.match(call[0], /\.\.\.BUILT\.properties/, `${tag} keeps BUILT's properties`);
   }
 });
 

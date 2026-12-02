@@ -33,7 +33,7 @@ const git = (cwd, ...a) => {
   if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 };
-const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '' };
 delete env.NODE_TEST_CONTEXT;
 const cli = (cwd, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd, encoding: 'utf8', env });
 const json = (r) => {
@@ -313,19 +313,6 @@ test('pack_budget in the front matter sets the budget; a non-number is ignored w
 
 // ---- the do-not-load list ----------------------------------------------------------------------------
 
-test('every pack ends with the do-not-load list', () => {
-  for (const card of ['1', '2']) {
-    const { text } = pack(project(), card);
-    const at = text.search(/do not load/i);
-    assert.ok(at > text.lastIndexOf('\n- '), 'after the last entry');
-    const tail = text.slice(at);
-    assert.match(tail, /other cards/i);
-    assert.match(tail, /other PLAN-\*\.md/);
-    assert.match(tail, /outside the (listed )?line ranges/i);
-    assert.doesNotMatch(text.slice(at + 20), /\n- \.ultimate-workflow\/run\/calc\/journal\.md/, 'the list comes last');
-  }
-});
-
 // ---- this plan, measured ---------------------------------------------------------------------------
 
 test('on this plan no card but docs carries the workflow skill as required, and every pack is under the plan pack_budget (25,000) and under the 22,500 measured before, docs excepted from the second', () => {
@@ -408,18 +395,4 @@ test('a card within budget sends no notice, and each card entry carries its pack
   const { result } = await run(args([card('1', { preflight: fine })]), agent(calls));
   assert.equal(budgetNotices(calls).length, 0);
   assert.deepStrictEqual(result.cards[0].pack, { tokens: 9000, budget: 15000 });
-});
-
-test('run-report shows the pack size for each card', () => {
-  const dir = tmp();
-  const result = { ok: true, feature: 'f', branch: 'uw/run/f', base: 'abc1234abcd', summary: '2 committed', counts: { committed: 2 }, cards: [
-    { card: '1', title: 'first', status: 'committed', commit: 'c1', pack: { tokens: 9123, budget: 15000 } },
-    { card: '2', title: 'second', status: 'committed', commit: 'c2', pack: { tokens: 17456, budget: 15000 } },
-  ], review: { ran: false }, harvest: { ran: false } };
-  write(dir, 'result.json', JSON.stringify(result));
-  const r = json(cli(dir, 'run-report', '--result', 'result.json'));
-  assert.equal(r.ok, true, JSON.stringify(r));
-  const report = read(dir, r.report);
-  assert.match(report.split('\n').find((l) => /^\| 1 \|/.test(l)), /9123/);
-  assert.match(report.split('\n').find((l) => /^\| 2 \|/.test(l)), /17456/);
 });

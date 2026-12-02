@@ -6,14 +6,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const needsLib = require(path.join(PLUGIN, 'experts', 'needs.js'));
 const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const PLAN_TEXT = '---\nphase: plan\n---\n\n# PLAN: x\n\n## Cards\n\n- 1: the part\n  paths: src/**\n';
 
@@ -93,24 +91,6 @@ new: a feature
   assert.ok(r.reasons.includes('test "the part works" cites no need or plan line'), r.reasons.join('\n'));
 });
 
-test('feature.md, SessionStart reminder, SKILL.md and Cursor rule state diagnose-first', () => {
-  const brief = require(path.join(PLUGIN, 'hooks', 'lib', 'gates.js')).sessionBrief({ stage: 'none', file: null, data: {} });
-  const sources = {
-    'feature.md': read('commands/feature.md'),
-    'the SessionStart reminder': brief,
-    'SKILL.md': read('skills/the-ultimate-workflow-guidelines/SKILL.md'),
-    'the Cursor rule': read('rules/the-ultimate-workflow-guidelines.mdc'),
-  };
-  for (const [name, text] of Object.entries(sources)) {
-    const flat = text.split(/\s+/).join(' ');
-    const at = flat.search(/Diagnose first/);
-    assert.ok(at !== -1, `${name} does not say "Diagnose first"`);
-    for (const m of flat.matchAll(/Diagnose first/g)) {
-      assert.doesNotMatch(flat.slice(Math.max(0, m.index - 24), m.index), /\b(?:do not|don't|never)\s*$/i, `${name} negates the rule`);
-    }
-  }
-});
-
 // --- the tests phase, G11 and G12 --------------------------------------------------------------------------------------
 
 /** Runs the tests phase with a drafter that returns `draft`, and an expert (quality) whose agent returns `cases`. */
@@ -146,11 +126,4 @@ test('tests phase prompt makes each expert case cite a need, goal or plan line a
   assert.strictEqual(out.result.expertLane.casesAdded.quality, 10);
 });
 
-// --- red-first (G10) ---------------------------------------------------------------------------------------------------
-// Nothing in production can record per test whether it failed before the code, so `redFirst` had no caller. It is removed
-// rather than left exported with no user (the plan's card 5: "gets a real call or is removed").
-
-test('needs.js exports only what the plugin calls', () => {
-  assert.deepStrictEqual(Object.keys(needsLib).sort(), ['pinnedIds', 'redundantCards', 'testsCheck', 'testsRange']);
-});
 

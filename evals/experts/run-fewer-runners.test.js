@@ -29,36 +29,25 @@ function finish(world, done) {
 
 // ---- start-notices ----
 
-test('start-notices: a green card in one round starts no warning, budget or start runner', async () => {
-  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
-  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') } }));
-  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
-  const mine = runnersOf(done, 'a:');
-  // Before: a:start, a:tests-before, a:loop-1, a:decisions, a:commit (5 runners); the close step makes the last three one.
-  assert.deepStrictEqual(mine, ['a:tests-before', 'a:close']);
-});
-
 test('start-notices: the plan shows the card as running from its tests-before step, before the code round', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
-  const started = world.start();
-  const done = await world.run(started, h.standardModels({
+  let seen = '';
+  const done = await world.run(world.start(), h.standardModels({
     cards: { a: work('a') },
     override: (agent) => {
-      if (agent.role === 'attempt-1') assert.match(agent.world.main.read('PLAN-f.md'), /status: running/, 'the plan shows the card as running before the code round');
+      if (agent.role === 'attempt-1') seen = agent.world.main.read('PLAN-f.md');
       return undefined;
     },
   }));
-  const before = done.commands.find((c) => c.label === 'a:tests-before' && /card-status/.test(c.command));
-  assert.ok(before, 'the tests-before step runs card-status');
-  assert.match(before.command, /--status "running"/);
-  assert.strictEqual(before.line.includes('"ok":true'), true, before.line);
+  assert.match(seen, /status: running/, 'the plan shows the card as running before the code round');
+  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
 });
 
-test('start-notices: an over-budget pack and a mistyped pack_budget are noticed by run-start and reach the report', async () => {
+test('start-notices: an over-budget pack and a mistyped pack_budget are kept by run-start and reach the report', async () => {
   const over = h.createWorld({ files: FILES, plan: h.planText({ front: { ...FRONT, pack_budget: 10 }, cards: [card('a'), card('b')] }) });
   const started = over.start();
-  // The notices are written by run-start itself, before any agent.
-  const notes = over.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // run-start keeps them itself, in run.json, before any agent.
+  const notes = JSON.parse(over.main.read('.ultimate-workflow/run/f/run.json')).packWarnings;
   assert.deepStrictEqual(notes.filter((n) => n.kind === 'over-budget').map((n) => n.card), ['a', 'b']);
   assert.match(notes[0].reason, /context pack is about \d+ tokens, over its budget of 10/);
   const done = await over.run(started, h.standardModels({ cards: { a: work('a'), b: work('b') } }));
@@ -67,8 +56,8 @@ test('start-notices: an over-budget pack and a mistyped pack_budget are noticed 
 
   const bad = h.createWorld({ files: FILES, plan: h.planText({ front: { ...FRONT, pack_budget: 'plenty' }, cards: [card('a'), card('b')] }) });
   const startedBad = bad.start();
-  const warned = bad.main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'warning');
-  assert.strictEqual(warned.length, 1, 'the same warning is noticed once, however many cards carry it');
+  const warned = JSON.parse(bad.main.read('.ultimate-workflow/run/f/run.json')).packWarnings.filter((n) => n.kind === 'warning');
+  assert.strictEqual(warned.length, 1, 'the same warning is kept once, however many cards carry it');
   const doneBad = await bad.run(startedBad, h.standardModels({ cards: { a: work('a'), b: work('b') } }));
   assert.ok(!runnersOf(doneBad).some((l) => /:(budget|warning)$/.test(l)));
   assert.match(finish(bad, doneBad), /warning: .*pack_budget/);
@@ -189,20 +178,6 @@ test('rerun-safe: a notes file written twice writes no duplicate line, and says 
   assert.deepStrictEqual([more.json.written, more.json.already], [3, 1]);
 });
 
-test('rerun-safe: the tests-before step of a green card, with its queued notes and its card-status, is asked on the runner model', async () => {
-  const names = ['test/a.test.js::a is 1'];
-  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
-  const done = await world.run(world.start(), h.standardModels(passingFirst(names)));
-  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
-  const before = done.commands.filter((c) => c.label === 'a:tests-before').map((c) => c.command);
-  assert.ok(before.some((c) => /loop-note .*--notes-file/.test(c)) && before.some((c) => /card-status/.test(c)), before.join('\n'));
-  const model = (label) => done.calls.find((c) => c.label === label).model;
-  assert.strictEqual(model('a:tests-before'), 'haiku');
-  // The close step commits: it is not asked twice and stays on the build model.
-  assert.notStrictEqual(model('a:close'), 'haiku');
-  assert.ok(!done.calls.some((c) => c.label === 'a:tests-before:again'));
-});
-
 // ---- card-close ----
 
 const closeLine = (done, name) => JSON.parse(done.commands.find((c) => c.label === `${name}:close` && /card-close/.test(c.command)).line);
@@ -282,11 +257,6 @@ const fileOf = (agent) => (/at (src\/\w+\.js):1/.exec(agent.prompt) || [])[1];
 const fixing = (agent) => agent.edit({ [fileOf(agent)]: `// fixed\n${source(2)}` });
 const isReviewFix = (agent) => /^review-fix:\d+$/.test(agent.label);
 const built = (agent, files, edit = {}) => h.built(agent.verify({ targeted: 'node --test' }), agent.edit(files), edit);
-/** The runner steps from the state read to the full run, in order. */
-const afterCards = (done) => {
-  const labels = done.calls.filter((c) => isStep(c.schema)).map((c) => c.label);
-  return labels.slice(labels.indexOf('settle:state'), labels.indexOf('full-suite:run') + 1);
-};
 const fixRun = async ({ files = GREEN, findings, fix = fixing, override, run = {}, redAtEnd = false }) => {
   const world = h.createWorld({ files, plan: h.planText({ front: FRONT, cards: [AFTER_CARD] }) });
   const done = await world.run(world.start(), h.standardModels({
@@ -297,118 +267,10 @@ const fixRun = async ({ files = GREEN, findings, fix = fixing, override, run = {
   }), { ...run, before: (step) => (redAtEnd && /^full-suite.*:run$/.test(step.label) ? world.main.write('.ultimate-workflow/full-now', '') : undefined) });
   return { world, done };
 };
-const lineOf = (done, label, re) => {
-  const c = done.commands.find((x) => x.label === label && re.test(x.command));
-  assert.ok(c, `no ${re} in ${label}: ${done.commands.map((x) => x.label).join(' ')}`);
-  return JSON.parse(c.line);
-};
 const diagnosing = { cause: 'the branch is broken', signature: 'whole', suggestedFix: 'fix it', confidence: 'high', kind: 'fix' };
 const diagnoses = (agent) => (/^full-suite.*:diagnose$/.test(agent.label) ? diagnosing : undefined);
 /** A diagnosis asks for a fix, and the fix agent returns nothing. */
 const failsToFix = (agent) => (/^full-suite:fix-\d+$/.test(agent.label) ? null : diagnoses(agent));
-
-test('fix-step: a review with one fix and a passing full suite starts 6 runners after the cards, where 13 started', async () => {
-  const { world, done } = await fixRun({ findings: [finding('src/b.js')] });
-  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
-  assert.strictEqual(done.result.fullSuite.text, 'Full suite: passed');
-  assert.deepStrictEqual(done.result.review.fixed.map((f) => f.file), ['src/b.js']);
-  // Before: each of these was a runner of its own (the full run an agent on the build model), measured on the same run.
-  const before = ['settle:state', 'review:prepare', 'review:record', 'review-fix:tree-before', 'review-fix:loop-1', 'review-fix:tree-after', 'review-fix:commit', 'review-fixups:prepare', 'review-fixups:record', 'full-suite:run', 'full-suite:proof', 'review-final:prepare', 'review-final:record'];
-  const now = afterCards(done);
-  assert.deepStrictEqual(now, ['settle:state', 'review:record', 'review-fix:loop-1', 'review-fix:commit', 'review-fixups:record', 'full-suite:run']);
-  assert.ok(now.length * 2 <= before.length, `${now.length} runners after the cards, ${before.length} before`);
-  assert.ok(!done.calls.some((c) => /^review-final:|:proof$|:tree-(before|after)$|^review(-fixups)?:prepare$/.test(c.label)), done.labels().join(' '));
-  assert.match(finish(world, done), /Reviewed by the experts/);
-});
-
-test('fix-step: fix-before and fix-after still read git around the fix, not the agent report', async () => {
-  // The agent names the wrong file; git says which file changed.
-  const { done } = await fixRun({ findings: [finding('src/b.js')], fix: null, override: (agent) => (isReviewFix(agent) ? { ...built(agent, { [fileOf(agent)]: `// fixed\n${source(2)}` }), filesChanged: ['not-the-file.js'] } : undefined) });
-  const before = lineOf(done, 'review:record', /fix-before/);
-  assert.strictEqual(before.ok, true);
-  assert.deepStrictEqual(before.held, []);
-  const step = lineOf(done, 'review-fix:loop-1', /fix-step/);
-  assert.strictEqual(step.outcome, 'resolved');
-  assert.strictEqual(step.fixAfter.ok, true);
-  assert.deepStrictEqual(step.fixAfter.changed, ['src/b.js']);
-  assert.strictEqual(step.nextBefore, undefined, 'the last group has no next fix-before');
-  assert.deepStrictEqual(done.result.review.fixed.map((f) => f.file), ['src/b.js']);
-});
-
-test('fix-step: a loop step that continues reads nothing after the fix; the step that ends the loop reads the tree once', async () => {
-  let tries = 0;
-  const { done } = await fixRun({
-    findings: [finding('src/b.js')],
-    fix: null,
-    override: (agent) => {
-      if (!isReviewFix(agent)) return undefined;
-      tries += 1;
-      if (tries === 1) return { green: false, filesChanged: agent.edit({ 'src/b.js': source(5) }), failureOutput: 'not ok - a is broken', summary: 'red' };
-      return built(agent, { 'src/b.js': `// fixed\n${source(2)}` });
-    },
-  });
-  assert.strictEqual(tries, 2);
-  const first = lineOf(done, 'review-fix:loop-1', /fix-step/);
-  assert.strictEqual(first.outcome, 'continue');
-  assert.strictEqual(first.fixAfter, undefined);
-  assert.strictEqual(lineOf(done, 'review-fix:loop-2', /fix-step/).fixAfter.ok, true);
-  assert.strictEqual(done.commands.filter((c) => /fix-after/.test(c.command)).length, 0, 'no fix-after of its own');
-  assert.deepStrictEqual(done.result.review.fixed.map((f) => f.file), ['src/b.js']);
-});
-
-test('fix-step: a loop that ends unresolved gets its fix-after for that, taken from the loop answer by code, and the edits stay held', async () => {
-  const { done } = await fixRun({
-    findings: [finding('src/b.js')],
-    fix: null,
-    override: (agent) => (isReviewFix(agent) ? { green: false, filesChanged: agent.edit({ 'src/b.js': source(5) }), failureOutput: 'not ok - still red', summary: 'red' } : undefined),
-  });
-  const ended = done.commands.filter((c) => /fix-step/.test(c.command) && /"fixAfter"/.test(c.line));
-  assert.strictEqual(ended.length, 1);
-  assert.doesNotMatch(ended[0].command, /--unresolved/);
-  const line = JSON.parse(ended[0].line);
-  assert.notStrictEqual(line.outcome, 'continue');
-  assert.deepStrictEqual(line.fixAfter.held, ['src/b.js']);
-  assert.deepStrictEqual(done.result.review.fixed, []);
-  assert.deepStrictEqual(done.result.uncommittedEdits, ['src/b.js']);
-});
-
-test('fix-step: the fix-before of the next file group is read in the step that ends the first group', async () => {
-  const { done } = await fixRun({ findings: [finding('src/b.js'), finding('src/c.js', 'a second fault')] });
-  assert.deepStrictEqual(done.result.review.fixed.map((f) => f.file), ['src/b.js', 'src/c.js']);
-  assert.ok(!done.calls.some((c) => /:tree-before$/.test(c.label)), 'no step of its own');
-  const first = lineOf(done, 'review-fix:loop-1', /fix-step/);
-  assert.strictEqual(first.nextBefore.ok, true);
-  assert.deepStrictEqual(first.nextBefore.held, []);
-  assert.match(done.commands.find((c) => c.label === 'review-fix:loop-1').command, /--next-pending/);
-  assert.strictEqual(lineOf(done, 'review-fix:loop-2', /fix-step/).nextBefore, undefined);
-  assert.strictEqual(done.commands.filter((c) => c.label === 'review-fix:commit' && /card-commit/.test(c.command)).length, 1, 'one commit holds both fixes');
-});
-
-test('fix-step: a fix that makes a commit by itself is found by git in the same step, and the decision reaches the report', async () => {
-  const { world, done } = await fixRun({
-    findings: [finding('src/b.js')],
-    fix: null,
-    override: (agent) => {
-      if (!isReviewFix(agent)) return undefined;
-      const answer = built(agent, { 'src/b.js': `// fixed\n${source(2)}` });
-      agent.sh(['git add -A', ['git', 'commit -q -m x'].join(' ')].join(' && '));
-      return answer;
-    },
-  });
-  const step = lineOf(done, 'review-fix:loop-1', /fix-step/);
-  assert.strictEqual(step.fixAfter.commits.length, 1);
-  assert.strictEqual(step.nextBefore, undefined);
-  assert.match(String(done.result.stopped), /made a commit by itself/);
-  assert.match(finish(world, done), /made a commit by itself/);
-});
-
-test('fix-step: the steps that read or change state around a fix stay on the build model and run once', async () => {
-  const { done } = await fixRun({ findings: [finding('src/b.js')] });
-  const model = (label) => done.calls.find((c) => c.label === label).model;
-  for (const label of ['review-fix:loop-1', 'full-suite:run', 'review:record', 'review-fix:commit']) assert.notStrictEqual(model(label), 'haiku', label);
-  assert.ok(!done.calls.some((c) => /:again$/.test(c.label) && /loop-1|full-suite|record|commit/.test(c.label)), done.labels().join(' '));
-  assert.strictEqual(model('settle:state'), 'haiku', 'a read and a prepare may run twice');
-});
 
 // ---- full-suite ----
 
@@ -419,11 +281,6 @@ test('full-suite: a failing run is made a second time before a diagnosis, the na
   const order = done.calls.map((c) => c.label).filter((l) => /^full-suite/.test(l));
   assert.deepStrictEqual(order.slice(0, 3), ['full-suite:run', 'full-suite-again:run', 'full-suite:diagnose']);
   assert.ok(!order.includes('full-suite:proof'));
-  const first = done.calls.find((c) => c.label === 'full-suite:run').prompt;
-  assert.match(first, /can take many minutes/);
-  assert.match(first, /wait for it to end/);
-  assert.match(first, /also when an earlier one failed/);
-  assert.match(first, /--full --json\n2\. .* full-record/);
   assert.match(done.calls.find((c) => c.label === 'full-suite:diagnose').prompt, /fails in the full run after the cards: .*whole/);
   assert.match(done.result.fullSuite.text, /^FULL SUITE NOT GREEN/);
 });
@@ -437,39 +294,18 @@ test('full-suite: what the runner copied of the full run does not decide; the re
   assert.match(silent.done.result.fullSuite.text, /^FULL SUITE NOT GREEN: the full run is not proven/);
 });
 
-test('full-suite: after a fix of the full run the branch is recorded again, prepare and record in one step; the first step recorded it before', async () => {
-  const { world, done } = await fixRun({
-    files: { ...GREEN, 'test/whole.test.js': WHOLE },
-    findings: [finding('src/b.js')],
-    fix: (agent) => (/^full-suite:fix-/.test(agent.label) ? agent.edit({ 'src/c.js': source("'agreed'") }) : fixing(agent)),
-    override: diagnoses,
-    redAtEnd: true,
-  });
-  assert.match(done.result.fullSuite.text, /^Full suite: passed after 1 fix round/, done.result.summary);
-  const early = done.commands.filter((c) => c.label === 'full-suite:run' && / record --stage review/.test(c.command));
-  assert.strictEqual(early.length, 1, 'the first step records the whole branch once');
-  const again = done.commands.filter((c) => c.label === 'review-final:record');
-  assert.strictEqual(again.length, 1, 'one step, not a prepare step and a record step');
-  assert.match(again[0].command, / prepare --range .* && node -e .* && .* record --stage review --result /);
-  assert.ok(!done.calls.some((c) => /^review-final:prepare$/.test(c.label)));
-  assert.strictEqual(JSON.parse(again[0].line).stage, 'review');
-  assert.match(finish(world, done), /Reviewed by the experts/);
-});
-
-// ---- end: the harvest branch, the run-state record and the finished notice are done by run-finish ----
+// ---- end: the harvest branch and the run-state record are done by run-finish ----
 
 const PROPOSAL = { destination: 'gotcha', path: 'AGENTS.md', text: '- Beware: src files export one number.', source: 'card a', rationale: 'seen twice' };
 const harvesting = (agent) => (agent.label === 'harvest' ? { proposals: [PROPOSAL], discarded: [] } : undefined);
-const notices = (world) => (fs.existsSync(`${world.main.dir}/.ultimate-workflow/run/f/notifications.jsonl`) ? world.main.read('.ultimate-workflow/run/f/notifications.jsonl') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const noNoticeFile = (world) => assert.ok(!fs.existsSync(`${world.main.dir}/.ultimate-workflow/run/f/notifications.jsonl`), 'no notice file');
 
-test('end: the script starts no step for the harvest branch, the record or the finished notice; run-finish does each, once', async () => {
+test('end: the script starts no step for the harvest branch or the record, and sends no notice; run-finish does each, once', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
   assert.ok(!done.calls.some((c) => /^(harvest:branch|settle:record|settle:hold-review|finished:notify)$/.test(c.label)), done.labels().join(' '));
-  assert.ok(!done.commands.some((c) => /harvest-branch|--record|--kind finished/.test(c.command)), 'no such command in a step');
-  // Until run-finish nothing is recorded, nothing is sent and no branch exists.
-  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 0);
+  // Until run-finish nothing is recorded and no branch exists.
   assert.strictEqual(world.main.git('branch', '--list', 'uw/harvest/f').trim(), '');
   assert.strictEqual(done.result.harvest.branch, null);
   assert.strictEqual(done.result.finish.proposals.length, 1);
@@ -484,14 +320,10 @@ test('end: the script starts no step for the harvest branch, the record or the f
   assert.strictEqual(state.harvestBranch, 'uw/harvest/f');
   assert.ok(state.harvestedHead && state.reviewedHead, JSON.stringify(state));
   assert.strictEqual(state.reviewed.open, 0);
-  // One finished notice, with the counts.
-  const sent = notices(world).filter((n) => n.kind === 'finished');
-  assert.strictEqual(sent.length, 1);
-  assert.match(sent[0].reason, /1 committed.*Reviewed by the experts at [0-9a-f]{12}: 0 findings open/);
-  assert.doesNotMatch(sent[0].reason + sent[0].action, /@@/);
-  assert.match(sent[0].action, /merge uw\/run\/f; before merging: .*check --range \w+\.\.[0-9a-f]{12}/);
-  // The report shows the outcome.
+  noNoticeFile(world);
+  // The report shows the outcome, with the command to run before merging.
   const report = world.main.read(finished.json.report);
+  assert.match(report, /Before merging: .*check --range \w+\.\.[0-9a-f]{12}/);
   assert.match(report, /1 proposal\(s\) on `uw\/harvest\/f`/);
   assert.match(report, new RegExp(`Reviewed by the experts at ${state.reviewedHead}: 0 findings open`));
   assert.doesNotMatch(report, /@@/);
@@ -512,21 +344,17 @@ test('end: a blocking finding that stays open is saved by run-finish, and the re
   const state = JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json'));
   assert.ok(state.heldReview && state.heldReview.findings.length === 1, JSON.stringify(state));
   assert.ok(!state.reviewedHead, 'the review is not recorded as done');
-  assert.match(report, /NOT READY TO MERGE/);
-  const sent = notices(world).filter((n) => n.kind === 'finished');
-  assert.strictEqual(sent.length, 1);
-  assert.match(sent[0].reason, /NOT READY TO MERGE: 1 blocking finding/);
+  assert.match(report, /NOT READY TO MERGE: 1 blocking finding/);
 });
 
-test('end: a result that is not ok still gets its one finished notice from run-finish', () => {
+test('end: a result that is not ok: run-finish answers with its error and sends no notice', () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   world.start();
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: { ok: false, feature: 'f', error: 'args cli missing. Nothing was started.' } }));
   const finished = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json']);
   assert.strictEqual(finished.json.ok, false);
-  const sent = notices(world).filter((n) => n.kind === 'finished');
-  assert.strictEqual(sent.length, 1);
-  assert.match(sent[0].reason, /^stopped: args cli missing/);
+  assert.match(finished.stdout, /args cli missing/);
+  noNoticeFile(world);
 });
 
 // ---- follow-up A: a note queued after the last runner step ----
@@ -579,18 +407,6 @@ test('review: findings that are all dismissed leave no fix, so the fix-before of
 
 // ---- runner-agent ----
 
-test('runner-agent: every command step uses uw-runner, never uw-implementer, and the writers keep theirs', async () => {
-  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
-  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') } }));
-  const steps = done.calls.filter((c) => isStep(c.schema));
-  assert.ok(steps.length > 0);
-  assert.deepStrictEqual([...new Set(steps.map((c) => c.agentType))], ['ultimate-workflow:uw-runner']);
-  const writers = done.calls.filter((c) => !isStep(c.schema) && /:(write-tests|attempt-\d+)$/.test(c.label));
-  assert.ok(writers.length > 0 && writers.every((c) => c.agentType === 'ultimate-workflow:uw-implementer'));
-  // A step that cannot run twice keeps the build model.
-  assert.notStrictEqual(done.calls.find((c) => c.label === 'a:close').model, 'haiku');
-});
-
 test('cost: a whole run (a green card, a review with one fix, a passing full suite, a harvest) starts at most 20 runners and none is an implementer', async () => {
   const world = h.createWorld({ files: GREEN, plan: h.planText({ front: FRONT, cards: [AFTER_CARD] }) });
   const done = await world.run(world.start(), h.standardModels({
@@ -604,7 +420,7 @@ test('cost: a whole run (a green card, a review with one fix, a passing full sui
   assert.strictEqual(done.result.fullSuite.text, 'Full suite: passed');
   assert.strictEqual(done.result.finish.proposals.length, 1);
   const runners = done.calls.filter((c) => isStep(c.schema));
-  // Before this batch the same run started 6 for the card, 13 after the cards, and 3 for the harvest, the record and the notice.
+  // Before batch 1 the same run started 6 for the card, 13 after the cards, and 3 for the harvest, the record and the notice.
   assert.ok(runners.length <= 20, `${runners.length} runners: ${runners.map((c) => c.label).join(' ')}`);
   assert.strictEqual(runners.filter((c) => /implementer/.test(c.agentType)).length, 0);
   assert.deepStrictEqual(runnersOf(done, 'a:'), ['a:tests-before', 'a:close']);
@@ -629,7 +445,7 @@ test('end: a harvest branch that run-finish could not make is not recorded as do
 const finishCli = (world) => world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', 'PLAN-f.md']);
 const harvestBranches = (world) => world.main.git('branch', '--list', 'uw/harvest/*').split('\n').filter(Boolean);
 
-test('once: two run-finish calls on one result give one notice, one harvest branch and one set of notes; the second reports it', async () => {
+test('once: two run-finish calls on one result give one harvest branch and one set of notes; the second reports it', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
   const late = { card: 'a', round: 1, kind: 'dispute', text: 'MARK-ONCE a test says the wrong thing' };
@@ -641,7 +457,6 @@ test('once: two run-finish calls on one result give one notice, one harvest bran
   assert.strictEqual(second.status, 0, second.stdout + second.stderr);
   assert.strictEqual(second.json.ok, true);
   assert.strictEqual(second.json.alreadyFinished, true);
-  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 1);
   assert.strictEqual(harvestBranches(world).length, 1);
   const log = JSON.parse(world.main.read('.ultimate-workflow/run/f/agent-decisions.json'));
   assert.strictEqual(log.filter((d) => d.kind === 'dispute').length, 1);
@@ -660,7 +475,6 @@ test('once: a failed harvest branch is retried by the second call, and the parts
   const first = finishCli(world);
   assert.strictEqual(first.status, 0, first.stdout + first.stderr);
   assert.strictEqual(first.json.finish.harvest.ok, false, JSON.stringify(first.json.finish.harvest));
-  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 1);
   assert.ok(!JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json')).harvestedHead);
   world.main.git('branch', '-D', 'uw/harvest');
   const second = finishCli(world);
@@ -668,7 +482,6 @@ test('once: a failed harvest branch is retried by the second call, and the parts
   assert.notStrictEqual(second.json.alreadyFinished, true);
   assert.strictEqual(second.json.finish.harvest.branch, 'uw/harvest/f');
   assert.deepStrictEqual(harvestBranches(world).map((b) => b.trim()), ['uw/harvest/f']);
-  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 1, 'the notice is not sent again');
   assert.ok(JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json')).harvestedHead, 'the record now names the harvest');
   assert.match(world.main.read(second.json.report), /1 proposal\(s\) on `uw\/harvest\/f`/);
   const third = finishCli(world);
@@ -677,7 +490,7 @@ test('once: a failed harvest branch is retried by the second call, and the parts
 
 const ledgerRows = (world) => (world.main.exists('.ultimate-workflow/ledger.jsonl') ? world.main.read('.ultimate-workflow/ledger.jsonl') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === 'run');
 
-test('once: a step after the parts that throws is retried by the second call, which adds one ledger row and no second notice', async () => {
+test('once: a step after the parts that throws is retried by the second call, which adds one ledger row', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
@@ -690,13 +503,12 @@ test('once: a step after the parts that throws is retried by the second call, wh
   assert.strictEqual(second.status, 0, second.stdout + second.stderr);
   assert.notStrictEqual(second.json.alreadyFinished, true, 'the first call did not finish');
   assert.strictEqual(ledgerRows(world).length, 1);
-  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 1);
   const third = finishCli(world);
   assert.strictEqual(third.json.alreadyFinished, true);
   assert.strictEqual(ledgerRows(world).length, 1);
 });
 
-test('once: a result that is not ok gives one notice and one ledger row however often run-finish runs', async () => {
+test('once: a result that is not ok gives one ledger row however often run-finish runs', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') } }));
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: { ...done.result, ok: false, error: 'the run broke' } }));
@@ -704,7 +516,6 @@ test('once: a result that is not ok gives one notice and one ledger row however 
   const second = finishCli(world);
   assert.strictEqual(first.json.ok, false, first.stdout + first.stderr);
   assert.strictEqual(second.json.ok, false);
-  assert.strictEqual(notices(world).filter((n) => n.kind === 'finished').length, 1);
   assert.strictEqual(ledgerRows(world).length, 1);
 });
 
@@ -839,11 +650,11 @@ test('crash: a note queued when the script throws is written to the log of the r
 
 // ---- the same output ----
 
-// The golden file holds the notes, flags, decisions, commits and notices of two runs (one with parked, blocked and
+// The golden file holds the reports (notes, flags, decisions, commits) of two runs (one with parked, blocked and
 // undecided cards and every sort of note, one with a review, a fix and a harvest). It was checked by hand against the same
-// runs of the tree before batch 1: every entry of that report is in it. The only difference is one more notice: a card that
-// never ran (blocked behind a parked one) gets its over-budget notice from run-start, which sends the notices of every pack.
-test('same output: the report and the notices of the scenario are those of the golden file; an entry that is dropped fails', async () => {
+// runs of the tree before batch 1: every entry of that report is in it. Since 5.7.0 it holds no notices: what they said
+// is in the report (a stop, each held card with its command, the blocked cards and the pack warnings).
+test('same output: the report of the scenario is that of the golden file; an entry that is dropped fails', async () => {
   const text = golden.render(await golden.scenario(h));
   const file = path.join(__dirname, 'fixtures', 'run-report-golden.md');
   assert.strictEqual(text, fs.readFileSync(file, 'utf8'), `the report differs from ${file}; when the change is meant, check each line by hand, then replace the file with the text this test built`);

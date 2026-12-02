@@ -38,7 +38,7 @@ const git = (cwd, ...a) => {
   if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 };
-const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '' };
 // A child `node --test` (the test_command verify.js runs) reports to this runner when it inherits this.
 delete env.NODE_TEST_CONTEXT;
 const cli = (cwd, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd, encoding: 'utf8', env });
@@ -220,7 +220,7 @@ test('the run\'s own writes to the plan do not count as a change to what the use
   assert.equal(r.ok, true, JSON.stringify(r));
 });
 
-// --- decisions the plan does not state, and notices (2026-11-09) ------------------------------
+// --- decisions the plan does not state (2026-11-09) ------------------------------
 
 test('decisions: an unplanned dependency and external host are major; an env var, a removed export and a deleted unrelated file are notes', () => {
   const dir = repo();
@@ -352,8 +352,6 @@ test('--resume <card> without --accept runs a held card again without its work, 
   assert.equal(again.ok, true, JSON.stringify(again));
   assert.equal(read(dir, 'src/add.js'), 'module.exports = (a, b) => a + b;\n', 'a second call is the same rerun, not an accept');
   assert.equal(JSON.parse(read(dir, '.ultimate-workflow/run/run.args.json')).resume.rerun, true);
-  const notices = read(dir, '.ultimate-workflow/run/calc/notifications.jsonl').trim().split('\n').map((l) => JSON.parse(l));
-  assert.ok(notices.some((n) => n.kind === 'resumed' && n.card === '1' && /run again from its tests within the plan/.test(n.reason)), 'the resume is notified');
 });
 
 test('card-commit clears a held card\'s decision once it is done within the plan', () => {
@@ -384,22 +382,6 @@ test('a resume pack rebuilds parked.md from the parked commit when the run folde
   const r = json(cli(dir, 'pack', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--resume'));
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.match(read(dir, '.ultimate-workflow/run/calc/cards/1/parked.md'), /not green: the sum is wrong/);
-});
-
-test('notify appends the notice to the run folder and reports the desktop result', () => {
-  const dir = repo();
-  const r = spawnSync(process.execPath, [CLI, 'notify', '--feature', 'calc', '--kind', 'needs-decision', '--card', '1', '--reason', 'added left-pad', '--action', '/ultimate-workflow:feature --resume 1 --accept'], { cwd: dir, encoding: 'utf8', env: { ...env, ULTIMATE_WORKFLOW_NOTIFY: 'off' } });
-  const out = JSON.parse(r.stdout.trim().split('\n').pop());
-  assert.equal(out.ok, true);
-  // PLAN-run-faults.md, card 10: a held decision reaches the desktop when it happens; here notifications are off.
-  assert.equal(out.desktop, 'off');
-  assert.match(read(dir, '.ultimate-workflow/run/calc/notifications.md'), /\*\*needs-decision\*\* card 1: added left-pad Next: `\/ultimate-workflow:feature --resume 1 --accept`/);
-  const bad = spawnSync(process.execPath, [CLI, 'notify', '--feature', 'calc', '--kind', 'oops'], { cwd: dir, encoding: 'utf8', env });
-  assert.match(bad.stdout, /notify --kind is one of/);
-  // The desktop result is kept with the notice (a live run's step outputs are not in its result).
-  const rec = JSON.parse(read(dir, '.ultimate-workflow/run/calc/notifications.jsonl').trim().split('\n').pop());
-  assert.equal(rec.desktop, 'off');
-  assert.equal(rec.card, '1');
 });
 
 test('the report has a Needs you section with the command for each held card', () => {
@@ -1259,12 +1241,6 @@ test('run-finish removes the mark of the run, so the next run can start', () => 
   assert.equal(fs.existsSync(path.join(dir, '.ultimate-workflow/run/active.json')), false);
 });
 
-test('run.md tells the session what to do when another run is not finished', () => {
-  const md = fs.readFileSync(path.join(PLUGIN, 'phases', 'run.md'), 'utf8');
-  assert.match(md, /needs: "other-run"/);
-  assert.match(md, /--take-over/);
-});
-
 // 5.2.0, from the journals of five runs: a card that was parked and tried again had 3 or 4 entries, 23% to 29% of the
 // lines of a long journal repeated an earlier line, and an old entry that a later one called false stayed for the
 // next cards to read.
@@ -1349,10 +1325,6 @@ test('decisions: a new additive migration is a note whatever the card paths say;
   write(dir, 'migrations/versions/0001_old.py', 'OLD = 2\n');
   const changed = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
   assert.ok(changed.major.some((d) => d.kind === 'schema' && /changed the schema or migration migrations\/versions\/0001_old\.py/.test(d.what)), 'a changed migration is still for the user');
-});
-
-test('plan: a step that only checks or reports is not a card', () => {
-  assert.match(fs.readFileSync(path.join(PLUGIN, 'phases', 'plan.js'), 'utf8'), /a step that only checks, measures or reports[^.]*is not a card/);
 });
 
 // The first real run (2026-11-18, a sample project): `--full-at-end` was read as an option with a value, so it took

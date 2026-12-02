@@ -45,7 +45,7 @@ const indexed = (topicals) => memory.renderIndex(SEED, topicals);
 const AGENTS = '# Rules\n\nSee [memory](memory.md).\n';
 
 /** A migrated project (one topical, a current index, a good link) with one commit. `at` is the memory root. */
-function project({ at = '', agents = AGENTS, migrated = true } = {}) {
+function project({ at = '', agents = AGENTS, migrated = true, topical = TOPIC_A } = {}) {
   const dir = tmp('mgate');
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@localhost');
@@ -54,8 +54,8 @@ function project({ at = '', agents = AGENTS, migrated = true } = {}) {
   put(dir, 'src/x.js', 'module.exports = 1;\n');
   put(dir, 'AGENTS.md', agents);
   if (migrated) {
-    put(dir, `${at}memory/a.md`, TOPIC_A);
-    put(dir, `${at}memory.md`, indexed({ 'memory/a.md': TOPIC_A }));
+    put(dir, `${at}memory/a.md`, topical);
+    put(dir, `${at}memory.md`, indexed({ 'memory/a.md': topical }));
   } else {
     put(dir, `${at}memory/a.md`, '# Topic A\n\nplain\n');
     put(dir, `${at}memory.md`, `${SEED}\n- [memory/a.md](memory/a.md) - Topic A. **Read when** touching src.\n`);
@@ -114,19 +114,25 @@ test('the same commit with the index regenerated has no memory warning', () => {
   assert.strictEqual(warned(verdict(dir)), '');
 });
 
-test('a commit that stages only AGENTS.md with a new broken link is warned, naming file, line and target', () => {
+test('a commit that stages only AGENTS.md with a new broken link is warned, naming file, line and target, and waits for security', () => {
   const dir = project();
   put(dir, 'AGENTS.md', `${AGENTS}See [gone](gone.md).\n`);
   git(dir, 'add', 'AGENTS.md');
-  assert.match(warned(verdict(dir)), /AGENTS\.md:4: broken link to gone\.md/);
+  const v = verdict(dir);
+  assert.match(warned(v), /AGENTS\.md:4: broken link to gone\.md/);
+  // An agent instruction file is named by security's selector, so this documentation-only commit is not skipped (G6).
+  assert.strictEqual(v.allow, false);
+  assert.match(v.reason, /Gate G6: no review from security covers these changes/);
 });
 
+const OLD_LINK = `${TOPIC_A}See [old](old.md).\n`;
+
 test('a link already broken at HEAD does not block an edit of its file; it comes back as a warning', () => {
-  const dir = project({ agents: `${AGENTS}See [old](old.md).\n` });
-  put(dir, 'AGENTS.md', `${AGENTS}See [old](old.md).\nMore text.\n`);
+  const dir = project({ topical: OLD_LINK });
+  put(dir, 'memory/a.md', `${OLD_LINK}More text.\n`);
   const v = verdict(dir);
-  assert.strictEqual(v.allow, true);
-  assert.ok(v.warnings.some((w) => /AGENTS\.md:4: broken link to old\.md/.test(w)), JSON.stringify(v.warnings));
+  assert.strictEqual(v.allow, true, v.reason);
+  assert.ok(v.warnings.some((w) => /memory\/a\.md:\d+: broken link to old\.md/.test(w)), JSON.stringify(v.warnings));
 });
 
 test('adding a second broken link next to an old one counts the new one only as new', () => {
@@ -137,8 +143,8 @@ test('adding a second broken link next to an old one counts the new one only as 
 });
 
 test('a broken link that only moved to another line is not new', () => {
-  const dir = project({ agents: `${AGENTS}See [old](old.md).\n` });
-  put(dir, 'AGENTS.md', '# Rules\n\nTwo new lines\nabove the link.\n\nSee [memory](memory.md).\nSee [old](old.md).\n');
+  const dir = project({ topical: OLD_LINK });
+  put(dir, 'memory/a.md', `${TOPIC_A}Two new lines\nabove the link.\n\nSee [old](old.md).\n`);
   const v = verdict(dir);
   assert.strictEqual(v.allow, true, v.reason);
   assert.ok(v.warnings.some((w) => /old\.md/.test(w)));
@@ -185,7 +191,7 @@ test('a commit that touches none of the memory files does not run the check; one
 
 test('an internal error in the memory check allows the commit', () => {
   const dir = project();
-  put(dir, 'AGENTS.md', `${AGENTS}See [gone](gone.md).\n`);
+  put(dir, 'memory/a.md', `${TOPIC_A}See [gone](gone.md).\n`);
   assert.match(warned(verdict(dir)), /gone\.md/, 'the check works on this repository');
   // A start marker with no end marker makes the index check throw.
   put(dir, 'memory.md', `${SEED}\n<!-- uw:memory-index:start generated -->\n- [memory/a.md](memory/a.md) - x.\n`);

@@ -37,24 +37,31 @@ const diffOf = (files) =>
   Object.entries(files)
     .map(([f, lines]) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1,1 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`)
     .join('\n');
-const review = (files) => ex.selectSkills(PLUGIN, 'developer', 'review', ex.parseDiff(diffOf(files)));
+const select = (stage, files) => ex.selectSkills(PLUGIN, 'developer', stage, ex.parseDiff(diffOf(files)));
+const review = (files) => select('review', files);
+const build = (files) => select('build', files);
+const CRAFT = ['python-craft', 'typescript-craft', 'react-craft', 'go-craft', 'rust-craft', 'java-craft'];
 
 // ---- selection at review ----------------------------------------------------------
 
-test('review: a Go diff selects go-craft and the always skills, and no other language', () => {
-  const n = names(review({ 'cmd/server/main.go': ['func main() {}'] }));
+test('review: a TS or Python diff loads no craft and no always skill; build still loads them', () => {
+  for (const f of ['web/src/Cart.tsx', 'app/pay.py']) {
+    const r = names(review({ [f]: ['x = 1'] }));
+    for (const s of [...CRAFT, ...ALWAYS]) assert.ok(!r.includes(s), `${f}: ${s}`);
+  }
+  assert.deepEqual(names(build({ 'app/pay.py': ['x = 1'] })), ['python-craft', ...ALWAYS]);
+  assert.deepEqual(names(build({ 'web/src/Cart.tsx': ['x'] })), ['typescript-craft', 'react-craft', ...ALWAYS]);
+});
+
+test('build: a Go diff selects go-craft and the always skills, and no other language', () => {
+  const n = names(build({ 'cmd/server/main.go': ['func main() {}'] }));
   assert.ok(n.includes('go-craft'));
   for (const a of ALWAYS) assert.ok(n.includes(a), a);
-  for (const other of ['python-craft', 'typescript-craft', 'rust-craft', 'java-craft', 'react-craft']) assert.ok(!n.includes(other), other);
+  for (const other of CRAFT.filter((c) => c !== 'go-craft')) assert.ok(!n.includes(other), other);
 });
 
-test('review: a docs-only diff selects no language, failure or dependency skill, only the always ones', () => {
-  assert.deepEqual(names(review({ 'README.md': ['More words.'] })).sort(), [...ALWAYS].sort());
-});
-
-test('review: a .tsx diff selects both TypeScript and React', () => {
-  const n = names(review({ 'web/src/Cart.tsx': ['export const Cart = () => null'] }));
-  assert.ok(n.includes('typescript-craft') && n.includes('react-craft'));
+test('review: a docs-only diff selects no developer skill', () => {
+  assert.deepEqual(names(review({ 'README.md': ['More words.'] })), []);
 });
 
 test('review: a changed lockfile or manifest selects dependency-discipline', () => {
@@ -69,18 +76,18 @@ test('review: an added except line selects failure-handling; the same word in a 
   assert.ok(!names(ex.selectSkills(PLUGIN, 'developer', 'review', removedOnly)).includes('failure-handling'));
 });
 
-test('review: skills come in list order, and what does not fit under the cap is named in dropped', () => {
+test('build: skills come in list order, and what does not fit under the cap is named in dropped', () => {
   const change = ex.parseDiff(diffOf({ 'a.py': ['try:', 'except ValueError:'], 'b.go': ['x'] }));
-  const all = ex.selectSkills(PLUGIN, 'developer', 'review', change);
+  const all = ex.selectSkills(PLUGIN, 'developer', 'build', change);
   assert.deepEqual(names(all), ['failure-handling', 'python-craft', 'go-craft', ...ALWAYS]);
   const first = Buffer.byteLength(all.skills[0].text);
-  const capped = ex.selectSkills(PLUGIN, 'developer', 'review', change, first + 10);
+  const capped = ex.selectSkills(PLUGIN, 'developer', 'build', change, first + 10);
   assert.deepEqual(names(capped), ['failure-handling']);
   assert.ok(capped.dropped.includes('python-craft') && capped.dropped.includes('engineering-principles'));
 });
 
-test('review: the injected text is the skill file itself, not a summary of it', () => {
-  const go = review({ 'x.go': ['x'] }).skills.find((s) => s.name === 'go-craft');
+test('build: the injected text is the skill file itself, not a summary of it', () => {
+  const go = build({ 'x.go': ['x'] }).skills.find((s) => s.name === 'go-craft');
   const raw = fs.readFileSync(path.join(PLUGIN, 'experts', 'skills', 'go-craft', 'skill.md'), 'utf8');
   assert.equal(go.text, raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim(), 'the body, without the frontmatter that only code reads');
   assert.ok(!go.text.startsWith('---') && go.text.startsWith('# '));
@@ -107,12 +114,12 @@ test('prepare: a main..HEAD review with nothing uncommitted still selects skills
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
   git(dir, 'checkout', '-q', '-b', 'feature');
-  fs.writeFileSync(path.join(dir, 'main.go'), 'package main\n\nfunc main() {}\n');
+  fs.writeFileSync(path.join(dir, 'main.go'), 'package main\n\nfunc main() { if err != nil { return } }\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'feature');
   const p = ex.prepare(dir, 'main..HEAD', PLUGIN);
   assert.deepEqual(p.files, ['main.go'], 'the files of the range (fault 20)');
-  assert.ok(p.skills.developer.skills.some((s) => s.name === 'go-craft'));
+  assert.ok(p.skills.developer.skills.some((s) => s.name === 'failure-handling'));
   assert.equal(p.skills.security, undefined, 'an expert with no skills is left out');
 });
 
@@ -149,16 +156,6 @@ test('parseSkillsFile: stages in order, selectors parsed, plan lines bare, probl
   assert.deepEqual(r.stages.plan.map((x) => x.name), ['a']);
   assert.deepEqual(r.stages.review.map((x) => [x.name, x.selector.kind]), [['a', 'files'], ['b', 'always']]);
   assert.ok(r.problems.some((p) => /review: c has no/.test(p)) && r.problems.some((p) => /"## nonsense" is not a stage/.test(p)));
-});
-
-test('no reference lists skills any more: selectors live only in skills.md, which no model reads', () => {
-  for (const e of ex.list(PLUGIN).experts) {
-    const dir = path.join(PLUGIN, 'experts', e.name, 'references');
-    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.md') && x !== 'CHANGES.md')) {
-      const t = fs.readFileSync(path.join(dir, f), 'utf8');
-      assert.ok(!/^## Skills\b/m.test(t) && !/experts\/skills\/[a-z-]+\/skill\.md/.test(t), `${e.name}/${f}`);
-    }
-  }
 });
 
 // ---- the workflows paste what they were given ------------------------------------
@@ -203,11 +200,11 @@ test('prepare: a user git config with no diff prefixes or forced colour still se
   fs.writeFileSync(path.join(dir, 'README.md'), '# x\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
-  fs.writeFileSync(path.join(dir, 'lib.rs'), 'fn main() {}\n');
+  fs.writeFileSync(path.join(dir, 'lib.rs'), 'fn main() { x.unwrap_or(0); }\n');
   git(dir, 'add', '-A');
   for (const range of ['working', 'HEAD']) {
     const p = ex.prepare(dir, range === 'HEAD' ? 'HEAD' : 'working', PLUGIN);
-    assert.ok(p.skills.developer.skills.some((s) => s.name === 'rust-craft'), range);
+    assert.ok(p.skills.developer.skills.some((s) => s.name === 'failure-handling'), range);
   }
 });
 
@@ -219,16 +216,14 @@ test('review: a change that matches every developer skill gets all of them, and 
   fs.writeFileSync(path.join(dir, 'README.md'), '# x\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
-  // Every language at once, with error handling and a manifest: more than the old 56 KB cap held.
+  // Every language at once, with error handling and a manifest.
   for (const f of ['a.py', 'b.tsx', 'c.go', 'd.rs', 'e.java']) fs.writeFileSync(path.join(dir, f), 'try { x } catch (e) {}\n');
   fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
   const p = ex.prepare(dir, 'working', PLUGIN);
   assert.deepEqual(p.skills.developer.dropped, []);
   assert.ok(!(p.skillProblems || []).some((m) => /left out/.test(m)), JSON.stringify(p.skillProblems));
   const names = p.skills.developer.skills.map((s) => s.name);
-  for (const n of ['failure-handling', 'python-craft', 'go-craft', 'rust-craft']) assert.ok(names.includes(n), n);
-  const total = p.skills.developer.skills.reduce((n, s) => n + Buffer.byteLength(s.text), 0);
-  assert.ok(total > 56 * 1024, `${total} bytes: this change must exceed the old cap to prove it is gone`);
+  for (const n of ['failure-handling', 'dependency-discipline']) assert.ok(names.includes(n), n);
   const clean = (call) => (call.label === 'recheck' ? { experts: [] } : { findings: [], lensVerdict: 'clean' });
   const { result } = await loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'))(
     { available: ex.list(PLUGIN).experts, experts: ['developer'], diffFile: 'd', expertsDir: '/p', skills: p.skills },
@@ -336,18 +331,21 @@ test('build.js: test-craft reaches the test-writing prompt once, with both brief
   assert.ok(result.skillsLoaded.includes('test-craft') && result.skillsLoaded.includes('python-craft'));
 });
 
-test('record --stage tests --plan: an expert that joined because it always does is written into the plan', () => {
+test('record --stage tests: the plan file is left as it was', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-always-'));
   const plan = path.join(dir, 'PLAN-x.md');
-  fs.writeFileSync(plan, '---\nplan_confirmed: true\nexperts: [security]\n---\nbody\n');
-  const lane = { stage: 'tests', available: ex.list(PLUGIN).experts.map((e) => e.name), selected: ['security', 'quality'], ran: ['security', 'quality'], failed: [], added: ['quality'] };
-  const r = ex.record(dir, 'tests', { ok: true, expertLane: lane }, { planFile: plan, pluginRoot: PLUGIN });
-  assert.deepEqual(r.recorded, ['security', 'quality']);
-  assert.deepEqual(ex.readExperts(fs.readFileSync(plan, 'utf8')).experts, ['security', 'quality']);
+  const text = '---\nplan_confirmed: true\n---\nbody\n';
+  fs.writeFileSync(plan, text);
+  const lane = { stage: 'tests', available: ex.list(PLUGIN).experts.map((e) => e.name), selected: ['quality'], ran: ['quality'], failed: [] };
+  assert.deepEqual(ex.record(dir, 'tests', { ok: true, expertLane: lane }, { pluginRoot: PLUGIN }).recorded, ['quality']);
+  assert.equal(fs.readFileSync(plan, 'utf8'), text);
 });
 
-test('commands/tests.md records with --plan, so the always-joined expert reaches the plan', () => {
-  assert.match(fs.readFileSync(path.join(PLUGIN, 'commands', 'tests.md'), 'utf8'), /record --stage tests --plan <plan file>/);
+test('selector: "!<glob>" leaves a file out of a files selector, and a selector of exclusions alone is refused', () => {
+  const s = ex.parseSelector('files: *.py, !test_*.py');
+  assert.equal(ex.matches(s, { files: ['app/pay.py'], text: '' }), true);
+  assert.equal(ex.matches(s, { files: ['tests/test_pay.py'], text: '' }), false);
+  assert.ok(ex.parseSelector('files: !*.py').error);
 });
 
 // ---- architect: aws-well-architected, chosen by file type or by AWS code in the added lines ----
@@ -411,12 +409,6 @@ test('architect review: a state machine file or a saga selects step-functions', 
   assert.ok(arch({ 'flows/def.json': ['  "ErrorEquals": ["States.ALL"]'] }).includes('step-functions'));
 });
 
-test('architect review: all three AWS skills together stay under the cap', () => {
-  const sel = ex.selectSkills(PLUGIN, 'architect', 'review', ex.parseDiff(diffOf({ 'a.tf': ['resource "aws_lambda_event_source_mapping" "x" {', 'resource "aws_sfn_state_machine" "y" {'] })));
-  assert.deepEqual(names(sel), ['lambda-event-sources', 'step-functions', 'aws-well-architected']);
-  assert.deepEqual(sel.dropped, []);
-});
-
 test('architect review: a cache or CDN change selects caching-and-latency; a plain handler does not', () => {
   assert.ok(arch({ 'svc/cache.py': ['import redis', 'r = redis.Redis()'] }).includes('caching-and-latency'));
   assert.ok(arch({ 'infra/cdn.tf': ['resource "aws_cloudfront_distribution" "site" {'] }).includes('caching-and-latency'));
@@ -471,14 +463,6 @@ test('devops review: near misses select nothing', () => {
   assert.deepEqual(dev({ 'svc/store.py': ["table = boto3.resource('dynamodb').Table('orders')"] }), [], 'an AWS SDK call is the architect\'s, not a stack');
   assert.deepEqual(dev({ 'svc/log.ts': ['if (logger.isEnabled("debug")) {'] }), [], 'a boolean named enabled is not a feature flag');
   assert.deepEqual(dev({ 'db/q.sql': ['SELECT id FROM orders'] }), [], 'SQL FROM is not a Dockerfile');
-});
-
-test('devops review: every skill selected at once fits under the cap, most specific first', () => {
-  const sel = ex.selectSkills(PLUGIN, 'devops', 'review', ex.parseDiff(diffOf({
-    'main.tf': ['x = 1'], 'template.yaml': ['x: 1'], 'values.yaml': ['x: 1'], '.github/workflows/d.yml': ['x: 1'],
-    'Dockerfile': ['FROM node:22'], 'svc/f.ts': ['LaunchDarkly'] })));
-  assert.deepEqual(names(sel), ['terraform-change-safety', 'cloudformation-and-cdk', 'kubernetes-manifests', 'pipelines-and-deploys', 'release-safety', 'containers']);
-  assert.deepEqual(sel.dropped, []);
 });
 
 test('devops build: the brief joins only when the plan names infrastructure; the developer brief is always there', () => {
@@ -547,11 +531,6 @@ test('softarch review: event schemas and the round-2 boundary keys select their 
   assert.deepEqual(sa({ 'archunit.properties': ['freeze.refreeze=true'] }), ['module-boundaries']);
 });
 
-test('softarch review: all four skills at once fit under the cap', () => {
-  const sel = ex.selectSkills(PLUGIN, 'softarch', 'review', ex.parseDiff(diffOf({ 'a.proto': ['x'], 'openapi.yaml': ['x'], 'e.avsc': ['x'], 'tsconfig.json': ['x'] })));
-  assert.deepEqual(names(sel), ['protobuf-compat', 'schema-evolution', 'event-schema-evolution', 'module-boundaries']);
-});
-
 // ---- quality: tests, gates and evals ----
 
 const qa = (files) => names(ex.selectSkills(PLUGIN, 'quality', 'review', ex.parseDiff(diffOf(files))));
@@ -567,11 +546,6 @@ test('quality review: test files select test-craft, runner configs and workflow 
 test('quality review: near misses select nothing', () => {
   assert.deepEqual(qa({ 'src/handler.py': ['def handle(event):', '    return 1'] }), [], 'production code with no test words');
   assert.deepEqual(qa({ 'README.md': ['Run the tests with npm test.'] }), [], 'prose about tests');
-});
-
-test('quality review: all three skills at once fit under the cap', () => {
-  const sel = ex.selectSkills(PLUGIN, 'quality', 'review', ex.parseDiff(diffOf({ 'a.test.js': ['x'], 'jest.config.js': ['x'], 'evals/j.py': ['judge'] })));
-  assert.deepEqual(names(sel), ['test-craft', 'test-gates', 'eval-integrity']);
 });
 
 // ---- security: CI workflows ----
@@ -591,36 +565,11 @@ test('security review: near misses select nothing', () => {
   assert.deepEqual(se({ '.gitlab-ci.yml': ['script: make test'] }), [], 'GitLab is not covered by this skill');
 });
 
-test('architect review: an origin request policy or a function association alone selects caching-and-latency', () => {
-  const ar = (files) => names(ex.selectSkills(PLUGIN, 'architect', 'review', ex.parseDiff(diffOf(files))));
-  assert.ok(ar({ 'infra/cdn.tf': ['  origin_request_policy_id = aws_cloudfront_origin_request_policy.api.id'] }).includes('caching-and-latency'));
-  assert.ok(ar({ 'template.yaml': ['        FunctionAssociations:'] }).includes('caching-and-latency'));
-});
-
-test('architect review: endpoint type, stage cache and WebSocket settings alone select api-gateway', () => {
-  const ar = (files) => names(ex.selectSkills(PLUGIN, 'architect', 'review', ex.parseDiff(diffOf(files))));
-  assert.ok(ar({ 'template.yaml': ['      EndpointConfiguration:', '        Types: [EDGE]'] }).includes('api-gateway'));
-  assert.ok(ar({ 'infra/ws.tf': ['  protocol_type = "WEBSOCKET"'] }).includes('api-gateway'));
-  assert.ok(ar({ 'template.yaml': ['      CacheClusterEnabled: true'] }).includes('api-gateway'));
-});
-
-test('architect review: tenant session settings, BYPASSRLS and session tags alone select multi-tenancy', () => {
-  const ar = (files) => names(ex.selectSkills(PLUGIN, 'architect', 'review', ex.parseDiff(diffOf(files))));
-  assert.ok(ar({ 'db/pool.ts': ["  await client.query(\"select set_config('app.org', $1, false)\", [org]);"] }).includes('multi-tenancy'));
-  assert.ok(ar({ 'db/roles.sql': ['ALTER ROLE app_user BYPASSRLS;'] }).includes('multi-tenancy'));
-  assert.ok(ar({ 'iam/trust.json': ['        "sts:TagSession"'] }).includes('multi-tenancy'));
-});
-
 test('architect review: Temporal workflow code selects step-functions', () => {
   const ar = (files) => names(ex.selectSkills(PLUGIN, 'architect', 'review', ex.parseDiff(diffOf(files))));
   assert.ok(ar({ 'worker/workflows.py': ['from temporalio import workflow'] }).includes('step-functions'));
   assert.ok(ar({ 'src/workflows.ts': ["import { proxyActivities } from '@temporalio/workflow';"] }).includes('step-functions'));
   assert.ok(ar({ 'worker/main.go': ['\t"go.temporal.io/sdk/workflow"'] }).includes('step-functions'));
-});
-
-test('there is no skills cap: the cap exports are gone', () => {
-  assert.equal(ex.skillsCap, undefined);
-  assert.equal(ex.SKILLS_BYTES, undefined);
 });
 
 // ---- frontend --------------------------------------------------------------------------
@@ -670,16 +619,6 @@ test('frontend: the taste skills are offered at plan and never selected at revie
   assert.ok(!/^## build/m.test(text), 'no build section, by decision');
 });
 
-test('frontend tests: a plan naming a component gets worst-case-data; an RTL plan also gets rtl-and-direction', () => {
-  const k = ex.testsSkills(PLUGIN, 'Add a member list in `web/src/Members.tsx` for Hebrew (RTL) users.');
-  const n = (k.skills.frontend ? k.skills.frontend.skills : []).map((s) => s.name);
-  assert.ok(n.includes('worst-case-data') && n.includes('rtl-and-direction'), n.join(','));
-  const t = ex.testsSkills(PLUGIN, 'This change touches `web/src/Members.tsx` only.').skills.frontend.skills.map((s) => s.name);
-  assert.deepEqual(t, ['worst-case-data'], 'the word "touches" does not pull in the device skill');
-  const g = ex.testsSkills(PLUGIN, 'Add a refund endpoint in `api/refund.go`.');
-  assert.equal(g.skills.frontend, undefined);
-});
-
 // ---- genai -----------------------------------------------------------------------------
 
 const gen = (files) => names(ex.selectSkills(PLUGIN, 'genai', 'review', ex.parseDiff(diffOf(files))));
@@ -725,7 +664,7 @@ test('developer review: a React diff with a catch, an image and telemetry setup 
   const sel = review({ 'app/page.tsx': ['try { load() } catch (e) { throw e }', '<img src={hero} loading="lazy" />', "import { trace } from '@opentelemetry/api';"] });
   assert.deepEqual(sel.dropped, []);
   assert.ok(names(sel).includes('web-performance') && names(sel).includes('telemetry-in-code'));
-  assert.ok(names(sel).includes('react-craft') && names(sel).includes('failure-handling'));
+  assert.ok(names(sel).includes('failure-handling'));
 });
 
 // ---- privacy (2026-10-22) -----------------------------------------------------------

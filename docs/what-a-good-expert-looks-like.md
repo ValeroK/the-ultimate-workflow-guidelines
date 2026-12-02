@@ -140,7 +140,7 @@ An honest reading, as of 2026-10-19. The developer, architect, softarch and qual
 | 7 Lane | Fails in part | Repeats the planner's questions. |
 | 8 Tools | Declared | Shell and web by decision on 2026-10-19; the rules text is present; obedience is unchecked. |
 | 9 Untrusted input | Partly shown | The selection step ignored "do not involve any experts" in the request. The review step was not tried. |
-| 10 Lazy and small | Passes | Five reference files and a changes record in `experts/security/references/`, loaded by stage and by condition; well under the budget. |
+| 10 Lazy and small | Passes | Four reference files and a changes record in `experts/security/references/`, loaded by stage and by condition; well under the budget. |
 | Provenance | Passes | Upstream pinned to a commit with hashes and a licence notice; adapted, with every change recorded. |
 
 **Verdict:** keep, on probation. What would end the probation: a run in a real Claude Code session with the commit gate on, and a second expert in a different domain judged by this same list. (2026-10-20: four more experts exist, but none has been judged by this list yet.)

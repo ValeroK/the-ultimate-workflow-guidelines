@@ -243,7 +243,7 @@ const stemOf = (entry) => entry.replace(/\.(up|down)(?=\.[^.]+$)/i, '');
  * What the confirmation of a plan says about its cards and does not stop for: a card with no path; a migration file a
  * card lists whose number or name is taken, in the repository or by another card; a test file a card lists that a later
  * card lists too. Only a path written whole is a file here: a glob names none. `listDir(folder)` returns the names in a
- * folder of the plan (`demo:db/migrations/` is in another repository), and none when there is no such folder.
+ * folder of the plan, and none when there is no such folder.
  */
 function cardReports(planText, { listDir, isTestPath }) {
   const cards = parseCards(planText);
@@ -253,16 +253,15 @@ function cardReports(planText, { listDir, isTestPath }) {
   for (const [i, card] of cards.entries()) {
     if (card.paths.length === 0) reports.push(`card ${card.name} has no path`);
     for (const file of whole(card)) {
-      if (isTestPath(splitPath(file).path)) {
+      if (isTestPath(file)) {
         for (const later of cards.slice(i + 1)) {
           if (whole(later).includes(file)) reports.push(`cards ${card.name} and ${later.name} both list the test file ${file}: ${later.name} comes later and can change a test of ${card.name}`);
         }
       }
-      const { repo, path: own } = splitPath(file);
-      const m = MIGRATION.exec(own);
+      const m = MIGRATION.exec(file);
       const number = m && numberOf(m[2]);
       if (!number) continue;
-      const folder = `${repo ? `${repo}:` : ''}${m[1]}`;
+      const folder = m[1];
       const entry = m[2];
       const other = claims.find((c) => c.card !== card.name && c.folder === folder && c.number === number && !(stemOf(c.entry) === stemOf(entry) && c.entry !== entry));
       if (other) reports.push(`cards ${other.card} and ${card.name} both claim migration number ${number} in ${folder}: ${other.entry} and ${entry}`);
@@ -326,35 +325,17 @@ function headingCardText(planText, name) {
 const cleanPath = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '');
 
 /**
- * A path of a plan with several repositories (lib/repos.js): `demo:src/**` is `src/**` in the repository the
- * plan's header names `demo`; a path with no prefix is in the main repository (`repo: ''`). A drive (`C:/x`) is not a
- * prefix.
- */
-function splitPath(p) {
-  const s = cleanPath(p);
-  if (/^[A-Za-z]:\//.test(s)) return { repo: '', path: s };
-  const m = /^([A-Za-z0-9][A-Za-z0-9._-]*):(.*)$/.exec(s);
-  return m ? { repo: m[1], path: m[2].replace(/^\.\//, '') } : { repo: '', path: s };
-}
-
-/**
  * The plan text with one more card, in the plan's own line endings. Creates the Cards section at the
  * end when there is none. Throws, changing nothing, on a bad name, no paths, a path outside the
  * project, or a name already taken.
  */
-function addCard(planText, { name, title, paths = [], carried = [], experts = null, depends = [], repos = [] }) {
+function addCard(planText, { name, title, paths = [], carried = [], experts = null, depends = [] }) {
   if (!NAME.test(String(name || ''))) throw new Error(`card name "${name}" must be letters, digits, dot, dash or underscore, with no spaces or colon`);
   const t = String(title || '').replace(/\s+/g, ' ').trim();
   if (!t) throw new Error('a card needs a --title');
   const ps = paths.map(cleanPath).filter(Boolean);
   if (ps.length === 0) throw new Error(`card ${name} needs --paths: the globs it may change, relative to the project root`);
-  // `repos` are the names the plan's header declares: a path may carry one of them, and no other.
-  const undeclared = ps.map((p) => ({ p, ...splitPath(p) })).find((s) => s.repo && !repos.includes(s.repo));
-  if (undeclared) throw new Error(`path "${undeclared.p}" names the repository "${undeclared.repo}", which the plan's header does not declare (repos: ${repos.length ? repos.join(', ') : 'none'}). Add it to the header line \`repos: ${undeclared.repo}=<folder>\` first`);
-  const bad = ps.find((p) => {
-    const s = splitPath(p).path;
-    return s === '' || s.startsWith('/') || /^[A-Za-z]:/.test(s) || s.split('/').includes('..');
-  });
+  const bad = ps.find((s) => s.startsWith('/') || /^[A-Za-z]:/.test(s) || s.split('/').includes('..'));
   if (bad) throw new Error(`path "${bad}" must be relative to the project root and stay inside it`);
   if (findCard(planText, name)) throw new Error(`card ${name} is already in the plan`);
 
@@ -475,17 +456,11 @@ function globToRegExp(glob) {
 
 // Whether one of the card's paths covers `file`. A path ending in `/**` or `/` covers everything below it.
 function covers(paths, file) {
-  // `demo:src/a.js` is a file of the repository `demo`: a path of another repository, or of the main one, never
-  // covers it, whatever its glob.
-  const target = splitPath(file);
-  return paths.map(cleanPath).some((whole) => {
-    const own = splitPath(whole);
-    if (own.repo !== target.repo) return false;
-    return coversIn(own.path, target.path);
-  });
+  const f = cleanPath(file);
+  return paths.map(cleanPath).some((g) => coversIn(g, f));
 }
 
-/** One glob against one file, both of one repository. */
+/** One glob against one file. */
 function coversIn(g, file) {
   if (g.endsWith('/**')) {
     const dir = g.slice(0, -3);
@@ -495,4 +470,4 @@ function coversIn(g, file) {
   return globToRegExp(g).test(file);
 }
 
-module.exports = { splitPath, cardsRange, sectionRange, fencedLines, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, globToRegExp, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };
+module.exports = { cardsRange, sectionRange, fencedLines, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, globToRegExp, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };

@@ -18,11 +18,6 @@ const work = (name) => ({ tests: { [`test/${name}.test.js`]: testOf(name, 2) }, 
 const FRONT = { test_command: 'node --test', test_related_command: 'node --test {tests}' };
 const FILES = { 'src/a.js': source(1), 'src/b.js': source(1), 'test/base.test.js': BASE_TEST };
 
-/** The experts named by the review whose labels start with `<tag>:`, once each. */
-const lensesOf = (done, tag) => [...new Set(done.calls.map((c) => new RegExp(`^${tag}:([a-z-]+)(:retry)?$`).exec(c.label)).filter(Boolean).map((m) => m[1]))]
-  .filter((n) => !['prepare', 'record', 'recheck', 'refute'].includes(n))
-  .sort();
-
 /** The core lenses the first review called: its agents of the general reviewer, without the one that checks the findings. */
 const coreLensesOf = (done) => [...new Set(done.calls.filter((c) => c.agentType.endsWith(':uw-reviewer') && /^review:/.test(c.label)).map((c) => c.label.replace(/^review:|:retry$/g, '')))]
   .filter((n) => n !== 'refute')
@@ -175,26 +170,13 @@ test('R2: a small change gets the smaller review in a run with the real prepare 
   assert.strictEqual(done.result.review.ran, true, JSON.stringify(done.result.review));
   assert.strictEqual(done.result.review.findings.length > 0, true, 'the finding on the stray file was confirmed');
 
+  // The run's review is a final review, so it always has the security expert, and the small set is then correctness only.
+  const securityExpert = done.calls.filter((c) => c.agentType.endsWith(':uw-expert-security') && /^review:security(:retry)?$/.test(c.label)).length;
   assert.deepStrictEqual(
-    { coreLenses: coreLensesOf(done), fixedFiles: [...new Set((done.result.review.fixed || []).map((f) => f.file))] },
-    { coreLenses: ['correctness', 'security'], fixedFiles: ['docs/stray.js'] },
-    'R2: a small change must get the core lenses correctness and security only, and a file of the diff outside every card path must count as a file of the run'
+    { coreLenses: coreLensesOf(done), securityExpert, fixedFiles: [...new Set((done.result.review.fixed || []).map((f) => f.file))] },
+    { coreLenses: ['correctness'], securityExpert: 1, fixedFiles: ['docs/stray.js'] },
+    'R2: a small change must get the core lens correctness only beside the security expert, and a file of the diff outside every card path must count as a file of the run'
   );
-});
-
-test('R3: the check of a review fix asks only the expert whose lens raised the finding', async () => {
-  const world = h.createWorld({ files: FILES, plan: h.planText({ front: { ...FRONT, experts: '[developer, quality]' }, cards: [card('a')] }) });
-  const started = world.start();
-  const done = await world.run(started, h.standardModels({
-    cards: { a: work('a') },
-    findings: { quality: [finding('src/a.js', 'no test holds the value')] },
-    fix: { 'src/a.js': `// the value the test holds\n${source(2)}` },
-  }));
-  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
-  assert.deepStrictEqual(lensesOf(done, 'review').filter((n) => ['developer', 'quality'].includes(n)), ['developer', 'quality'], 'both planned experts reviewed the run');
-  assert.deepStrictEqual((done.result.review.fixed || []).map((f) => f.lens), ['quality'], JSON.stringify(done.result.review));
-
-  assert.deepStrictEqual(lensesOf(done, 'review-fixups'), ['quality'], 'R3: only the expert whose lens raised the fixed finding checks the fix');
 });
 
 test('harness: each command step runs for real and a command that fails reaches the script as it failed', async () => {
@@ -227,9 +209,8 @@ test('harness: each command step runs for real and a command that fails reaches 
   const [held] = done.result.cards;
   assert.strictEqual(held.status, 'parked', JSON.stringify(held));
   assert.strictEqual(held.reason, `the commit was refused: ${printed.json.reason}`.trim().replace(/\s*\r?\n\s*/g, ' '));
-  // The markers: the file the park step writes for its command, and the files the commands made themselves.
+  // The marker: the file the park step writes for its command.
   assert.strictEqual(world.main.read('.ultimate-workflow/run/f/cards/a/park-reason.txt'), `the commit was refused: ${printed.json.reason}`);
-  assert.match(world.main.read('.ultimate-workflow/run/f/notifications.md'), /\*\*parked\*\* card a: the commit was refused/);
   assert.ok(world.main.git('rev-parse', '--verify', 'refs/heads/uw/parked/f/a'));
 });
 

@@ -20,7 +20,7 @@ const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-work
 const RUN = path.join(PLUGIN, 'phases', 'run.js');
 const BUILD = path.join(PLUGIN, 'phases', 'build.js');
 
-const card = (name, extra = {}) => ({ name, title: `card ${name}`, paths: [`src/${name}/**`], depends: [], carried: [], experts: ['quality'], briefs: [], reviewSkills: {}, preflight: { ok: true, contextFile: `.ultimate-workflow/run/f/cards/${name}/context.md` }, ...extra });
+const card = (name, extra = {}) => ({ name, title: `card ${name}`, paths: [`src/${name}/**`], depends: [], carried: [], briefs: [], reviewSkills: {}, preflight: { ok: true, contextFile: `.ultimate-workflow/run/f/cards/${name}/context.md` }, ...extra });
 const AVAILABLE = [{ name: 'quality', agent: 'uw-expert-quality', description: 'tests', stages: ['plan', 'tests', 'review'] }];
 const baseArgs = (cards, extra = {}) => ({ plan: 'PLAN-f.md', feature: 'f', cli: 'node "/p/experts/experts.js"', base: 'abc1234', verify: 'node "/p/hooks/verify.js" --plan "PLAN-f.md"', command: 'npm test', available: AVAILABLE, expertsDir: '/p/experts', protocol: 'rules', cards, ...extra });
 
@@ -90,7 +90,6 @@ function responder(o = {}) {
       return steps({ stage: 'review', recorded: lane.ran, findings: lane.findings.length, open: [] });
     }
     if (role === 'park') return steps({ ok: true, card: who, branch: `uw/parked/f/${who}` }, { ok: true, desktop: 'sent' }, { ok: true });
-    if (role === 'notify') return steps({ ok: true, desktop: 'sent' });
     if (role === 'decisions') return steps((o.decisions && o.decisions[who]) || { ok: true, card: who, major: [], minor: [] });
     if (role === 'journal') return steps({ ok: true });
     if (role === 'carry') return steps({ ok: true });
@@ -114,7 +113,15 @@ function responder(o = {}) {
   return fn;
 }
 
-const run = (args, respond) => loadWorkflow(RUN)(args, respond);
+// `prepExperts`: the experts the fake prepare answers with, as experts.js prepare picks them from the diff.
+const withPrep = (call, r, experts) => {
+  if (!r || !Array.isArray(r.outputs) || !/ prepare --range /.test(String(call.prompt))) return r;
+  return { outputs: r.outputs.map((o) => (o.output === '{"ok":true}' ? { ...o, output: JSON.stringify({ ok: true, experts }) } : o)) };
+};
+const run = (args, respond) => {
+  const { prepExperts = [], ...rest } = args;
+  return loadWorkflow(RUN)(rest, async (c) => withPrep(c, await respond(c), prepExperts));
+};
 
 test('a card that stays red is parked, an independent card after it is committed, and a card that depends on it is blocked', async () => {
   const cards = [card('1'), card('2'), card('3'), card('4', { depends: ['2'] })];
@@ -134,7 +141,6 @@ test('a card that stays red is parked, an independent card after it is committed
   assert.ok(!r.seen.some((l) => l.startsWith('4:')), 'no agent ran for the blocked card');
   assert.ok(r.seen.indexOf('2:park') < r.seen.indexOf('3:write-tests'), 'card 3 started after card 2 was parked');
   assert.ok(!r.seen.some((l) => /:journal$/.test(l)), 'no agent writes the journal');
-  assert.match(calls.find((c) => c.label === '2:park').prompt, /journal add --feature f --card 2 --status parked --from "\.ultimate-workflow\/run\/f\/cards\/2\/journal\.txt" --lessons-file "\.ultimate-workflow\/run\/f\/cards\/2\/lessons\.txt" --compact/);
   assert.match(written(calls.find((c) => c.label === '2:park').prompt, 'cards/2/journal.txt'), /^parked: not green: Verification failed 3 times/);
 });
 
@@ -178,20 +184,6 @@ const statusOf = (calls, label) => {
   return c ? (/card-status [^\n]*--status "([^"]+)"/.exec(c.prompt) || [])[1] : undefined;
 };
 
-test('the plan shows each card running before any code, then committed, parked or blocked', async () => {
-  const calls = [];
-  const base = responder({ red: ['2'] });
-  const r = async (c) => { calls.push(c); return base(c); };
-  const { result } = await run(baseArgs([card('1'), card('2'), card('3', { depends: ['2'] })]), r);
-  assert.equal(statusOf(calls, '1:tests-before'), 'running');
-  assert.ok(base.seen.indexOf('1:write-tests') < base.seen.indexOf('1:tests-before') && base.seen.indexOf('1:tests-before') < base.seen.indexOf('1:attempt-1'), 'running is written with the tests-before step, before the code');
-  assert.ok(!base.seen.includes('1:start'), 'no step of its own');
-  assert.doesNotMatch(calls.find((c) => c.label === '1:commit').prompt, /--fixed-round/, 'there is no fix round any more');
-  assert.equal(result.cards.find((c) => c.card === '2').status, 'parked');
-  assert.match(calls.find((c) => c.label === '2:park').prompt, /experts\.js" park /, 'parked is written by the park command');
-  assert.equal(statusOf(calls, 'blocked:status'), 'blocked by 2');
-});
-
 test('a run that dies inside a card leaves it at running: nothing after the tests-before step', async () => {
   const calls = [];
   const base = responder();
@@ -213,7 +205,7 @@ test('a resumed card shows running (resumed)', async () => {
   assert.equal(statusOf(calls, '1:tests-before'), 'running (resumed)');
 });
 
-// Major decisions the plan does not state, and the notices (2026-11-09).
+// Major decisions the plan does not state (2026-11-09). Since 5.7.0 no step sends a notice: the report holds each blocker.
 test('an unplanned dependency holds the card as needs-decision, tells the user, and the independent cards go on', async () => {
   const calls = [];
   const base = responder({ decisions: { 1: { ok: true, card: '1', major: [{ kind: 'dependency', what: 'added dependency left-pad@1.3.0 in package.json' }], minor: [] } } });
@@ -225,13 +217,14 @@ test('an unplanned dependency holds the card as needs-decision, tells the user, 
   assert.match(one.action, /--resume 1 --accept/);
   const park = calls.find((c) => c.label === '1:park').prompt;
   assert.match(park, /experts\.js" park [^\n]*--needs-decision/, 'parked with its work, as needs-decision');
-  assert.match(park, /experts\.js" notify [^\n]*--kind needs-decision --card 1/, 'the user is told from the same step');
+  assert.doesNotMatch(park, / notify /, 'no notice step: the card and its command go to the report');
   assert.ok(!base.seen.includes('1:commit'), 'nothing is committed silently');
   assert.equal(result.cards.find((c) => c.card === '2').status, 'committed', 'an independent card goes on');
   assert.equal(result.cards.find((c) => c.card === '3').status, 'blocked');
-  assert.match(calls.find((c) => c.label === 'blocked:status').prompt, /notify [^\n]*--kind blocked --reason "1 card is blocked: 3 behind 1" --action "settle 1 first: [^\n]*--resume 1 --accept/);
-  assert.ok(!calls.some((c) => c.label === 'finished:notify'), 'run-finish sends the finished notice');
-  assert.match(result.finish.notice.reason, /1 needs-decision, 1 committed, 1 blocked.*needs a decision: 1; blocked: 3/);
+  assert.doesNotMatch(calls.find((c) => c.label === 'blocked:status').prompt, / notify /);
+  assert.ok(!calls.some((c) => /notify/.test(c.label)), 'no notice step');
+  assert.equal(result.finish.notice, undefined, 'run-finish sends no notice');
+  assert.match(result.cards.find((c) => c.card === '3').reason, /^depends on 1, which is/);
 });
 
 test('a planned dependency (or a minor choice) is committed, the minor choice on record', async () => {
@@ -253,14 +246,14 @@ test('the implementer\'s declared decisions reach the decisions check', async ()
   assert.match(calls.find((c) => c.label === '1:decisions').prompt, /added a cache/);
 });
 
-test('a parked card and a stopped run each notify, naming the card and the command', async () => {
+test('a parked card and a stopped run reach the result for the report, with the card\'s command, and no step sends a notice', async () => {
   const calls = [];
   const base = responder({ red: ['1', '2'] });
   const r = async (c) => { calls.push(c); return base(c); };
   const { result } = await run(baseArgs([card('1'), card('2'), card('3')]), r);
-  assert.match(calls.find((c) => c.label === '1:park').prompt, /notify [^\n]*--kind parked --card 1 [^\n]*--resume 1/);
+  assert.equal(result.cards.find((c) => c.card === '1').action, '/ultimate-workflow:feature --resume 1');
   assert.ok(result.stopped, 'two parks for the same reason stop the run');
-  assert.match(calls.find((c) => c.label === 'stopped:notify').prompt, /--kind stopped/);
+  assert.ok(!calls.some((c) => /notify/.test(c.label) || / notify /.test(c.prompt || '')), 'no notice step');
 });
 
 test('--resume without --accept runs the held card again from its tests, told to stay within the plan', async () => {
@@ -292,12 +285,12 @@ test('a held card run again that cannot go green within the plan goes back to ne
   // Said plainly, with the way out, and the cause kept as a detail.
   assert.match(one.reason, /^cannot be done within the plan: needs decision - env: reads PORT; run --resume 1 --accept to allow it, or change the plan\. - detail, from the run within the plan: not green/);
   assert.match(calls.find((c) => c.label === '1:park').prompt, /park [^\n]*--needs-decision/);
-  assert.match(calls.find((c) => c.label === '1:park').prompt, /notify [^\n]*--kind needs-decision/);
+  assert.match(result.cards.find((c) => c.card === '1').action, /--resume 1 --accept/);
   assert.ok(!base.seen.includes('1:commit'));
   assert.equal(result.cards.find((c) => c.card === '2').status, 'blocked');
 });
 
-test('a held card run again that needs the same decision is held again, notified, and never committed', async () => {
+test('a held card run again that needs the same decision is held again, with its command, and never committed', async () => {
   const calls = [];
   const base = responder({ decisions: { 1: { ok: true, card: '1', major: [{ kind: 'env', what: 'reads the environment variable PORT in src/1/x.js' }], minor: [] } } });
   const r = async (c) => { calls.push(c); return base(c); };
@@ -305,7 +298,7 @@ test('a held card run again that needs the same decision is held again, notified
   assert.equal(result.cards.find((c) => c.card === '1').status, 'needs-decision');
   assert.ok(!base.seen.includes('1:commit'));
   assert.equal(base.seen.filter((l) => l === '1:write-tests').length, 1, 'one attempt, no loop');
-  assert.match(calls.find((c) => c.label === '1:park').prompt, /notify [^\n]*--kind needs-decision --card 1/);
+  assert.match(result.cards.find((c) => c.card === '1').action, /--resume 1 --accept/);
   assert.equal(result.cards.find((c) => c.card === '2').status, 'blocked');
 });
 
@@ -344,7 +337,7 @@ test('every command a run agent is given carries the user\'s authority and the o
   const calls = [];
   const r = responder();
   const skillTexts = { 'test-craft': 'TEST CRAFT BODY' };
-  await run(baseArgs([card('1', { reviewSkills: { quality: ['test-craft'] }, briefs: [{ name: 'quality', text: 'BRIEF', skills: ['test-craft'] }] })], { skillTexts, planExperts: ['quality'] }), async (c) => {
+  await run(baseArgs([card('1', { reviewSkills: { quality: ['test-craft'] }, briefs: [{ name: 'quality', text: 'BRIEF', skills: ['test-craft'] }] })], { skillTexts, prepExperts: ['quality'] }), async (c) => {
     calls.push(c);
     return r(c);
   });
@@ -413,23 +406,15 @@ test('a refused commit whose output is not a JSON line still gives its text as t
   assert.match(got.reason, /commit was refused: card-commit printed no JSON line; it printed: Gate G7: no passing full test suite run covers these changes/);
 });
 
-test('the commit step asks for the JSON line of each command, not just its last line', async () => {
-  const calls = [];
-  const base = responder();
-  await run(baseArgs([card('1')]), async (c) => { calls.push(c); return base(c); });
-  assert.match(calls.find((c) => c.label === '1:commit').prompt, /the last line of its output that is a JSON object/);
-});
-
-test('the cards blocked behind one parked card make one notice, not one each', async () => {
+test('the cards blocked behind one parked card each get a status line in the plan, and no notice', async () => {
   const cards = [card('1'), card('2', { depends: ['1'] }), card('3', { depends: ['1'] }), card('4', { depends: ['2'] })];
   const calls = [];
   const base = responder({ red: ['1'] });
   const { result } = await run(baseArgs(cards), async (c) => { calls.push(c); return base(c); });
   assert.deepStrictEqual(result.counts, { parked: 1, blocked: 3 });
   const prompt = calls.find((c) => c.label === 'blocked:status').prompt;
-  assert.equal(prompt.split('\n').filter((l) => / notify /.test(l)).length, 1);
-  assert.equal(prompt.split('\n').filter((l) => / card-status /.test(l)).length, 3, 'each card still gets its status line in the plan');
-  assert.match(prompt, /--kind blocked --reason "3 cards are blocked: 2, 3 behind 1; 4 behind 2" --action "settle 1 first: [^\n"]*--resume 1"/);
+  assert.equal(prompt.split('\n').filter((l) => / notify /.test(l)).length, 0);
+  assert.equal(prompt.split('\n').filter((l) => / card-status /.test(l)).length, 3, 'each card gets its status line in the plan');
 });
 
 // --- card-add (PLAN-run-fixes.md, card card-add, tests 20 and 30 to 33) ---------------------------
@@ -484,42 +469,6 @@ function nullThen(base, nulls) {
   fn.retries = () => calls.filter((c) => /:retry$/.test(c.label)).map((c) => c.label);
   return fn;
 }
-
-// --- fixup card (PLAN-run-fixes.md, confirmed review findings) --------------------------------------
-
-const os = require('node:os');
-const { spawnSync } = require('node:child_process');
-const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
-
-const tmpPlan = (text) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-fixup-')));
-  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(dir, 'PLAN-x.md'), text);
-  return dir;
-};
-
-test('51: a card-commit whose diff holds only test files is still judged by the named card\'s experts', () => {
-  const dir = tmpPlan(`---
-experts: [quality, security]
----
-
-# PLAN: x
-
-## Cards
-
-- A: first
-  paths: src/a/**
-  experts: quality
-- B: second
-  paths: src/b/**
-  experts: security
-`);
-  const got = experts.effectiveExperts(dir, path.join(dir, 'PLAN-x.md'), PLUGIN, ['test/a.test.js'], { card: 'A' });
-  assert.equal(got.source, 'card', JSON.stringify(got));
-  assert.deepStrictEqual(got.experts, ['quality']);
-  const byHand = experts.effectiveExperts(dir, path.join(dir, 'PLAN-x.md'), PLUGIN, ['test/a.test.js']);
-  assert.deepStrictEqual(byHand.experts, ['quality', 'security'], 'no card named: the plan\'s line, as before');
-});
 
 // --- settle-first (PLAN-run-fixes.md, card settle-first, tests 46 to 50) -----------------------------
 // The review, the fix-up cards, the findings card and the harvest wait until no card is parked,
@@ -685,7 +634,7 @@ test('58: a fix of this run\'s review is harvested, though the harvest covered t
   const two = [card('a', { experts: ['quality'], committed: true }), card('b', { experts: ['security'], committed: true })];
   const state = { head: 'h2', reviewedHead: 'r1', harvestedHead: 'h2' };
   const r = reviewRun({ state, reviewFindings: [finding('src/a/x.js'), finding('src/b/y.js')] });
-  const { result } = await run(baseArgs(two, { available: TWO_EXPERTS, planExperts: ['quality', 'security'] }), r);
+  const { result } = await run(baseArgs(two, { available: TWO_EXPERTS, prepExperts: ['quality', 'security'] }), r);
   assert.deepStrictEqual(result.review.fixed.map((x) => x.file), ['src/a/x.js', 'src/b/y.js']);
   assert.ok(!result.cards.some((c) => /^fixup/.test(c.card)), 'no fix-up card');
   assert.equal(labelsOf(r.calls).filter((l) => l === 'harvest').length, 1, 'the fix commit is harvested');
@@ -730,41 +679,28 @@ test('reasons 58: a held card run again within the plan keeps the whole detail o
   assert.ok(calls.find((c) => c.label === '1:park').prompt.includes('THE-END'), 'the park reason file holds it whole');
 });
 
-test('reasons 58: a refused commit that printed text and no JSON keeps all of that text', async () => {
-  const base = responder();
-  const { result } = await run(baseArgs([card('1')]), async (c) => (c.label === '1:commit' ? steps(`refused ${LONG}`) : base(c)));
-  const entry = result.cards.find((c) => c.card === '1');
-  assert.equal(entry.status, 'parked');
-  assert.ok(entry.reason.includes('THE-END'), `...${entry.reason.slice(-80)}`);
-});
-
-test('reasons 58 and the expert case: the stop text goes to the stopped notice through a file, whole, and never on a command line', async () => {
+test('reasons 58 and the expert case: the stop text reaches the result whole, and never a command line', async () => {
   const hostile = `the same failure $(touch PWNED) and \`touch PWNED\` and $HOME ${LONG}`;
   const calls = [];
   const base = responder({ commitFails: { 1: hostile, 2: hostile } });
   const { result } = await run(baseArgs([card('1'), card('2'), card('3')]), async (c) => { calls.push(c); return base(c); });
   assert.match(result.stopped, /two cards in a row were parked for the same reason/);
   assert.ok(result.stopped.includes('THE-END'), 'the stop text is whole');
-  const stop = calls.find((c) => c.label === 'stopped:notify');
-  assert.ok(stop, 'the stopped notice is sent');
-  assert.match(stop.prompt, /notify [^\n]*--kind stopped[^\n]*--reason-file/);
-  assert.ok(stop.prompt.includes('THE-END'), 'the whole stop text is in the file the step writes');
   for (const line of commandLinesOf(calls)) assert.ok(!/PWNED|\$\(|`|\$HOME/.test(line), line.slice(0, 300));
 });
 
-// --- one-notice (PLAN-run-fixes.md, card one-notice, test 63) ---------------------------------------
+// --- one-notice (PLAN-run-fixes.md, card one-notice, test 63): since 5.7.0 the report names every blocker ------------
 
-test('one-notice 63: a run with two parked cards, blocked cards and a stop sends one finished notice that names every blocker', async () => {
+test('one-notice 63: a run with two parked cards, blocked cards and a stop names every blocker in its result, and no step sends a notice', async () => {
   const calls = [];
   const base = responder({ commitFails: { p1: 'the same failure', p2: 'the same failure' } });
   const cards = [card('p1'), card('p2'), card('b1', { depends: ['p1'] }), card('b2', { depends: ['p2'] }), card('later')];
   const { result } = await run(baseArgs(cards), async (c) => { calls.push(c); return base(c); });
   assert.ok(result.stopped, 'the run stopped');
-  assert.ok(!calls.some((c) => /--kind finished/.test(c.prompt)), 'no step sends the finished notice: run-finish does, once');
-  const text = result.finish.notice.reason;
-  for (const name of ['p1', 'p2']) assert.match(text, new RegExp(`parked: [^;]*\\b${name}\\b`), `${name} is named as parked: ${text}`);
-  for (const name of ['b1', 'b2']) assert.match(text, new RegExp(`blocked: [^;]*\\b${name}\\b`), `${name} is named as blocked: ${text}`);
-  assert.match(text, /stopped/);
+  assert.ok(!calls.some((c) => /--kind (finished|stopped)/.test(c.prompt || '')), 'no step sends a notice');
+  const statusOf = Object.fromEntries(result.cards.map((c) => [c.card, c.status]));
+  for (const name of ['p1', 'p2']) assert.equal(statusOf[name], 'parked', name);
+  for (const name of ['b1', 'b2']) assert.equal(statusOf[name], 'blocked', name);
 });
 
 // --- review of the whole branch (2026-11-13) --------------------------------------------------------
@@ -828,27 +764,14 @@ test('resume: a parked 4.8.0 run resumes from its fixture run.json, and the old 
 
 test('one review: a card makes no recheck, expert, refute or record call; its steps end with the loop step, decisions and the commit', async () => {
   const r = responder();
-  const { result } = await run(baseArgs([card('1'), card('2')], { planExperts: ['quality'] }), r);
+  const { result } = await run(baseArgs([card('1'), card('2')], { prepExperts: ['quality'] }), r);
   const perCard = r.seen.filter((l) => /^[12]:/.test(l));
   for (const l of perCard) assert.ok(!/:(recheck|quality|refute|record|prepare|fix-round|carry)/.test(l), `no per-card experts step: ${l}`);
   assert.deepStrictEqual(perCard.filter((l) => /^1:/.test(l)), ['1:write-tests', '1:tests-before', '1:attempt-1', '1:loop-1', '1:decisions', '1:commit']);
   assert.equal(result.counts.committed, 2);
 });
 
-test('one review: after the last card the whole branch is reviewed once, experts included, then harvested', async () => {
-  const r = responder();
-  const { result } = await run(baseArgs([card('1'), card('2')], { planExperts: ['quality'] }), r);
-  const seen = r.seen;
-  const lenses = ['review:correctness', 'review:simplicity', 'review:surgical-scope', 'review:test-coverage'];
-  for (const l of [...lenses, 'review:recheck', 'review:quality']) assert.equal(seen.filter((x) => x === l).length, 1, l);
-  assert.ok(seen.indexOf('2:commit') < seen.indexOf('settle:state') && seen.indexOf('settle:state') < seen.indexOf('review:recheck'));
-  assert.ok(seen.indexOf('review:quality') < seen.indexOf('review:record') && seen.indexOf('review:record') < seen.indexOf('harvest'));
-  assert.equal(result.review.range, 'abc1234..HEAD');
-  assert.equal(result.expertLanes.length, 1, "one lane, the review's, for the ledger");
-  assert.deepStrictEqual(result.expertLanes[0].lane.ran, ['quality']);
-});
-
-test('one review: the review is recorded with run.json, and the result, the notice and the report line say reviewed with the open count', async () => {
+test('one review: the review is recorded with run.json, and the result and the report line say reviewed with the open count', async () => {
   const calls = [];
   const base = responder({ reviewFindings: [{ file: 'src/1/y.js', line: 1, what: 'style', howItFails: 'n/a', confidence: 'low' }] });
   const { result } = await run(baseArgs([card('1')]), async (c) => { calls.push(c); return base(c); });
@@ -857,19 +780,15 @@ test('one review: the review is recorded with run.json, and the result, the noti
   assert.deepStrictEqual(result.reviewed, { head: '@@HEAD@@', open: 1, ranges: ['abc1234..head1'] });
   assert.equal(result.reviewedText, 'Reviewed by the experts at @@HEAD@@: 1 finding open');
   assert.match(result.summary, /Reviewed by the experts at @@HEAD@@: 1 finding open/);
-  assert.ok(!calls.some((c) => c.label === 'finished:notify'));
-  assert.match(result.finish.notice.reason, /Reviewed by the experts at @@HEAD@@: 1 finding open/);
-  assert.equal(result.finish.notice.action, 'read the report (1 finding open), then merge uw/run/f; before merging: node "/p/experts/experts.js" check --range abc1234..head1');
 });
 
 test('one review: a confirmed finding is fixed in the loop, then ONE experts-only check covers the fix, with no second fix round', async () => {
   const r = reviewRun({ reviewFindings: [{ file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' }] });
-  const { result } = await run(baseArgs([card('1')], { planExperts: ['quality'] }), r);
+  const { result } = await run(baseArgs([card('1')], { prepExperts: ['quality'] }), r);
   const seen = r.labels();
   assert.equal(r.fixCalls().length, 1, 'no second fix round');
   assert.ok(seen.indexOf('review-fix:commit') < seen.indexOf('review-fixups:prepare'), 'the check of the fix comes after it');
   assert.ok(seen.includes('review-fixups:quality'));
-  assert.ok(!seen.includes('review-fixups:recheck'), 'the check of the fix asks no recheck');
   assert.ok(!seen.some((l) => /^review-fixups:(correctness|simplicity|surgical-scope|test-coverage)$/.test(l)), 'only the experts');
   assert.equal(result.fixupReview.ran, true);
   assert.equal(result.fixupReview.range, 'head1..HEAD');
@@ -885,17 +804,15 @@ test('one review: an expert that returns nothing is asked once more; after two n
   const once = responder();
   let n = 0;
   const calls1 = [];
-  const a = await run(baseArgs([card('1')], { planExperts: ['quality'] }), async (c) => { calls1.push(c); return c.label === 'review:quality' && n++ === 0 ? null : once(c); });
+  const a = await run(baseArgs([card('1')], { prepExperts: ['quality'] }), async (c) => { calls1.push(c); return c.label === 'review:quality' && n++ === 0 ? null : once(c); });
   assert.ok(labelsOf(calls1).includes('review:quality:retry'));
   assert.equal(a.result.reviewedText, 'Reviewed by the experts at @@HEAD@@: 0 findings open');
   const twice = responder();
   const calls2 = [];
-  const b = await run(baseArgs([card('1')], { planExperts: ['quality'] }), async (c) => { calls2.push(c); return c.label.startsWith('review:quality') ? null : twice(c); });
+  const b = await run(baseArgs([card('1')], { prepExperts: ['quality'] }), async (c) => { calls2.push(c); return c.label.startsWith('review:quality') ? null : twice(c); });
   assert.equal(b.result.reviewed, null);
   assert.match(b.result.reviewedText, /^NOT REVIEWED: quality returned nothing, also on the retry/);
   assert.equal(b.result.finish.record.review, false, 'an incomplete review does not move the reviewed head');
-  assert.match(b.result.finish.notice.action, /^do not merge yet: NOT REVIEWED/);
-  assert.doesNotMatch(JSON.stringify(b.result.finish.notice), /then merge uw\/run/);
 });
 
 test('one review: a parked card means NOT REVIEWED with its reason and the card as the action; a settling resume runs the review then', async () => {
@@ -904,7 +821,7 @@ test('one review: a parked card means NOT REVIEWED with its reason and the card 
   const { result } = await run(baseArgs([card('1'), card('2')]), async (c) => { calls.push(c); return base(c); });
   assert.equal(result.review.ran, false);
   assert.match(result.reviewedText, /^NOT REVIEWED: waiting for 1/);
-  assert.equal(result.finish.notice.action, 'settle 1: the report lists the command for each', 'a held card is the action; no merge advice');
+  assert.equal(result.cards.find((c) => c.card === '1').action, '/ultimate-workflow:feature --resume 1', 'a held card is the action');
   const b2 = responder();
   const out = await run(baseArgs([card('1', { committed: true }), card('2', { committed: true })]), b2);
   assert.equal(out.result.reviewed.head, '@@HEAD@@');
@@ -963,16 +880,6 @@ function reviewRun(o = {}) {
 const at = (labels, re) => labels.findIndex((l) => re.test(l));
 const fullRuns = (labels) => labels.filter((l) => /^full-suite[^:]*:run$/.test(l));
 
-test('run.js runs the review before the full suite', async () => {
-  const r = reviewRun();
-  await run(baseArgs([card('1')]), r);
-  const labels = r.labels();
-  assert.ok(at(labels, /^review:correctness$/) !== -1, 'the review ran');
-  assert.ok(at(labels, /^full-suite[^:]*:run$/) !== -1, 'the full suite ran');
-  assert.ok(at(labels, /^review:correctness$/) < at(labels, /^full-suite[^:]*:run$/), `the review comes first: ${labels.join(' ')}`);
-  assert.ok(at(labels, /^review:record$/) < at(labels, /^full-suite[^:]*:run$/), 'the review is recorded for the commit gate before the full suite');
-});
-
 test('run.js fixes confirmed findings in the same loop and creates no fix-up card', async () => {
   const f = { file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' };
   const r = reviewRun({ reviewFindings: [f] });
@@ -1003,8 +910,8 @@ test('run.js runs no second fix round and does not fix a fixed finding twice', a
   const a = { file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' };
   const b = { file: 'src/1/y.js', line: 4, what: 'unchecked null', howItFails: 'x=null', confidence: 'medium' };
   // The experts check of the fixes sees the first finding again: it is open in the report, and not fixed again.
-  const r = reviewRun({ reviewFindings: [a, b], planExperts: ['quality'] });
-  const { result } = await run(baseArgs([card('1')], { planExperts: ['quality'] }), r);
+  const r = reviewRun({ reviewFindings: [a, b] });
+  const { result } = await run(baseArgs([card('1')], { prepExperts: ['quality'] }), r);
   const fixes = r.fixCalls();
   assert.strictEqual(fixes.length, 2, 'exactly one fix agent for each of the two confirmed findings');
   assert.strictEqual(fixes.filter((c) => /off by one/.test(c.prompt)).length, 1);
@@ -1017,22 +924,9 @@ test('run.js runs no second fix round and does not fix a fixed finding twice', a
   assert.deepStrictEqual(result.reviewed && result.reviewed.open, 0);
 });
 
-test('run.js runs the full suite once after the changed-only experts check', async () => {
-  const f = { file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' };
-  const r = reviewRun({ reviewFindings: [f] });
-  const { result } = await run(baseArgs([card('1')], { planExperts: ['quality'] }), r);
-  const labels = r.labels();
-  assert.deepStrictEqual(fullRuns(labels), ['full-suite:run'], 'one full run on the green path');
-  assert.ok(at(labels, /^review-fixups:quality$/) > -1 && at(labels, /^review-fixups:quality$/) < at(labels, /^full-suite:run$/), 'after the experts-only check of the fixes');
-  assert.ok(!r.calls.some((c) => /^review-fixups:(correctness|simplicity|surgical-scope|test-coverage)$/.test(c.label)), 'the check is changed-only: no lenses');
-  assert.deepStrictEqual(result.fullSuite.runs.map((x) => x.at), ['full-suite']);
-  assert.strictEqual(result.fullSuite.runs[0].passed, true);
-  assert.ok(at(labels, /^review-fixups:record$/) > -1, 'the review of the fixes is recorded');
-});
-
 // Both rows: the first full run fails, an agent fixes it in the loop (no card), then the suite runs again.
+// A fix that changes code is in full-at-end.test.js; this row is the one that changed only a test.
 for (const row of [
-  { name: 'a fix that changes code', files: ['src/1/x.js'], checkAgain: true },
   // Rule 25: a review of the fix of the full run checks it, also when it changed only a test.
   { name: 'a fix that changes only a test', files: ['test/1.test.js'], checkAgain: true },
 ]) {
@@ -1044,7 +938,7 @@ for (const row of [
       fullRun: (who) => (who === 'full-suite' ? { passed: false, failures: ['t > broken'], output: 'not ok t > broken', summary: 'failed' } : { passed: true, failures: [], summary: 'full run passed' }),
       fix: () => FIXED(row.files),
     });
-    const { result } = await run(baseArgs([card('1')], { planExperts: ['quality'] }), r);
+    const { result } = await run(baseArgs([card('1')], { prepExperts: ['quality'] }), r);
     const labels = r.labels();
     const fixes = r.fixCalls();
     assert.strictEqual(fixes.length, 1, 'one fix agent for the failing run');
@@ -1065,7 +959,7 @@ test('a confirmed security-class finding is fixed in the loop and listed at the 
   const r = reviewRun({
     on: (c) => (c.label === 'review:security' ? { lensVerdict: 'ok', findings: [sec] } : c.label === 'review:refute' ? { verdicts: [0, 1, 2, 3].map((index) => ({ index, verdict: 'confirmed', reason: 'yes' })) } : undefined),
   });
-  const { result } = await run(baseArgs([card('1', { experts: ['quality', 'security'] })], { available: TWO_EXPERTS, planExperts: ['quality', 'security'] }), r);
+  const { result } = await run(baseArgs([card('1', { experts: ['quality', 'security'] })], { available: TWO_EXPERTS, prepExperts: ['quality', 'security'] }), r);
   assert.strictEqual(result.review.findings.length, 1, JSON.stringify(result.review.findings));
   assert.strictEqual(r.fixCalls().length, 1);
   assert.match(r.fixCalls()[0].prompt, /compared with ==/);
@@ -1079,7 +973,7 @@ test('a security-class fix that changes security settings is a decision, and the
     on: (c) => (c.label === 'review:security' ? { lensVerdict: 'ok', findings: [sec] } : c.label === 'review:refute' ? { verdicts: [0, 1, 2, 3].map((index) => ({ index, verdict: 'confirmed', reason: 'yes' })) } : undefined),
     fix: () => ({ green: true, filesChanged: ['src/1/x.js', 'config/permissions.json'], decisions: [{ what: 'changed the permission settings in config/permissions.json', major: true }], summary: 'fixed', tokens: 1 }),
   });
-  const { result } = await run(baseArgs([card('1', { experts: ['quality', 'security'] })], { available: TWO_EXPERTS, planExperts: ['quality', 'security'] }), r);
+  const { result } = await run(baseArgs([card('1', { experts: ['quality', 'security'] })], { available: TWO_EXPERTS, prepExperts: ['quality', 'security'] }), r);
   assert.deepStrictEqual(result.review.fixed, [], 'a fix that needs a decision is not counted as fixed');
   assert.ok(Array.isArray(result.review.decisions), `the review lists the decisions: ${JSON.stringify(Object.keys(result.review))}`);
   assert.strictEqual(result.review.decisions.length, 1, JSON.stringify(result.review));

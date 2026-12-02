@@ -1,12 +1,11 @@
 'use strict';
 
-// PLAN-autopilot.md, W6, W7 and W9: the bugs the homeyos value report and session showed.
+// PLAN-autopilot.md, W6 and W7: the bugs the homeyos value report and session showed.
 //   bug 1: the review's and the experts check's findings never reached the ledger as catches;
 //   bug 2: `usage` missed the sessions started in a parent folder of the project;
 //   bug 3: plan and harvest readers were counted as "other agents" (the host now frames every
 //          workflow prompt, so the patterns anchored at its start never matched);
 //   W7: `bash -c '...'` as test_command broke on cmd.exe quoting; an abandoned plan run went unrecorded;
-//   W9: the long-conversation reminder (80k instead of 150k in 4.7.0; 600k since 5.1.0).
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -19,7 +18,6 @@ const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-work
 const L = require(path.join(PLUGIN, 'experts', 'ledger.js'));
 const usage = require(path.join(PLUGIN, 'experts', 'usage.js'));
 const verify = require(path.join(PLUGIN, 'hooks', 'verify.js'));
-const context = require(path.join(PLUGIN, 'hooks', 'lib', 'context.js'));
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 
 const made = [];
@@ -179,18 +177,8 @@ test('W7: a bash -c test command passes through verify.js for real when bash is 
   assert.match(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'verify.log'), 'utf8'), /one\r?\ntwo/);
 });
 
-// --- W9 ----------------------------------------------------------------------------------------
-
-test('W9: the long-conversation reminder defaults to 600k tokens, and the variable still sets it', () => {
-  assert.equal(context.DEFAULT_THRESHOLD, 600000);
-  assert.equal(context.threshold({}), 600000);
-  assert.equal(context.threshold({ ULTIMATE_WORKFLOW_CONTEXT_REMINDER: '150000' }), 150000);
-  assert.deepStrictEqual(context.decide({ tokens: 90000, threshold: context.threshold({}), lastBand: 0 }), { band: 0, remind: false });
-  assert.deepStrictEqual(context.decide({ tokens: 610000, threshold: context.threshold({}), lastBand: 0 }), { band: 1, remind: true });
-});
-
-// --- gate-card (PLAN-run-fixes.md, criterion 3): G6 judges the card being committed ----------------
-// Cards A (quality) and B (security) share src/shared/s.js; C (genai) is apart; D has `experts: none`.
+// --- gate-card (PLAN-run-fixes.md, criterion 3): G6 at a card commit and by hand ----------------
+// Cards A and B share src/shared/s.js; C is apart.
 
 const git = (cwd, ...a) => {
   const r = spawnSync('git', a, { cwd, encoding: 'utf8' });
@@ -247,25 +235,20 @@ function gateRepo(plan = gatePlan()) {
 }
 
 // The experts check as the run records it: these experts reviewed these exact changes.
-function reviewedBy(g, selected, added = []) {
+function reviewedBy(g, selected) {
   expertsLib.prepare(g.dir, 'working', PLUGIN, {});
-  const lane = { stage: 'review', selected, ran: selected, added, recheck: true, findings: [] };
-  expertsLib.record(g.dir, 'review', { ok: true, expertLane: lane }, { planFile: g.plan, pluginRoot: PLUGIN });
+  const lane = { stage: 'review', selected, ran: selected, findings: [] };
+  expertsLib.record(g.dir, 'review', { ok: true, expertLane: lane }, { pluginRoot: PLUGIN });
 }
-const evidence = (g, card) => expertsLib.commitEvidence(g.dir, g.plan, PLUGIN, card === undefined ? undefined : { card });
-const required = (g, card) => [...evidence(g, card).planExperts].sort();
+const evidence = (g) => expertsLib.commitEvidence(g.dir, g.plan, PLUGIN);
 const touch = (g, ...files) => files.forEach((f) => g.put(f, `module.exports = '${f}';\n`));
 const gateEnv = () => {
-  const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+  const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '' };
   delete e.NODE_TEST_CONTEXT;
   return e;
 };
 const gateCli = (g, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: g.dir, encoding: 'utf8', env: gateEnv() });
 const lastJson = (r) => JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
-const addFixup = (g, paths, experts) => {
-  const r = lastJson(gateCli(g, 'card-add', '--plan', 'PLAN-gate.md', '--name', 'fixup', '--title', 'fix', '--paths', paths, '--experts', experts));
-  assert.equal(r.ok, true, JSON.stringify(r));
-};
 
 test('gate-card 9: card-commit --card A on the shared file needs only A\'s experts, and commits', () => {
   const g = gateRepo();
@@ -279,77 +262,17 @@ test('gate-card 9: card-commit --card A on the shared file needs only A\'s exper
   assert.ok(git(g.dir, 'show', '--name-only', '--format=', 'HEAD').split('\n').includes('src/shared/s.js'));
 });
 
-test('gate-card 10: a hand commit, no card named, still needs both experts of the shared file', () => {
+test('gate-card 10: a hand commit is held to every expert its changed files call for, by the same code as the review', () => {
   const g = gateRepo();
   touch(g, 'src/shared/s.js');
-  reviewedBy(g, ['quality']);
+  reviewedBy(g, ['developer']);
   const ev = evidence(g);
-  assert.deepStrictEqual(ev.planExperts.filter((n) => !ev.recheck.final.includes(n)), ['security']);
-  assert.equal(gates.commitGate(ev).allow, false);
-});
-
-test('gate-card 11: a card named but the diff not wholly its own falls back to the union of the covering cards', () => {
-  const table = [
-    { name: 'a: one file under C', card: 'A', files: ['src/a/a.js', 'src/c/c.js'], want: ['genai', 'quality'] },
-    { name: 'a: shared file and a file under C', card: 'A', files: ['src/shared/s.js', 'src/c/c.js'], want: ['genai', 'quality', 'security'] },
-    { name: 'b: a card the plan does not have', card: 'nosuch', files: ['src/a/a.js', 'src/b/b.js'], want: ['quality', 'security'] },
-  ];
-  for (const t of table) {
-    const g = gateRepo();
-    touch(g, ...t.files);
-    assert.deepStrictEqual(required(g, t.card), t.want, t.name);
-  }
-});
-
-test('gate-card 12: a fixup card with experts: [] on a file under a security card still needs security', () => {
-  const g = gateRepo();
-  addFixup(g, 'src/shared/s.js', 'none');
-  touch(g, 'src/shared/s.js');
-  reviewedBy(g, ['quality']);
-  const ev = evidence(g, 'fixup');
-  assert.ok(ev.planExperts.includes('security'), `required: ${ev.planExperts}`);
-  const verdict = gates.commitGate(ev);
-  assert.equal(verdict.allow, false);
-  assert.match(verdict.reason, /security/);
-});
-
-test('gate-card 13 and 14: a run-added card is judged by its lane, never below the confirmed cards it shares a file with, never the plan line', () => {
-  const own = gateRepo();
-  addFixup(own, 'src/a/a.js', 'quality');
-  touch(own, 'src/a/a.js');
-  assert.deepStrictEqual(required(own, 'fixup'), ['quality'], '13');
-
-  const shared = gateRepo();
-  addFixup(shared, 'src/shared/s.js', 'quality');
-  touch(shared, 'src/shared/s.js');
-  assert.deepStrictEqual(required(shared, 'fixup'), ['quality', 'security'], '14');
-});
-
-test('gate-card 15: a plan card with experts: none asks for nobody, not for an expert called none', () => {
-  const g = gateRepo();
-  touch(g, 'src/d/d.js');
-  assert.deepStrictEqual(required(g, 'D'), []);
-});
-
-test('gate-card 16: experts the recheck added for the named card are also required', () => {
-  const g = gateRepo();
-  touch(g, 'src/a/a.js');
-  reviewedBy(g, ['quality', 'genai'], ['genai']);
-  assert.deepStrictEqual(required(g, 'A'), ['genai', 'quality']);
-});
-
-test('gate-card 17: a file accepted for card A is judged by A\'s experts, and the accepted line does not change the confirmed hash', () => {
-  const accepted = '  accepted: src/out/o.js\n';
-  assert.equal(expertsLib.confirmHash(gatePlan(accepted)), expertsLib.confirmHash(gatePlan()), 'accepted: is a run field, left out of the hash');
-  const g = gateRepo(gatePlan(accepted));
-  touch(g, 'src/out/o.js');
-  assert.deepStrictEqual(required(g, 'A'), ['quality']);
-});
-
-test('gate-card 18: a card-commit whose diff holds only test files is still judged by the card\'s own experts', () => {
-  const g = gateRepo();
-  touch(g, 'test/ok.test.js');
-  assert.deepStrictEqual(required(g, 'A'), ['quality']);
+  assert.deepStrictEqual(ev.required, ['developer', 'softarch']);
+  const refused = gates.commitGate(ev);
+  assert.equal(refused.allow, false);
+  assert.match(refused.reason, /no review from softarch/);
+  reviewedBy(g, ['developer', 'softarch']);
+  assert.equal(gates.commitGate(evidence(g)).allow, true);
 });
 
 // --- card-add (PLAN-run-fixes.md, card card-add, tests 22 to 26 and 29) ---------------------------
@@ -419,9 +342,6 @@ test('card-add 23: parseCards on a plan with ### Card subsections returns only t
 test('card-add 29: a refused card-add prints one JSON line with its own reason', () => {
   const table = [
     { name: 'a taken name', plan: subPlan({ extra: oldFixup('fixup', 'x') }), args: [], reason: /already in the plan/ },
-    { name: 'no experts line', plan: subPlan({ experts: null }), args: ['--experts', 'quality'], reason: /records no experts/ },
-    { name: 'an unknown expert', plan: subPlan(), args: ['--experts', 'nosuchexpert'], reason: /unknown expert/ },
-    { name: 'an expert outside the plan line', plan: subPlan({ experts: '[quality]' }), args: ['--experts', 'security'], reason: /not in the plan's experts/ },
   ];
   for (const t of table) {
     const g = gateRepo(t.plan);
@@ -630,57 +550,7 @@ test('reasons 59: unpark on a real 3-way conflict names the file in conflict', (
   assert.equal(git(g.dir, 'status', '--porcelain'), '', 'the tree is left as it was');
 });
 
-// --- one-notice (PLAN-run-fixes.md, card one-notice, tests 61 and 62) -------------------------------
-
 const autopilotLib = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
-const noticesOf = (g) => fs.readFileSync(path.join(g.dir, '.ultimate-workflow', 'run', 'f', 'notifications.jsonl'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
-
-// PLAN-run-faults.md, card 10: a held decision and a stop reach the desktop too, beside the end notice.
-const ON_DESKTOP = ['needs-decision', 'stopped', 'finished'];
-
-test('one-notice 61a: with notifications off, the kinds of the desktop are off and every other kind is file-only', () => {
-  const g = gateRepo();
-  assert.ok(Array.isArray(autopilotLib.NOTIFY_KINDS) && autopilotLib.NOTIFY_KINDS.includes('finished'), 'NOTIFY_KINDS is exported');
-  for (const kind of autopilotLib.NOTIFY_KINDS) {
-    const r = lastJson(gateCli(g, 'notify', '--feature', 'f', '--kind', kind, '--reason', `a ${kind} notice`));
-    assert.equal(r.ok, true, JSON.stringify(r));
-    assert.equal(r.desktop, ON_DESKTOP.includes(kind) ? 'off' : 'file-only', kind);
-  }
-  const byKind = Object.fromEntries(noticesOf(g).map((n) => [n.kind, n.desktop]));
-  for (const kind of autopilotLib.NOTIFY_KINDS) assert.equal(byKind[kind], ON_DESKTOP.includes(kind) ? 'off' : 'file-only', kind);
-});
-
-test('one-notice 61b: with notifications on, the desktop notifier is called once each for a held decision, a stop and the end', () => {
-  const g = gateRepo();
-  const saved = process.env.ULTIMATE_WORKFLOW_NOTIFY;
-  delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
-  const seen = [];
-  // A counting stand-in passed as an option: it never shells out, so no real toast is fired.
-  const counter = (title, body) => { seen.push({ title, body }); return 'sent'; };
-  try {
-    for (const kind of autopilotLib.NOTIFY_KINDS) {
-      const r = autopilotLib.notify(g.dir, { feature: 'f', kind, reason: `a ${kind} notice`, desktop: counter });
-      assert.equal(r.desktop, ON_DESKTOP.includes(kind) ? 'sent' : 'file-only', kind);
-    }
-  } finally {
-    if (saved === undefined) delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
-    else process.env.ULTIMATE_WORKFLOW_NOTIFY = saved;
-  }
-  assert.equal(seen.length, 3, JSON.stringify(seen));
-  assert.deepEqual(seen.map((s) => s.title), ['ultimate-workflow f: needs-decision', 'ultimate-workflow f: stopped', 'ultimate-workflow f: run finished']);
-});
-
-test('one-notice 62: notifications.md and notifications.jsonl still hold every notice', () => {
-  const g = gateRepo();
-  for (const kind of autopilotLib.NOTIFY_KINDS) gateCli(g, 'notify', '--feature', 'f', '--kind', kind, '--reason', `a ${kind} notice`);
-  const md = fs.readFileSync(path.join(g.dir, '.ultimate-workflow', 'run', 'f', 'notifications.md'), 'utf8').trim().split(/\r?\n/);
-  assert.equal(md.length, autopilotLib.NOTIFY_KINDS.length);
-  assert.equal(noticesOf(g).length, autopilotLib.NOTIFY_KINDS.length);
-  for (const kind of autopilotLib.NOTIFY_KINDS) {
-    assert.equal(md.filter((l) => l.includes(`**${kind}**`) && l.includes(`a ${kind} notice`)).length, 1, kind);
-    assert.equal(noticesOf(g).filter((n) => n.kind === kind).length, 1, kind);
-  }
-});
 
 // --- report-cost (PLAN-run-fixes.md, card report-cost, tests 73 to 78) ------------------------------
 
@@ -797,18 +667,14 @@ test('plan-subfolder 8: card-commit judges G7 by its own --plan when the pointer
   }
 });
 
-test('gate-card 17b: an accepted: line written by the plan\'s own writer is read by parseCards, and G6 judges the accepted file by that card\'s experts', () => {
+test('gate-card 17b: an accepted: line written by the plan\'s own writer is read by parseCards, and leaves the confirmed hash alone', () => {
   const g = gateRepo();
-  touch(g, 'src/out/o.js', 'src/out/p.js');
-  assert.deepStrictEqual(required(g, 'A'), [...GATE_FIVE].sort(), 'before it is accepted, a file no card covers brings the plan\'s whole line back');
   const before = expertsLib.confirmHash(fs.readFileSync(g.plan, 'utf8'));
   fs.writeFileSync(g.plan, cardsLib.setField(fs.readFileSync(g.plan, 'utf8'), 'A', 'accepted', 'src/out/o.js, src/out/p.js'));
   const text = fs.readFileSync(g.plan, 'utf8');
   assert.deepStrictEqual(cardsLib.findCard(text, 'A').accepted, ['src/out/o.js', 'src/out/p.js']);
   assert.deepStrictEqual(cardsLib.findCard(text, 'A').carried, []);
   assert.equal(expertsLib.confirmHash(text), before, 'the confirmed hash is unchanged');
-  assert.deepStrictEqual(required(g, 'A'), ['quality']);
-  assert.deepStrictEqual(required(g, 'B'), [...GATE_FIVE].sort(), 'accepted for A only: card B is not narrowed by it');
 });
 
 test('the report lists every open harvest branch of the feature, and none of another feature', () => {

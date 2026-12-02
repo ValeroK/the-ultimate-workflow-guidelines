@@ -20,7 +20,6 @@ const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
 const needsLib = require(path.join(PLUGIN, 'experts', 'needs.js'));
 const cardsLib = require(path.join(PLUGIN, 'experts', 'cards.js'));
 const autopilot = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const PLAN_TEXT = `---
 phase: plan
@@ -191,13 +190,6 @@ test('testsCheck reads one bullet that names two files as two files', () => {
   assert.deepStrictEqual(r.reasons, []);
   const missing = needsLib.testsCheck(plan, { readFile: (f) => (f === 'test/w.test.js' ? null : 'x') });
   assert.match(missing.reasons.join(' '), /test\/w\.test\.js, which cannot be read/);
-});
-
-test('commands/tests.md has no hand step for the check: code-confirm returns the reasons and counts', () => {
-  const t = read('commands/tests.md');
-  assert.doesNotMatch(t, /\*\*Check the citations\.\*\*/);
-  assert.match(t, /`counts`/);
-  assert.match(t, /checked inside the workflow/);
 });
 
 // ---- verify-paths ----------------------------------------------------------------------------------------------

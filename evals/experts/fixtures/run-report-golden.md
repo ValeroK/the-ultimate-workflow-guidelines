@@ -66,8 +66,6 @@ Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens 
 
 ## Decisions made by the agent
 
-- card a, round 1, unproven: Test not proven, it passed before the code: test/a.test.js::a is 1: test/a.test.js::a is 1 checks what exists already
-- card a, round 1, unproven: Test not proven, it passed before the code: test/a.test.js::a again: test/a.test.js::a again checks what exists already
 - card a, round 1, dispute: Dispute about a test: test/a.test.js::a again: MARK-DISPUTE the plan says one, the test says two
 
 ## Review
@@ -80,18 +78,6 @@ Not run: waiting for c, d, e; they run once, on the resume that settles them. To
 
 Parked cards resume with `/ultimate-workflow:feature --resume <card>`. Nothing was pushed.
 
-
-## notices of run 1
-
-- blocked |  | 1 card is blocked: d behind c | settle c first: /ultimate-workflow:feature --resume c
-- finished |  | 2 committed, 1 parked, 1 blocked, 1 needs-decision; parked: c; needs a decision: e; blocked: d; NOT REVIEWED: waiting for c, d, e; they run once, on the resume that settles them. To run them by hand: /ultimate-workflow:review, then /ultimate-workflow:harvest | settle c, e: the report lists the command for each
-- needs-decision | e | needs a decision the plan does not state: - declared: MARK-MAJOR adds a cache layer | /ultimate-workflow:feature --resume e --accept (take the decision into the plan), or --resume e (run it again within the plan)
-- over-budget | a | the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large | 
-- over-budget | b | the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large | 
-- over-budget | c | the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large | 
-- over-budget | d | the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large | 
-- over-budget | e | the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large | 
-- parked | c | not green: Verification failed 1 times. Stopping. What is wrong: not diagnosed Failure signature: unknown What changed between attempts: round 1: the implementer returned nothing Options worth weighing: 1. Apply the suggested fix directly: none offered 2. Revisit the test -- it may be asserting the wrong thing. 3. Revisit the plan -- the approach may be wrong, not the code. Pick one. Do not start another attempt without a decision. | /ultimate-workflow:feature --resume c
 
 # run 2
 
@@ -160,9 +146,3 @@ Open harvest branches of this feature: `uw/harvest/f`. Merge or delete each.
 
 Nothing was pushed.
 
-
-## notices of run 2
-
-- finished |  | 2 committed; Reviewed by the experts at <hash>: 0 findings open | read the report (0 findings open), then merge uw/run/f; before merging: node "<plugin>/experts/experts.js" check --range <hash>..<hash>
-- over-budget | a | the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large | 
-- over-budget | b | the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large | 

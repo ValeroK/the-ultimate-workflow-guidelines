@@ -132,11 +132,11 @@ test('fingerprint 7: a new file that was staged and then deleted from the workin
 
 test('fingerprint 8: the commit gate still passes after git add -A of a tree whose full run and experts check are on record', () => {
   const dir = tree();
-  write(dir, 'PLAN-x.md', '---\nphase: build\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node -e "process.exit(0)"\nexperts: [developer]\n---\n\n# PLAN: x\n');
+  write(dir, 'PLAN-x.md', '---\nphase: build\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node -e "process.exit(0)"\n---\n\n# PLAN: x\n');
   const verify = spawnSync(process.execPath, [path.join(PLUGIN, 'hooks', 'verify.js'), '--full', '--plan', 'PLAN-x.md'], { cwd: dir, encoding: 'utf8' });
   assert.equal(verify.status, 0, verify.stdout + verify.stderr);
-  ex.prepare(dir, 'working', PLUGIN, {});
-  ex.record(dir, 'review', { ok: true, expertLane: { stage: 'review', selected: ['developer'], ran: ['developer'], failed: [], recheck: true, skillsLoaded: { developer: [] }, findings: [] } }, { pluginRoot: PLUGIN, plan: 'PLAN-x.md' });
+  const { experts } = ex.prepare(dir, 'working', PLUGIN, {});
+  ex.record(dir, 'review', { ok: true, expertLane: { stage: 'review', selected: experts, ran: experts, failed: [], skillsLoaded: {}, findings: [] } }, { pluginRoot: PLUGIN });
   const verdict = () => gates.commitGate(ex.commitEvidence(dir, path.join(dir, 'PLAN-x.md'), PLUGIN));
   assert.equal(verdict().allow, true, JSON.stringify(verdict()));
   git(dir, 'add', '-A');

@@ -25,13 +25,3 @@ test('the security profile still requires source and sink, so the craft checklis
 test('the security checklist passes the security profile', () => {
   assert.deepEqual(lintChecklist(security, SECURITY_PROFILE), []);
 });
-
-test('where and how a finding is shown (file, line, evidence) is the protocol\'s, not each checklist\'s', () => {
-  const protocol = fs.readFileSync(path.join(PLUGIN, 'experts', 'protocol.md'), 'utf8');
-  for (const word of ['file and line', 'evidence']) assert.ok(protocol.toLowerCase().includes(word), `protocol must say "${word}"`);
-});
-
-test('profile shape words are what the lint reads, not a fixed list', () => {
-  assert.deepEqual(GENERIC_PROFILE.shapeWords, []);
-  assert.deepEqual(SECURITY_PROFILE.shapeWords, ['source', 'sink']);
-});

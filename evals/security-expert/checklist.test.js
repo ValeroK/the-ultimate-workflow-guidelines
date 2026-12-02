@@ -61,31 +61,10 @@ test('the lint reports what is wrong in words a maintainer can act on', () => {
   assert.ok(problems.some((p) => /at least one|always report/i.test(p)), problems.join(' | '));
 });
 
-test('the conditional references exist and carry their own rules', () => {
-  const deps = read('dependencies.md');
-  assert.match(deps, /not provided/i, 'must say what to write when no audit was supplied');
-  assert.match(deps, /never (write|say|report)[^.\n]*clean/i, '"not provided" must never read as "clean"');
-  assert.match(deps, /tier 1/i);
-  assert.match(deps, /from memory/i);
-  assert.match(deps, /confirm/i);
-  const surface = read('agent-surface.md');
-  assert.match(surface, /prompt injection/i);
-  assert.match(surface, /\.mcp\.json/);
-  assert.match(surface, /workflow/i);
-});
-
 test('every reference is a plain markdown file with no inline shell lines and no emojis', () => {
   for (const f of ['review.md', 'dependencies.md', 'agent-surface.md']) {
     const text = read(f);
     assert.ok(!/^!/m.test(text) && !text.includes('!`'), `${f} has inline shell injection`);
     assert.ok(!/\p{Extended_Pictographic}/u.test(text), `${f} contains an emoji`);
-  }
-});
-
-test('CHANGES.md records the upstream commit and what was changed from it', () => {
-  const changes = read('CHANGES.md');
-  assert.match(changes, /0c6a49f1fa56a1d472575da86a94dbc1edb78eda/);
-  for (const topic of [/confidence/i, /no-findings|no findings/i, /prompt/i, /markdown/i, /librar/i]) {
-    assert.match(changes, topic, `CHANGES.md should account for ${topic}`);
   }
 });

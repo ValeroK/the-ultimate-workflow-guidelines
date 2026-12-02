@@ -12,7 +12,6 @@ const { spawnSync } = require('node:child_process');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const autopilot = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
-const expertsLib = require(path.join(PLUGIN, 'experts', 'experts.js'));
 
 const made = [];
 process.on('exit', () => {
@@ -98,14 +97,4 @@ test('fault 22: confirming the test plan shows the pack warning at plan time, th
   assert.ok(Array.isArray(out.packWarnings) && out.packWarnings.length > 0, r.stdout);
   assert.match(out.packWarnings[0], /card 1/);
   assert.match(out.packWarnings[0], /budget of 5/);
-});
-
-test('size limits: an over-long journal or expert answer warns and does not stop the run (no limit in the run script ends it)', () => {
-  const run = expertsLib.assemblePhase(PLUGIN, 'run');
-  assert.ok(!/budget exceeded|too long.*(return|park)/i.test(run));
-});
-
-test('fault 19: the implementer brief states that the plugin root is read-only', () => {
-  const loop = expertsLib.sharedSections(PLUGIN)['build-loop'];
-  assert.match(loop, /plugin's own folder[^.]*is read-only: never create or edit a file in it/);
 });

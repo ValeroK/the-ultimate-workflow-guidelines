@@ -203,15 +203,6 @@ test('reminders: status.js gives the code-changed line for a source write, and n
   assert.strictEqual(changed(), true);
 });
 
-test('fault 18: another session\'s edits in the same checkout do not block this session\'s turn end', () => {
-  const dir = planProject(['phase: build', 'plan_confirmed: true', 'tests_confirmed: true', `test_command: ${TEST_COMMAND}`, 'dirty: true']);
-  fs.writeFileSync(path.join(dir, 'src', 'other-session.js'), 'module.exports = 3;\n');
-  const r = gateOut(dir, 'claude', 'stop');
-  assert.strictEqual(r.status, 0);
-  assert.doesNotMatch(r.stdout, /"decision"/);
-  assert.ok(!JSON.parse(r.stdout || '{}').decision);
-});
-
 test('reminders: status.js lists what is not confirmed, and nothing when both confirmations are given', () => {
   const of = (front) => statusReminders(planProject(front)).join('\n');
   const none = of(['phase: build', 'plan_confirmed: false', 'tests_confirmed: false', `test_command: ${TEST_COMMAND}`]);

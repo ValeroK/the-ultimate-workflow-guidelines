@@ -1,7 +1,7 @@
 'use strict';
 
 // One run that makes every kind of entry of the report: a note of each sort, a flag, a minor and a major decision, a commit,
-// a parked card, a blocked card, a fix, a harvest, and the notices of the run. `run-same-output.test.js` compares its
+// a parked card, a blocked card, a fix and a harvest. `run-same-output.test.js` compares its
 // report with a committed file; the same scenario ran on the tree before batch 1 to check that file by hand.
 // It takes the harness as an argument so that the old tree can run it too. It uses nothing that only the new tree has.
 
@@ -18,7 +18,7 @@ const PROPOSAL = { destination: 'gotcha', path: 'AGENTS.md', text: '- Beware: sr
 const UNPROVEN = ['test/a.test.js::a is 1', 'test/a.test.js::a again'];
 const DISPUTE = 'test/a.test.js::a again: MARK-DISPUTE the plan says one, the test says two';
 
-/** One run of the scenario: report.md, the notices, the log of the agent's decisions and the runner count. */
+/** One run of the scenario: report.md, the log of the agent's decisions and the runner count. */
 async function runOf(h, { cards, plan, models }) {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: plan }) });
   const done = await world.run(world.start(), h.standardModels({ cards, ...models }));
@@ -26,7 +26,7 @@ async function runOf(h, { cards, plan, models }) {
   const finished = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
   if (!finished.json || finished.json.ok !== true) throw new Error(`run-finish: ${finished.stdout}${finished.stderr}`);
   const read = (file) => (world.main.exists(file) ? world.main.read(file) : '');
-  return { report: world.main.read(finished.json.report), summary: done.result.summary, notices: read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean), log: read('.ultimate-workflow/run/f/agent-decisions.json'), root: world.root, runners: done.calls.filter((c) => c.schema && Array.isArray(c.schema.required) && c.schema.required[0] === 'outputs').length };
+  return { report: world.main.read(finished.json.report), summary: done.result.summary, log: read('.ultimate-workflow/run/f/agent-decisions.json'), root: world.root, runners: done.calls.filter((c) => c.schema && Array.isArray(c.schema.required) && c.schema.required[0] === 'outputs').length };
 }
 
 /**
@@ -88,13 +88,12 @@ function normalise(text, root) {
 }
 
 /**
- * The text that is compared: for each run, its report and its notices (kind, card, reason, action; the order of sending and
- * the time are not part of it). It holds the notes, flags, decisions, commits and notices.
+ * The text that is compared: for each run, its report. It holds the notes, flags, decisions and commits (5.7.0: what a
+ * notice said is in the report).
  */
 function render(parts) {
   return parts.map((r, i) => {
-    const notices = r.notices.map((l) => JSON.parse(l)).map((n) => normalise(`${n.kind} | ${n.card} | ${n.reason} | ${n.action}`, r.root)).sort();
-    return `# run ${i + 1}\n\n${normalise(r.report, r.root)}\n\n## notices of run ${i + 1}\n\n${notices.map((n) => `- ${n}`).join('\n')}\n`;
+    return `# run ${i + 1}\n\n${normalise(r.report, r.root)}\n`;
   }).join('\n');
 }
 

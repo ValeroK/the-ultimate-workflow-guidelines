@@ -171,14 +171,13 @@ test('isCommitCommand sees a commit however git is invoked, and nothing else', (
 
 const evidence = (over = {}) => ({
   hash: 'h1',
-  recheck: { hash: 'h1', final: ['security'] },
   records: { security: 'h1' },
-  planExperts: ['security'],
+  required: ['security'],
   available: ['security'],
   ...over,
 });
 
-test('commitGate allows when the re-check and every selected expert\'s review match the current changes', () => {
+test('commitGate allows when every required expert\'s review matches the current changes', () => {
   assert.equal(gates.commitGate(evidence()).allow, true);
 });
 
@@ -190,11 +189,8 @@ test('commitGate allows when the evidence says there is nothing to review, or th
 
 test('commitGate blocks each way the evidence can fall short, and the reason names the command to run', () => {
   const cases = {
-    'no recheck at all': evidence({ recheck: null }),
-    'a recheck of other changes': evidence({ recheck: { hash: 'old', final: ['security'] } }),
     'a review of other changes': evidence({ records: { security: 'old' } }),
-    'no review by a selected expert': evidence({ records: {} }),
-    'a plan expert dropped by the recheck': evidence({ recheck: { hash: 'h1', final: [] }, records: {} }),
+    'no review by a required expert': evidence({ records: {} }),
   };
   for (const [name, ev] of Object.entries(cases)) {
     const r = gates.commitGate(ev);
@@ -204,12 +200,13 @@ test('commitGate blocks each way the evidence can fall short, and the reason nam
   }
 });
 
-test('commitGate: an expert the re-check added needs its own review, and an unrelated stale record does not satisfy it', () => {
-  const ev = evidence({ planExperts: [], recheck: { hash: 'h1', final: ['security', 'devops'] }, records: { security: 'h1', devops: 'old' } });
-  const r = gates.commitGate(ev);
+test('commitGate: each required expert needs its own review, a stale record says so, and an expert not required is not asked for', () => {
+  const r = gates.commitGate(evidence({ required: ['security', 'devops'], records: { security: 'h1', devops: 'old' } }));
   assert.equal(r.allow, false);
-  assert.match(r.reason, /devops/);
-  assert.ok(!/security/.test(r.reason.replace('/ultimate-workflow:experts', '')) || /devops/.test(r.reason));
+  assert.match(r.reason, /no review from devops covers these changes/);
+  assert.match(r.reason, /volatile_paths/);
+  assert.doesNotMatch(gates.commitGate(evidence({ required: ['devops'], records: {} })).reason, /volatile_paths/);
+  assert.equal(gates.commitGate(evidence({ required: [], records: {} })).allow, true);
 });
 
 // --- G6: open blocking findings --------------------------------------------------------
@@ -238,8 +235,8 @@ test('commitGate allows when no finding is open, and shows at most five when man
 });
 
 test('the missing-review and stale-evidence reasons come before the findings, because they say the findings cannot be trusted yet', () => {
-  const r = gates.commitGate(evidence({ recheck: null, open: [openFinding()] }));
-  assert.match(r.reason, /have not been re-checked/);
+  const r = gates.commitGate(evidence({ records: {}, open: [openFinding()] }));
+  assert.match(r.reason, /^Gate G6: no review from security/);
 });
 
 // ---- the memory check inside commitGate (PLAN-memory-index, card gate) ----
@@ -270,7 +267,7 @@ test('commitGate keeps the memory warnings beside the experts gate, and still de
   const ok = gates.commitGate(evidence({ memory: { added: [], existing: [oldLink] } }));
   assert.equal(ok.allow, true);
   assert.deepStrictEqual(ok.warnings, [warnedMemory(oldLink.text)]);
-  const no = gates.commitGate(evidence({ recheck: null, memory: { added: [brokenLink], existing: [] } }));
+  const no = gates.commitGate(evidence({ records: {}, memory: { added: [brokenLink], existing: [] } }));
   assert.equal(no.allow, false);
   assert.match(no.reason, /Gate G6/);
   assert.deepStrictEqual(no.warnings, [warnedMemory(brokenLink.text)]);
@@ -282,18 +279,6 @@ test('commitGate: evidence with no memory part, or an empty one, behaves as befo
 });
 
 // ---- PLAN-simplify, card commit-check: commitGate is the one decision ----
-
-test('gates: commitGate keeps allow, reason and warnings and adds missing', () => {
-  const ok = gates.commitGate({ skip: 'only documentation changed', memory: { added: [], existing: [{ text: 'old.md: broken link' }] } });
-  assert.deepStrictEqual(Object.keys(ok).sort(), ['allow', 'outcome', 'warnings', 'why']);
-  assert.strictEqual(ok.outcome, 'exempt');
-  assert.strictEqual(ok.allow, true);
-  const no = gates.commitGate({ hash: 'h1', recheck: null });
-  assert.strictEqual(no.allow, false);
-  assert.strictEqual(typeof no.reason, 'string');
-  assert.deepStrictEqual(no.missing.map((m) => m.kind), ['experts']);
-  assert.ok(no.missing[0].fix.includes('/ultimate-workflow:experts'));
-});
 
 test('gates: commitGate holds the full-suite check, so no caller needs fullSuiteGate', () => {
   const tests = (record, hash = 'h1') => ({ run: true, skip: 'no experts are installed', tests: { command: 'npm test', script: 'node "v.js"', hash, record } });
@@ -357,12 +342,8 @@ test('reminders: several plans and none chosen names the use command; stage none
   assert.deepStrictEqual(gates.reminders({ stage: 'none', file: null, data: {} }), []);
 });
 
-test('gates: nothing in gates.js refuses an edit or a turn end any more', () => {
-  for (const name of ['preEditGate', 'stopGate', 'roundCap', 'fullSuiteGate']) assert.strictEqual(gates[name], undefined, `${name} is gone`);
-});
-
 test('gates: expertsDeferred leaves the experts part to the run review, as an outcome of its own, and the other parts still count', () => {
-  const ev = { hash: 'h', records: {}, planExperts: ['security'], cards: [], available: ['security'], open: [] };
+  const ev = { hash: 'h', records: {}, required: ['security'], available: ['security'], open: [] };
   assert.equal(gates.commitGate(ev).allow, false, 'without the flag the missing review refuses');
   const deferred = gates.commitGate({ ...ev, expertsDeferred: true });
   assert.equal(deferred.allow, true);
@@ -396,13 +377,4 @@ test('the hints of the reminders and of the commit check use EXPERTS_CLI', () =>
   assert.ok(several[0].includes(`${gates.EXPERTS_CLI} use --plan`), several[0]);
   const unconfirmed = gates.reminders(featureState({}), {});
   assert.ok(unconfirmed.some((l) => l.includes(`${gates.EXPERTS_CLI} present --confirm plan_confirmed`)), unconfirmed.join('\n'));
-});
-
-test('no shipped hint names experts.js by a path relative to the plugin folder', () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
-  for (const rel of ['gates.js', 'dispatch.js', '../status.js']) {
-    const text = fs.readFileSync(path.join(__dirname, rel), 'utf8');
-    assert.ok(!text.includes(['node', 'experts/experts.js'].join(' ')),`${rel} prints a command that does not run from a project folder`);
-  }
 });

@@ -38,7 +38,7 @@ const countOf = (text, needle) => text.split(needle).length - 1;
 const sections = experts.sharedSections(PLUGIN);
 
 test('shared block: lib/phase-shared.js is read by experts.js and holds every section the phases name', () => {
-  assert.deepStrictEqual(Object.keys(sections).sort(), ['agent-names', 'blocking-finding','build-loop', 'build-model', 'core-lenses', 'cover-rule', 'experts-check', 'harvest-proposals', 'hold-words', 'lane-helpers', 'plan-structure', 'protocol-text', 'read-first', 'reader-model', 'recheck', 'review-core', 'review-range', 'selection', 'skills-for', 'small-question', 'tests-check']);
+  assert.deepStrictEqual(Object.keys(sections).sort(), ['agent-names', 'blocking-finding','build-loop', 'build-model', 'core-lenses', 'cover-rule', 'experts-check', 'harvest-proposals', 'hold-words', 'lane-helpers', 'plan-structure', 'protocol-text', 'read-first', 'reader-model', 'review-core', 'review-range', 'selection', 'skills-for', 'small-question', 'tests-check']);
   for (const f of fs.readdirSync(path.join(PLUGIN, 'phases')).filter((x) => x.endsWith('.js'))) {
     const text = fs.readFileSync(path.join(PLUGIN, 'phases', f), 'utf8');
     for (const m of text.matchAll(/^[ \t]*\/\/ @shared ([a-z-]+)/gm)) assert.ok(m[1] in sections, `${f} names ${m[1]}`);
@@ -128,27 +128,18 @@ test('cover rule: the run\'s shared cover rule and cards.covers give the same an
     [['src/**'], 'src/a/b.js'], [['src/**'], 'src'], [['src/**'], 'srcx/a.js'], [['src/'], 'src/a.js'], [['src/'], 'other/a.js'],
     [['README.md'], 'README.md'], [['README.md'], 'docs/README.md'], [['src/*.js'], 'src/a.js'], [['src/*.js'], 'src/x/a.js'],
     [['**/*.test.js'], 'a/b/c.test.js'], [['**/*.test.js'], 'c.test.js'], [['./src/**'], 'src/a.js'], [['a.js', 'b.js'], 'b.js'], [[], 'a.js'],
-    // 5.2.0, a file of another repository of the plan (`demo:path`): only a path with that name covers it.
-    [['demo:src/**'], 'demo:src/a.js'], [['src/**'], 'demo:src/a.js'], [['demo:src/**'], 'src/a.js'], [['**/*.js'], 'demo:src/a.js'], [['*'], 'demo:a.js'],
-    [['demo:**/*.js'], 'demo:src/a.js'], [['api:src/**'], 'demo:src/a.js'], [['demo:src/*.js'], 'demo:src/x/a.js'], [['demo:src/'], 'demo:src/a.js'],
-    [['src/**', 'demo:src/**'], 'demo:src/a.js'], [['demo:./src/**'], 'demo:src/a.js'], [['C:/x/**'], 'C:/x/a.js'],
+    // A file of a nested repository is named by its plan path (`demo/path`), like any other file.
+    [['demo/src/**'], 'demo/src/a.js'], [['src/**'], 'demo/src/a.js'], [['demo/src/**'], 'src/a.js'], [['**/*.js'], 'demo/src/a.js'], [['*'], 'demo/a.js'],
+    [['demo/**/*.js'], 'demo/src/a.js'], [['demo/src/*.js'], 'demo/src/x/a.js'], [['demo/src/'], 'demo/src/a.js'],
+    [['src/**', 'demo/src/**'], 'demo/src/a.js'], [['C:/x/**'], 'C:/x/a.js'],
   ];
-  // The table must hold both answers for the files of another repository, or it proves nothing about them.
-  const prefixed = table.filter(([, file]) => file.startsWith('demo:')).map(([globs, file]) => covers(globs, file));
-  assert.ok(prefixed.includes(true) && prefixed.includes(false));
-  assert.strictEqual(covers(['**/*.js'], 'demo:src/a.js'), false, 'a main path never covers a file of another repository');
+  // The table must hold both answers for the files of a nested repository, or it proves nothing about them.
+  const nested = table.filter(([, file]) => file.startsWith('demo/')).map(([globs, file]) => covers(globs, file));
+  assert.ok(nested.includes(true) && nested.includes(false));
   for (const [globs, file] of table) assert.strictEqual(covers(globs, file), cards.covers(globs, file), `${JSON.stringify(globs)} vs ${file}`);
 });
 
 // --- PLAN-needs-driven-flow.md, card 4: the scripts use loop-step, run.js has no scope step --------------------------------
-
-test('run.js has no scope step and makes no fix-up card', () => {
-  const runText = experts.assemblePhase(PLUGIN, 'run');
-  assert.doesNotMatch(runText, /cliCmd\('scope'/, 'run.js still builds a scope command');
-  assert.doesNotMatch(runText, /:scope`/, 'run.js still has a scope step');
-  assert.doesNotMatch(runText, /outOfScope/, 'run.js still reads outOfScope');
-  assert.doesNotMatch(runText, /MAX_FIXUP_CARDS|adhocCard\('fixup'/, 'run.js no longer makes a fix-up card');
-});
 
 test('build.js and run.js carry the same shared build loop block, and it runs loop-step and loop-note', () => {
   const block = sections['build-loop'];
@@ -158,8 +149,4 @@ test('build.js and run.js carry the same shared build loop block, and it runs lo
     const text = experts.assemblePhase(PLUGIN, phase);
     assert.strictEqual(text.replace(/\r\n/g, '\n').split(block.replace(/\r\n/g, '\n')).length - 1, 1, `${phase}.js holds the block exactly once`);
   }
-});
-
-test('build.js uses loop-step', () => {
-  assert.match(experts.assemblePhase(PLUGIN, 'build'), /loop-step/);
 });

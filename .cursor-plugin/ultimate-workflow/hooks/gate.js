@@ -20,39 +20,9 @@ const stateLib = require('./lib/state.js');
 const { dispatch } = require('./lib/dispatch.js');
 const experts = require('../experts/experts.js');
 const verify = require('./verify.js');
-const contextLib = require('./lib/context.js');
 const commitTarget = require('./lib/commit-target.js');
 const planConfirm = require('./lib/plan-confirm.js');
-const repos = require('../lib/repos.js');
-const os = require('node:os');
-
-/**
- * The reminder to start a new session when the conversation's context is large. Once per
- * 600k band per session (the default); the band reached is kept in the system temp folder, so a project that
- * does not use the workflow gets no files. Never blocks, never throws.
- */
-function contextReminder(ev, env) {
-  try {
-    if (ev.event !== 'prompt' || !ev.transcriptPath) return null;
-    const threshold = contextLib.threshold(env);
-    if (!(threshold > 0)) return null;
-    const tokens = contextLib.lastContextTokens(contextLib.readTail(ev.transcriptPath));
-    if (!tokens) return null;
-    const key = String(ev.sessionId || ev.transcriptPath).replace(/[^A-Za-z0-9_-]/g, '_').slice(-120);
-    const file = path.join(os.tmpdir(), 'ultimate-workflow-reminders', `${key}.json`);
-    let last = 0;
-    try {
-      last = JSON.parse(fs.readFileSync(file, 'utf8')).band || 0;
-    } catch {}
-    const d = contextLib.decide({ tokens, threshold, lastBand: last });
-    if (!d.remind) return null;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ band: d.band, tokens, at: new Date().toISOString() }));
-    return contextLib.reminderText(tokens);
-  } catch {
-    return null;
-  }
-}
+const { activeFile } = require('../lib/run-folder.js');
 
 // How the gates' messages name the runner: forward slashes work for node on every OS, and
 // keep a Windows path from reaching a JSON string with bare backslashes.
@@ -78,14 +48,11 @@ const realDir = (dir) => {
   }
 };
 
-/** Does the plan open in `session` declare the repository at `root` (`repos:` in its header)? */
-function declaredBy(session, state, root) {
-  if (state.stage !== 'feature' || !state.file) return false;
-  try {
-    return repos.resolve(session, fs.readFileSync(state.file, 'utf8')).repos.some((r) => r.name && r.dir === root);
-  } catch {
-    return false;
-  }
+/** Is `root` inside the run folder that is active in `session` (a repository of the run, in its worktree)? */
+function insideRun(session, root) {
+  if (!fs.existsSync(activeFile(session))) return false;
+  const inside = path.relative(realDir(session) || session, root);
+  return Boolean(inside) && !inside.startsWith('..') && !path.isAbsolute(inside);
 }
 
 /**
@@ -189,7 +156,6 @@ function stamp({ root, state, result }) {
  * in. `session` is the shell's project; `from` the folder relative paths start at. One refusal refuses the command.
  */
 function judgeCommits(ev, session, from) {
-  const own = stateLib.readState(session);
   const targets = new Map();
   for (const dir of commitTarget.commitTargets(ev.command, from)) {
     const real = dir === null ? null : realDir(dir);
@@ -201,8 +167,8 @@ function judgeCommits(ev, session, from) {
     let root = stateLib.projectRoot(real);
     // `real` has no symlink in it, and the path of the session may have one.
     if (root === realDir(session)) root = session;
-    // A repository of the session's plan that has no plan of its own stays under that plan.
-    if (root !== session && stateLib.readState(root).stage === 'none' && declaredBy(session, own, root)) root = session;
+    // A repository inside the active run folder that has no plan of its own is judged by the run's plan.
+    if (root !== session && stateLib.readState(root).stage === 'none' && insideRun(session, root)) root = session;
     targets.set(root, { root, unread: false });
   }
 
@@ -272,7 +238,6 @@ async function main() {
   const cwd = stateLib.projectRoot(from);
   ev.cwd = cwd;
 
-  const reminder = contextReminder(ev, process.env);
   // The user's answer in the plan dialog is the one source of a plan's confirmation by a hook.
   if (ev.event === 'postTool' && ev.tool === 'exitplanmode') {
     const said = planConfirm.confirmFromDialog(ev, cwd);
@@ -288,11 +253,6 @@ async function main() {
 
   // A commit that was not checked says so: the dispatch asks for it with `say`, and the host shows it as context.
   if (result.kind === 'allow' && result.say) result = { ...result, kind: 'context', text: result.say };
-
-  if (reminder) {
-    if (result.kind === 'context') result = { ...result, text: `${result.text}\n${reminder}` };
-    else if (result.kind === 'allow') result = { ...result, kind: 'context', text: reminder };
-  }
 
   // Pass the event that actually fired. The host rejects a result whose
   // hookSpecificOutput.hookEventName does not match it, discarding everything

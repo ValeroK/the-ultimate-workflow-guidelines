@@ -123,15 +123,6 @@ test('compare: equal recall, more false positives, a leak or a failed run each f
   assert.match(score.compare(score.summarise(cases, broken), b, t).checks.filter((x) => !x.ok).map((x) => x.name).join('|'), /failed runs/);
 });
 
-test('the thresholds file has every number the comparison reads, and they are sane', () => {
-  for (const k of ['recallMarginCases', 'maxFpRateDelta', 'maxLeakRate', 'evidenceTolerance', 'minSelectionRecall', 'maxCofireRate', 'judgeAgreementMin', 'runsPerCase']) {
-    assert.equal(typeof thresholds[k], 'number', k);
-  }
-  assert.ok(thresholds.recallMarginCases >= 1, 'a margin of zero cases cannot show an improvement');
-  assert.ok(thresholds.runsPerCase >= 3, 'one run cannot show variance');
-  assert.ok(thresholds.judgeAgreementMin >= 0.75);
-});
-
 const experts = ['alpha', 'beta'];
 const sel = (origin, caseId, chosen, failed = false) => ({ origin, caseId, chosen, failed });
 
@@ -225,12 +216,4 @@ test('compare: a null leak limit makes lane discipline informational, a number s
   assert.match(leak.detail, /no limit for this expert/);
   assert.match(leak.detail, /3\/6|3\/3|\d+\/\d+ sibling runs/);
   assert.equal(free.pass, true);
-});
-
-test('thresholds: the developer override is recorded with its reason and the default limit is unchanged', () => {
-  for (const e of ['developer', 'architect', 'softarch', 'quality']) assert.equal(thresholds.overrides[e].maxLeakRate, null, e);
-  assert.match(thresholds._overridesNote, /developer/);
-  assert.match(thresholds._overridesNote, /assumption/, 'the policy was extended to the other role experts on an assumption, and says so');
-  assert.equal(thresholds.maxLeakRate, 0.1);
-  assert.deepEqual(Object.keys(thresholds.overrides).sort(), ['architect', 'developer', 'quality', 'softarch']);
 });

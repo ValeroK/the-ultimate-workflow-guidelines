@@ -18,7 +18,6 @@ const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 const verify = require(path.join(PLUGIN, 'hooks', 'verify.js'));
 const { verifyKind } = require(path.join(PLUGIN, 'hooks', 'lib', 'dispatch.js'));
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const made = [];
 process.on('exit', () => {
@@ -152,10 +151,6 @@ test('a --plan path that is relative to the project root works from a subfolder'
 test('the gates read --full --if-stale as a full verification, so a skipped run still clears G3', () => {
   const state = { data: { test_command: 'node count.js' } };
   assert.equal(verifyKind('node "/x/hooks/verify.js" --full --if-stale', state), 'full');
-});
-
-test('the experts command asks for a full run only when one is needed', () => {
-  assert.match(read('commands/experts.md'), /verify\.js" --full --if-stale/);
 });
 
 // --- why the ceo builds never got the final full run -------------------------------------------

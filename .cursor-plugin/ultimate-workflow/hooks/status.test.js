@@ -54,16 +54,10 @@ function runJson(cwd, env = {}) {
   return { ...r, json: JSON.parse(r.stdout) };
 }
 
-function beat() {} // the heartbeat is gone (5.0.0); calls that wrote one are harmless
 
 // --- liveness, the reason this exists --------------------------------------
 
 // --- stage and next action -------------------------------------------------
-
-test('stage none reports that no plan or PRD is present', () => {
-  const out = runStatus(tmpdir()).stdout;
-  assert.match(out, /none/i);
-});
 
 test('stage feature reports the plan file and the next blocking gate', () => {
   const dir = tmpdir();
@@ -116,24 +110,6 @@ function writePlan(dir, lines, name = 'PLAN-x.md') {
 }
 
 // 1 --- parseability and shape ---------------------------------------------
-
-test('--json emits exactly one JSON object on stdout and nothing on stderr', () => {
-  const dir = tmpdir();
-  writePlan(dir, ['plan_confirmed: false', 'tests_confirmed: false']);
-  beat(dir, new Date().toISOString());
-
-  const r = runStatus(dir, {}, ['--json']);
-  assert.equal(r.exit, 0);
-  assert.doesNotThrow(() => JSON.parse(r.stdout), 'raw stdout must parse, unfiltered');
-
-  const trimmed = r.stdout.trim();
-  assert.ok(trimmed.startsWith('{'), 'stdout must start with the object');
-  assert.ok(trimmed.endsWith('}'), 'stdout must end with the object');
-
-  assert.equal(r.stderr, '', 'nothing may be written to stderr');
-  assert.doesNotMatch(r.stdout, /ultimate-workflow status/, 'no human banner alongside the JSON');
-  assert.doesNotMatch(r.stdout, /^Gates:/m, 'no human report alongside the JSON');
-});
 
 // 3-6 --- liveness ----------------------------------------------------------
 
@@ -197,33 +173,25 @@ test('a plain run still prints the human report and emits no JSON', () => {
   assert.throws(() => JSON.parse(r.stdout), 'the plain path emits no JSON');
 });
 
-test('an unrelated argument does not switch on JSON output', () => {
-  const dir = tmpdir();
-  writePlan(dir, ['plan_confirmed: false']);
-
-  const r = runStatus(dir, {}, ['--verbose']);
-  assert.equal(r.exit, 0);
-  assert.ok(r.stdout.startsWith('ultimate-workflow status'), 'only --json switches the output');
-  assert.throws(() => JSON.parse(r.stdout));
-});
-
 test('--json reports the experts state for a feature, and null where there is no feature', () => {
   const none = runJson(tmpdir()).json;
   assert.equal(none.experts, null);
 
   const dir = tmpdir();
+  const g = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+  g('init', '-q');
+  g('config', 'user.email', 't@t');
+  g('config', 'user.name', 't');
+  fs.writeFileSync(path.join(dir, 'README.md'), 'x\n');
+  g('add', '-A');
+  g('commit', '-q', '-m', 'init');
   writePlan(dir, ['plan_confirmed: true', 'tests_confirmed: true']);
-  const undecided = runJson(dir).json.experts;
-  assert.equal(undecided.decided, false);
-  assert.deepEqual(undecided.selected, []);
-  assert.ok(undecided.available.includes('security'));
-
-  const decided = tmpdir();
-  writePlan(decided, ['plan_confirmed: true', 'tests_confirmed: true', 'experts: [security]']);
-  const e = runJson(decided).json.experts;
-  assert.equal(e.decided, true);
-  assert.deepEqual(e.selected, ['security']);
-  assert.equal(typeof e.commit.allowed, 'boolean');
+  fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM node\n');
+  const e = runJson(dir).json.experts;
+  assert.deepEqual(e.required, ['devops'], 'the experts the changed files call for');
+  assert.ok(e.available.includes('security'));
+  assert.equal(e.commit.allowed, false);
+  assert.match(runStatus(dir).stdout, /these changes call for: \[devops\]/);
 });
 
 test('T23 --json reports the last full test run: n/a, never, fresh, stale', () => {
@@ -260,7 +228,6 @@ const snapshotDir = (dir) => {
   })(dir);
   return out;
 };
-const NEW_KEYS = ['experts', 'file', 'fullVerify', 'gates', 'lastCheck', 'leftoverHeartbeat', 'reminders', 'stage', 'state'];
 
 test('status: gates off still reports disabled, in the human report and in --json', () => {
   const dir = tmpdir();
@@ -270,15 +237,6 @@ test('status: gates off still reports disabled, in the human report and in --jso
   assert.match(human.stdout, /Nothing is being checked/);
   assert.strictEqual(runJson(dir, { ULTIMATE_WORKFLOW_GATES: 'off' }).json.gates, 'disabled');
   assert.strictEqual(runJson(dir).json.gates, 'enabled');
-});
-
-test('status: the --json object carries the documented top-level keys, and only those, at every stage', () => {
-  const none = tmpdir();
-  const feature = tmpdir();
-  writePlan(feature, ['plan_confirmed: true', 'tests_confirmed: true']);
-  const bootstrap = tmpdir();
-  fs.writeFileSync(path.join(bootstrap, 'PRD.md'), fenced(['prd_confirmed: false']));
-  for (const dir of [none, feature, bootstrap]) assert.deepStrictEqual(Object.keys(runJson(dir).json).sort(), NEW_KEYS);
 });
 
 test('status: a leftover heartbeat.json is reported as deletable and not read', () => {

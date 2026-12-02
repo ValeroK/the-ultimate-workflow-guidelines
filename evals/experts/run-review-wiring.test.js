@@ -70,7 +70,9 @@ test('the real prepare step prints the files and the changed line count of its r
 
   const files = ['PLAN-f.md', 'docs/stray.js', 'src/a.js', 'test/a.test.js'];
   assert.strictEqual(seen.first.status, 0, seen.first.stdout + seen.first.stderr);
-  assert.deepStrictEqual(Object.keys(seen.first.json).sort(), ['changedLines', 'diffFile', 'files', 'marker', 'ok'], seen.first.line);
+  assert.deepStrictEqual(Object.keys(seen.first.json).sort(), ['changedLines', 'diffFile', 'experts', 'files', 'marker', 'ok'], seen.first.line);
+  // The experts that review come from the changed files, and the run's review is a final review, so security is added.
+  assert.deepStrictEqual(seen.first.json.experts, ['developer', 'quality', 'softarch', 'security']);
   assert.strictEqual(seen.first.json.ok, true);
   assert.deepStrictEqual([...seen.first.json.files].sort(), files);
   assert.strictEqual(seen.first.json.changedLines, seen.expected);
@@ -80,7 +82,7 @@ test('the real prepare step prints the files and the changed line count of its r
   assert.strictEqual(seen.longer.line.length - seen.first.line.length, String(seen.expected + 400).length - String(seen.expected).length);
   assert.ok(Buffer.byteLength(seen.first.line) <= 300, `${Buffer.byteLength(seen.first.line)} bytes: ${seen.first.line}`);
   // The whole answer stays in the saved file.
-  for (const key of ['hash', 'range', 'diffFile', 'files', 'available', 'skills', 'changedLines']) assert.ok(key in seen.saved, `the saved prepare result has no ${key}`);
+  for (const key of ['hash', 'range', 'diffFile', 'files', 'available', 'experts', 'skills', 'changedLines']) assert.ok(key in seen.saved, `the saved prepare result has no ${key}`);
   assert.ok(seen.saved.skills._protocol.length > 0);
 });
 
@@ -93,7 +95,7 @@ test('the changed line count is exact for lines that look like diff headers, and
   });
   const demo = world.addRepo('demo', { 'lib.txt': '-- y\nkeep\n', 'test/base.test.js': BASE_TEST });
   // run-start takes a second repository into the run when a card path names it.
-  world.main.write(world.planFile, h.planText({ front: { ...FRONT, repos: 'demo=../demo', 'test_command@demo': 'node --test' }, cards: [{ ...CARD, paths: [...CARD.paths, 'demo:lib.txt'] }] }));
+  world.main.write(world.planFile, h.planText({ front: { ...FRONT, 'test_command@demo': 'node --test' }, cards: [{ ...CARD, paths: [...CARD.paths, 'demo/lib.txt'] }] }));
   world.confirm();
   world.main.commit('the confirmed plan');
 
@@ -117,20 +119,25 @@ test('the changed line count is exact for lines that look like diff headers, and
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
 
   assert.strictEqual(seen.answer.status, 0, seen.answer.stdout + seen.answer.stderr);
-  assert.deepStrictEqual([...seen.answer.json.files].sort(), ['PLAN-f.md', 'blob.bin', 'demo:lib.txt', 'lookalike.txt', 'moved.txt', 'src/a.js', 'test/a.test.js']);
+  assert.deepStrictEqual([...seen.answer.json.files].sort(), ['PLAN-f.md', 'blob.bin', 'demo/lib.txt', 'lookalike.txt', 'moved.txt', 'src/a.js', 'test/a.test.js']);
   // By hand. lookalike.txt: 1 removed, 1 added, 2 empty added = 4. The rename: 1 removed, 1 added = 2. The binary: 0.
-  // demo:lib.txt: 1 removed, 2 added = 3.
+  // demo/lib.txt: 1 removed, 2 added = 3.
   assert.strictEqual(seen.answer.json.changedLines, CARD_LINES + 4 + 2 + 0 + 3 + seen.plan);
 });
 
 /** A run whose review range has exactly `total` changed lines: a filler commit makes up what the card did not. */
-async function sizedRun(total, { experts = '[]', relay } = {}) {
-  const world = h.createWorld({ files: FILES, plan: h.planText({ front: { ...FRONT, experts }, cards: [CARD] }) });
+async function sizedRun(total, { extra = {}, relay } = {}) {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [CARD] }) });
   let counted = null;
   const done = await world.run(world.start(), h.standardModels({ cards: { a: WORK } }), {
     before(step) {
       if (!isPrepareStep(step)) return;
       const range = rangeOf(prepareOf(step));
+      for (const [f, text] of Object.entries(extra)) world.main.write(f, text);
+      if (Object.keys(extra).length) {
+        world.main.git('add', ...Object.keys(extra));
+        world.main.git('commit', '-q', '-m', 'extra');
+      }
       world.main.write('docs/filler.txt', lines(total - numstat(world.main, range)));
       world.main.git('add', 'docs/filler.txt');
       world.main.git('commit', '-q', '-m', 'filler');
@@ -143,15 +150,18 @@ async function sizedRun(total, { experts = '[]', relay } = {}) {
   return done;
 }
 
-const SMALL = ['correctness', 'security'];
+// The run's review is a final review, which always has the security expert: the small set is then correctness only.
+const SMALL = ['correctness'];
 const FULL = ['correctness', 'simplicity', 'surgical-scope', 'test-coverage'];
 
 test('600 changed lines get the smaller review and 601 get the full one', async () => {
-  assert.deepStrictEqual(coreLensesOf(await sizedRun(600)), SMALL);
+  const small = await sizedRun(600);
+  assert.deepStrictEqual(coreLensesOf(small), SMALL);
+  assert.deepStrictEqual(small.labels().filter((l) => l === 'review:security'), ['review:security'], 'the security expert reviews once, with no general security lens');
   const over = coreLensesOf(await sizedRun(601));
   for (const lens of FULL) assert.ok(over.includes(lens), `601 lines: no ${lens} lens in ${over.join(', ')}`);
-  // With a security expert planned, the small set is correctness only.
-  const planned = await sizedRun(600, { experts: '[security]' });
+  // When the diff itself calls for the security expert, the small set is correctness only as well.
+  const planned = await sizedRun(600, { extra: { 'src/auth/token.js': 'module.exports = 1;\n' } });
   assert.deepStrictEqual(coreLensesOf(planned), ['correctness']);
   // A general security lens beside the expert would dispatch the expert a second time under the same label.
   assert.strictEqual(planned.labels().filter((l) => l === 'review:security').length, 1, planned.labels().join(' '));
@@ -176,7 +186,9 @@ test('(guard) a prepare answer with no count gives the full review', async () =>
   for (const lens of FULL) assert.ok(core.includes(lens), `no ${lens} lens in ${core.join(', ')}`);
 });
 
-const PLANNED = ['developer', 'devops', 'quality'];
+// The experts prepare picks from the card's files: src/a.js (developer, softarch) and test/a.test.js (quality), and
+// security, which a final review always has.
+const REVIEWED = ['developer', 'quality', 'security', 'softarch'];
 const finding = (what, extra = {}) => ({ file: 'src/a.js', line: 1, what, howItFails: 'the value it returns is wrong', confidence: 'high', severity: 'high', ...extra });
 const TABLE = [
   {
@@ -193,24 +205,24 @@ const TABLE = [
     // (guard) It fails on a list of lenses that is not filtered by the experts of the review.
     row: 'core lenses alone ask every expert of the review',
     findings: { correctness: [finding('the value is off by one')] },
-    asked: PLANNED,
+    asked: REVIEWED,
   },
   {
     row: 'a finding that no fix took adds no expert',
-    findings: { quality: [finding('no test holds the value')], devops: [finding('the release has no note', { confidence: 'low' })] },
+    findings: { quality: [finding('no test holds the value')], softarch: [finding('the export moved', { confidence: 'low' })] },
     asked: ['quality'],
   },
 ];
 
 for (const { row, findings, asked } of TABLE) {
   test(`the check of fixes takes experts from the lens, and core lenses alone ask every review expert: ${row}`, async () => {
-    const world = h.createWorld({ files: FILES, plan: h.planText({ front: { ...FRONT, experts: `[${PLANNED.join(', ')}]` }, cards: [CARD] }) });
+    const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [CARD] }) });
     const done = await world.run(world.start(), h.standardModels({ cards: { a: WORK }, findings, fix: { 'src/a.js': `// fixed\n${source(2)}` } }));
     assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
     const taken = Object.values(findings).flat().filter((f) => f.confidence !== 'low').length;
     assert.strictEqual((done.result.review.fixed || []).length, taken, JSON.stringify(done.result.review));
     const ran = done.calls.filter((c) => /^review-fixups:/.test(c.label)).map((c) => c.label.replace(/^review-fixups:|:retry$/g, ''))
-      .filter((n) => !['prepare', 'record', 'recheck', 'refute'].includes(n));
+      .filter((n) => !['prepare', 'record', 'refute'].includes(n));
     assert.deepStrictEqual([...ran].sort(), asked);
   });
 }

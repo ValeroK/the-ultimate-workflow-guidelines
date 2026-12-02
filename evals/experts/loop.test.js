@@ -103,7 +103,7 @@ function world({ plan = PLAN, files = {} } = {}) {
   for (const [rel, text] of Object.entries(files)) write(dir, rel, text);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
-  const env = { ...process.env, HOME: box, USERPROFILE: box, TMPDIR: box, TEMP: box, TMP: box, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+  const env = { ...process.env, HOME: box, USERPROFILE: box, TMPDIR: box, TEMP: box, TMP: box, ULTIMATE_WORKFLOW_GATES: '' };
   delete env.NODE_TEST_CONTEXT;
   const run = (...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: dir, encoding: 'utf8', env });
   return { dir, box, env, run };
@@ -375,14 +375,6 @@ test('a loop-note text with a heading line leaves one Decisions made by the agen
   assert.ok(text.includes('all done, ship it'), 'the whole note is in the report');
 });
 
-test('the report has no Out of scope section', () => {
-  const w = world();
-  const text = resultFor(w);
-  assert.ok(!/out of scope/i.test(text), 'no Out of scope heading or text');
-  assert.ok(!/outside its paths/i.test(text));
-  assert.match(text, /claimed but not in the diff: src\/ghost\.js/, 'the claims check stays');
-});
-
 // --- G4 and N4: the boundary removal, in a temp repo ---------------------------------------------
 
 test('a card with files outside its paths is committed with no out of scope text', () => {
@@ -399,24 +391,6 @@ test('a card with files outside its paths is committed with no out of scope text
   assert.match(git(w.dir, 'log', '-1', '--format=%s'), /^card 1: adder/);
   assert.ok(git(w.dir, 'show', '--name-only', '--format=', 'HEAD').split('\n').includes('src/other.js'), 'the file outside the paths is in the commit');
   assert.ok(!/out of scope/i.test(git(w.dir, 'log', '-1', '--format=%B')));
-});
-
-test('the scope command returns ok true and an empty outOfScope', () => {
-  const w = world();
-  write(w.dir, 'src/other.js', 'module.exports = 1;\n');
-  write(w.dir, 'docs/elsewhere.md', 'x\n');
-  const r = w.run('scope', '--plan', 'PLAN-flow.md', '--card', '1');
-  assert.equal(r.status, 0, r.stderr);
-  const j = lastJson(r);
-  assert.equal(j.ok, true);
-  assert.deepStrictEqual(j.outOfScope, []);
-});
-
-test('a verify card with no paths is not refused by scope', () => {
-  const w = world();
-  const r = w.run('scope', '--plan', 'PLAN-flow.md', '--card', 'v');
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepStrictEqual(lastJson(r).outOfScope, []);
 });
 
 const decisionsOf = (w, card) => lastJson(w.run('decisions', '--plan', 'PLAN-flow.md', '--card', card, '--feature', 'flow'));

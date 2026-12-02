@@ -71,7 +71,7 @@ An agent was placed under an expert by its name and the survey's domain notes, n
 
 ### 5. Security (have: `security`)
 - **Owns:** application security, authentication and authorisation, secrets, dependencies and supply chain, agent and CI configuration.
-- **Stages:** plan, tests, review. Also references `agent-surface.md` and `dependencies.md`, and the dependency audit script `experts/deps-audit.js`.
+- **Stages:** plan, review. Also references `agent-surface.md` and `dependencies.md`, and the dependency audit script `experts/deps-audit.js`.
 - **Upstream agents:**
   - addyosmani, anthropics, wshobson and buildwithclaude `security-auditor`
   - ECC `security-reviewer`
@@ -80,9 +80,9 @@ An agent was placed under an expert by its name and the survey's domain notes, n
   - agency-agents `appsec-engineer`, `security-architect`, `cloud-security-architect`, `secrets-credential-engineer`, `ai-generated-code-auditor`
 - **Survey candidates:** OWASP and ASVS (agamm, 85), RLS and tenant isolation (supabase, 82), insecure defaults (trailofbits, 78), appsec hardening (addyosmani, 74), authorisation (agency-agents, 74), threat model (tech-leads-club, 72), cloud security and secrets (cloudflare and agency-agents, 68 to 72), web security (tech-leads-club, 62).
 
-### 6. Generative AI engineer (have: `genai`, plan, tests and review; four skills, see `docs/experts/genai.md`; merges the former 6, agent-system architect, and 7, AI/LLM engineer)
+### 6. Generative AI engineer (have: `genai`, plan and review; four skills, see `docs/experts/genai.md`; merges the former 6, agent-system architect, and 7, AI/LLM engineer)
 - **Owns:** prompts and prompt engineering, model calls and their failure modes, agent orchestration and tool design (tool contracts, loop and budget limits, human approval), context and memory, retrieval and embeddings (RAG), guardrails, token cost, model fallback, evaluation of model output, MCP servers. On AWS: Amazon Bedrock (models, Guardrails, Knowledge Bases, Prompt Management, batch inference, prompt caching, cross-region inference) and Amazon Bedrock AgentCore (Runtime, Gateway and its other services).
-- **Stages:** plan, tests, review.
+- **Stages:** plan, review.
 - **Reference material ready:** the Well-Architected Generative AI Lens (November 19, 2025): its best-practice IDs (`GENOPS`, `GENSEC`, `GENREL`, `GENPERF`, `GENCOST`, `GENSUS`), titles and what a change can show, in `docs/research/aws-well-architected-2026-10-20.md`. Bedrock pricing facts there: batch inference at half the on-demand price (primary); prompt caching savings from a secondary source only. AgentCore still needs its own research pass.
 - **Upstream agents:**
   - ECC `agent-evaluator`, `harness-optimizer`, `loop-operator`, `rag-pipeline-reviewer`, `mle-reviewer`
@@ -97,7 +97,7 @@ An agent was placed under an expert by its name and the survey's domain notes, n
 
 ### 7. (merged into 6)
 
-### 8. Data and database (have: `data`, plan, tests and review; one skill, `erasure-and-retention` (2026-10-22); the others wait for fact-check block F, see `docs/experts/data.md`)
+### 8. Data and database (have: `data`, plan and review; one skill, `erasure-and-retention` (2026-10-22); the others wait for fact-check block F, see `docs/experts/data.md`)
 - **Owns:** Postgres and pgvector schema, migrations, queries and indexes, DynamoDB key design, and data lifecycle at the data layer. Multi-tenancy is the architect's (decided 2026-10-20), including tenant isolation where data is read.
 - **Stages:** plan, review.
 - **Upstream agents:**
@@ -160,9 +160,9 @@ An agent was placed under an expert by its name and the survey's domain notes, n
   - awesome-copilot `frontend-performance-investigator`, `mongodb-performance-advisor`
 - **Survey candidates:** web performance (addyosmani 48, ziniman 45), cost and performance (vercel, 40). These are weak sources: performance has the thinnest material.
 
-### 13. Frontend and accessibility (have: `frontend`, plan, tests, review; nine skills, see `docs/experts/frontend.md`)
+### 13. Frontend and accessibility (have: `frontend`, plan, review; nine skills, see `docs/experts/frontend.md`)
 - **Owns:** UI components and state, rendering, design-system drift, accessibility.
-- **Stages:** plan, tests, review.
+- **Stages:** plan, review.
 - **Upstream agents:**
   - ECC `a11y-architect`, `react-reviewer`, `vue-reviewer`
   - wshobson `accessibility-expert`, `design-system-architect`, `ui-visual-validator`
@@ -188,16 +188,16 @@ Taken from each expert's `.cursor-plugin/ultimate-workflow/experts/<name>/skills
 |---|---|---|---|---|
 | developer | review | `failure-handling` | `added: \b(catch\|except\|rescue\|recover\|finally\|retry\|fallback\|rollback)\b\|\.catch\(\|Err\(\|unwrap_or\|err != nil\|throw \|raise ` | catch blocks, error returns, fallbacks, retries, undo on failure |
 | developer | build | `failure-handling` | the review regex plus `\|error path\|error handling`, matched against the plan's text | the same, as the plan describes it |
-| developer | review, build | `python-craft` | `files: *.py, *.pyi` | Python idioms and mistakes |
-| developer | review, build | `typescript-craft` | `files: *.ts, *.tsx, *.mts, *.cts, *.js, *.jsx, *.mjs, *.cjs` | TypeScript and JavaScript |
-| developer | review, build | `react-craft` | `files: *.tsx, *.jsx` | React components and hooks |
-| developer | review, build | `go-craft` | `files: *.go, go.mod` | Go |
-| developer | review, build | `rust-craft` | `files: *.rs, Cargo.toml` | Rust |
-| developer | review, build | `java-craft` | `files: *.java, pom.xml, build.gradle, build.gradle.kts` | Java |
+| developer | build | `python-craft` | `files: *.py, *.pyi` | Python idioms and mistakes |
+| developer | build | `typescript-craft` | `files: *.ts, *.tsx, *.mts, *.cts, *.js, *.jsx, *.mjs, *.cjs` | TypeScript and JavaScript |
+| developer | build | `react-craft` | `files: *.tsx, *.jsx` | React components and hooks |
+| developer | build | `go-craft` | `files: *.go, go.mod` | Go |
+| developer | build | `rust-craft` | `files: *.rs, Cargo.toml` | Rust |
+| developer | build | `java-craft` | `files: *.java, pom.xml, build.gradle, build.gradle.kts` | Java |
 | developer | review, build | `dependency-discipline` | `files: package.json, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements*.txt, pyproject.toml, uv.lock, poetry.lock, Pipfile, Pipfile.lock, go.mod, go.sum, Cargo.toml, Cargo.lock, pom.xml, build.gradle, build.gradle.kts, Gemfile, Gemfile.lock` | a manifest or lockfile change |
-| developer | review, build | `surgical-change` | `always` | every changed line traced to the task |
-| developer | review, build | `simplification` | `always` | no structure the change does not need |
-| developer | review, build | `engineering-principles` | `always` | a principle's exact meaning and counter-case |
+| developer | build | `surgical-change` | `always` | every changed line traced to the task |
+| developer | build | `simplification` | `always` | no structure the change does not need |
+| developer | build | `engineering-principles` | `always` | a principle's exact meaning and counter-case |
 | developer | review | `web-performance` | root layouts, client entries and bundler config; `added:` images, scripts, fonts, dynamic imports, `use client`, layout reads, scroll and input handlers | what every route loads, the main content, shifts, input and animation cost; last but one in priority |
 | developer | review | `telemetry-in-code` | `added:` logger setup, OpenTelemetry and X-Ray, propagators, metric clients, EMF, Lambda log settings | structured events, correlation, trace context, label cardinality |
 | developer | plan | `engineering-principles` | offered | the plan adds structure |
@@ -233,10 +233,9 @@ Taken from each expert's `.cursor-plugin/ultimate-workflow/experts/<name>/skills
 | frontend | review | `semantics-and-aria` | `files: *.tsx, *.jsx, *.vue, *.svelte, *.html, *.astro` | names, roles, keyboard paths, focus, live regions |
 | frontend | review | `visual-accessibility` | style files and Tailwind config; `added:` outlines, focus, colours, opacity, preferences, zoom, sticky and fixed | contrast, focus visibility, target size, reflow, hover content |
 | frontend | review | `ui-on-real-data` | `files: *.tsx, *.jsx, *.vue, *.svelte, *.astro, *.css, *.scss` | long, short and missing values, truncation, `Intl` |
-| frontend | review, tests | `responsive-and-devices` | review: `added:` viewport units, safe areas, hover and pointer queries, touch and pointer handlers, input modes; tests: device words in the plan | phones, tablets, keyboards, touch, orientation |
-| frontend | review, tests | `rtl-and-direction` | review: `added:` `dir=`, RTL, `direction:`, `:dir(`, `<bdi`, `unicode-bidi` (physical sides alone no longer, 2026-10-29); tests: RTL languages in the plan | direction flips |
+| frontend | review | `responsive-and-devices` | `added:` viewport units, safe areas, hover and pointer queries, touch and pointer handlers, input modes | phones, tablets, keyboards, touch, orientation |
+| frontend | review | `rtl-and-direction` | `added:` `dir=`, RTL, `direction:`, `:dir(`, `<bdi`, `unicode-bidi` (physical sides alone no longer, 2026-10-29) | direction flips |
 | frontend | review | `motion` | `added:` transitions, keyframes, end events, motion libraries | motion that breaks the UI |
-| frontend | tests | `worst-case-data` | component files the plan names | the worst realistic value per field |
 | frontend | plan | the review skills above, `motion-craft`, `interface-design` | offered | the plan adds UI; taste skills at plan only |
 
 | genai | review | `agent-loops-and-tools` | `added:` `tool_use`, `tool_result`, `tool_choice`, tool arrays and decorators, agent framework limits, MCP | loop bounds, approvals bound to arguments, tool results, MCP and tool search |
@@ -257,7 +256,7 @@ Taken from each expert's `.cursor-plugin/ultimate-workflow/experts/<name>/skills
 | softarch | review | `module-boundaries` | boundary tool configs, `tsconfig*.json`, `module-info.java`, `project.json`; `added:` `/internal/`, `"exports":`, tag constraints | what each ecosystem's boundary tool enforces |
 | softarch | plan | all four | offered | the plan changes a contract or a module boundary |
 
-No skills: `security` (plan, tests, review).
+No skills: `security` (plan, review).
 
 Fixed cost per build: the developer's three `always` skills, `test-craft` and the two briefs come to about 28 KB before any file-matched skill. The DevOps brief has no `always` skill, so it joins only builds whose plan selects one of its skills.
 

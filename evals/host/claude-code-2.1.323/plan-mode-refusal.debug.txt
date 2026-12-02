@@ -1,0 +1,4 @@
+2026-12-01T18:46:37.392Z [DEBUG] Hooks: PreToolUse:Write [node "$CLAUDE_PROJECT_DIR/.claude/hooks/recorder.js"] finished with status 0 (21ms)
+2026-12-01T18:46:37.398Z [DEBUG] executePermissionRequestHooks called for tool: Write
+2026-12-01T18:46:37.418Z [DEBUG] Hooks: PermissionRequest:Write [node "$CLAUDE_PROJECT_DIR/.claude/hooks/recorder.js"] finished with status 0 (19ms)
+2026-12-01T18:46:37.419Z [DEBUG] Write tool permission denied

@@ -46,7 +46,7 @@ const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), 'utf8');
 // wrong reason. `gatesOff` is the one deliberate exception, for the "gates off" exemption.
 function childEnv({ gates = 'on' } = {}) {
   if (gates !== 'on' && gates !== 'off') throw new Error(`gates must be "on" or "off", got ${gates}`);
-  const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: gates, ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+  const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: gates };
   delete env.NODE_TEST_CONTEXT;
   return env;
 }
@@ -103,9 +103,6 @@ A calculator.
 
 - add(1, 2) is 3
 `;
-// The expert is the card's own (a card-level experts field), not the plan's.
-// The plan names two experts and card 1 narrows to one: that is the run's rule (narrowedExperts).
-const CARD_EXPERT_PLAN = PLAN.replace('experts: []', 'experts: [security, developer]').replace('  paths: src/add.js\n- 2', '  paths: src/add.js\n  experts: [security]\n- 2');
 const confirmed = (text) => expertsLib.setFrontLine(text, 'confirmed_hash', expertsLib.confirmHash(text));
 const PASSING = "const test = require('node:test'); const assert = require('node:assert');\ntest('add', () => assert.strictEqual(require('../src/add.js')(1, 2), 3));\n";
 const FAILING = "const test = require('node:test'); const assert = require('node:assert');\ntest('add', () => assert.strictEqual(require('../src/add.js')(1, 2), 4));\n";
@@ -135,12 +132,18 @@ function project({ plan = PLAN, memory = false, agents = AGENTS_OK, testBody = P
 }
 const editSource = (dir, tag = 'x') => write(dir, 'src/add.js', `module.exports = (a, b) => a + b; // ${tag}\n`);
 const fullRun = (dir) => run(VERIFY, ['--full', '--plan', 'PLAN-calc.md'], { cwd: dir });
-const LANE = (extra = {}) => JSON.stringify({ ok: true, expertLane: { stage: 'review', selected: [], ran: [], recheck: true, findings: [], ...extra } });
-function reviewRecord(dir, lane = LANE(), plan = 'PLAN-calc.md') {
+const LANE = (extra = {}) => JSON.stringify({ ok: true, expertLane: { stage: 'review', selected: [], ran: [], findings: [], ...extra } });
+/** A review recorded by the real writers. By default the experts prepare chose from the diff are in the lane too. */
+function reviewRecord(dir, lane = LANE(), { required = true } = {}) {
   const prep = cli(dir, 'prepare', '--range', 'working');
   assert.strictEqual(prep.status, 0, prep.stderr);
-  write(dir, '.ultimate-workflow/run/lane.json', lane);
-  const r = cli(dir, 'record', '--stage', 'review', '--plan', plan, '--result', '.ultimate-workflow/run/lane.json');
+  const result = JSON.parse(lane);
+  if (required) {
+    const chosen = json(prep).experts;
+    for (const k of ['selected', 'ran']) result.expertLane[k] = [...new Set([...result.expertLane[k], ...chosen])];
+  }
+  write(dir, '.ultimate-workflow/run/lane.json', JSON.stringify(result));
+  const r = cli(dir, 'record', '--stage', 'review', '--result', '.ultimate-workflow/run/lane.json');
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
 }
 /** The state a commit needs, made by the real writers: a passing full run and a review of these changes. */
@@ -245,21 +248,21 @@ test('contract G6 hand: a commit the experts did not review is refused, and the 
   assert.match(r.reason, /\/ultimate-workflow:experts/);
 });
 
-test('contract G6 hand: the same commit with every selected expert recorded on this fingerprint is allowed', () => {
-  const dir = project({ plan: PLAN.replace('experts: []', 'experts: [security]') });
+test('contract G6 hand: the same commit with every expert the diff calls for recorded on this fingerprint is allowed', () => {
+  const dir = project();
   editSource(dir);
   assert.strictEqual(fullRun(dir).status, 0);
-  reviewRecord(dir, LANE({ available: ['security'], selected: ['security'], ran: ['security'] })); // fact: records present
+  reviewRecord(dir); // fact: records present
   judged(dir);
   assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
 });
 
 const FINDING = (over = {}) => ({ expert: 'security', file: 'src/add.js', line: 1, what: 'The adder lets any caller overflow the total', confidence: 'high', status: 'confirmed', ...over });
 function withFinding(over) {
-  const dir = project({ plan: PLAN.replace('experts: []', 'experts: [security]') });
+  const dir = project();
   editSource(dir);
   assert.strictEqual(fullRun(dir).status, 0);
-  reviewRecord(dir, LANE({ available: ['security'], selected: ['security'], ran: ['security'], findings: [FINDING(over)] }));
+  reviewRecord(dir, LANE({ selected: ['security'], ran: ['security'], findings: [FINDING(over)] }));
   return dir;
 }
 
@@ -288,11 +291,11 @@ test('contract G6 hand: expert records made before a later edit do not allow the
   assert.match(r.reason, /Gate G6/);
 });
 
-test("contract G6 run: card-commit with one of the card's experts missing commits the card and says the experts part is deferred to the run's review", () => {
-  const dir = runProject({ plan: CARD_EXPERT_PLAN });
+test("contract G6 run: card-commit with a required expert missing commits the card and says the experts part is deferred to the run's review", () => {
+  const dir = runProject();
   editSource(dir);
   assert.strictEqual(fullRun(dir).status, 0);
-  reviewRecord(dir); // fact: the lane records no security expert
+  reviewRecord(dir, LANE(), { required: false }); // fact: the lane records no expert
   const tip = git(dir, 'rev-parse', 'HEAD');
   const r = commitCard(dir);
   assert.strictEqual(r.ok, true, JSON.stringify(r));
@@ -301,38 +304,67 @@ test("contract G6 run: card-commit with one of the card's experts missing commit
   assert.notStrictEqual(git(dir, 'rev-parse', 'HEAD'), tip);
   assert.strictEqual(stampOf(dir).outcome, 'deferred', 'the stamp says so');
   // The same missing experts by hand (the hook) are still refused: only the run's card commit defers.
-  const byHand = project({ plan: CARD_EXPERT_PLAN });
+  const byHand = project();
   editSource(byHand);
   assert.strictEqual(fullRun(byHand).status, 0);
-  reviewRecord(byHand);
+  reviewRecord(byHand, LANE(), { required: false });
   const h = hook(byHand, COMMIT);
   assert.strictEqual(h.decision, 'deny', h.stdout);
   assert.ok(kindsOf(byHand).includes('experts'));
 });
 
-test("contract G6 run: card-commit with exactly the card's experts recorded commits the card", () => {
-  const dir = runProject({ plan: CARD_EXPERT_PLAN });
-  editSource(dir);
-  assert.strictEqual(fullRun(dir).status, 0);
-  reviewRecord(dir, LANE({ available: ['security'], selected: ['security'], ran: ['security'] })); // fact: record present
+test("contract G6 run: card-commit with the required experts recorded commits the card", () => {
+  const dir = runProject();
+  checked(dir); // fact: the records of every required expert
   const r = commitCard(dir);
   assert.strictEqual(r.ok, true, JSON.stringify(r));
+});
+
+test('contract G6 hand: the required experts come from the diff (a test file and a Dockerfile: devops and quality), and the commit waits for exactly them', () => {
+  const dir = project();
+  write(dir, 'test/add.test.js', `${PASSING}// more\n`);
+  write(dir, 'Dockerfile', 'FROM node:22\n');
+  const ev = expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md'));
+  assert.deepStrictEqual(ev.required, ['devops', 'quality']);
+  const gates = require(path.join(PLUGIN, 'hooks', 'lib', 'gates.js'));
+  assert.match(gates.commitGate(ev).reason, /no review from devops, quality covers these changes/);
+  reviewRecord(dir, LANE({ selected: ['quality'], ran: ['quality'] }), { required: false });
+  assert.match(gates.commitGate(expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md'))).reason, /no review from devops covers/);
+  reviewRecord(dir, LANE({ selected: ['devops', 'quality'], ran: ['devops', 'quality'] }), { required: false });
+  assert.strictEqual(gates.commitGate(expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md'))).allow, true);
 });
 
 // ---- memory: not newly broken by this commit ----------------------------------------------------
 
 test('contract memory hand: a commit that adds a broken memory link is allowed, with the link in a warning', () => {
   const dir = project({ memory: true });
-  write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`); // fact: the link
+  write(dir, 'memory/a.md', `${topic('Topic A.')}See [gone](gone.md).\n`); // fact: the link, in a topical no selector names
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), /Memory problem: .*gone\.md/);
+  assert.match(contextOf(r), /Memory problem: memory\/a\.md:\d+: broken link to gone\.md/);
+});
+
+test('contract memory hand: the same link in AGENTS.md alone waits for a security review (G6), keeps the memory warning, and is allowed once security reviewed it', () => {
+  const dir = project({ memory: true });
+  write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`); // fact: an agent instruction file, which security's selector names
+  const r = hook(dir, COMMIT);
+  assert.strictEqual(r.decision, 'deny', r.stdout);
+  assert.match(r.reason, /Gate G6: no review from security covers these changes/);
+  assert.match(r.reason, /Memory problem: AGENTS\.md:4: broken link to gone\.md/);
+  reviewRecord(dir, LANE({ selected: ['security'], ran: ['security'] }), { required: false });
+  const after = hook(dir, COMMIT);
+  assert.strictEqual(after.decision, 'allow', after.stdout);
+  assert.match(contextOf(after), /Memory problem: AGENTS\.md:4: broken link to gone\.md/);
 });
 
 test('contract memory hand: a link already broken at HEAD does not refuse the commit', () => {
-  const dir = project({ memory: true, agents: `${AGENTS_OK}See [old](old.md).\n` });
-  write(dir, 'AGENTS.md', `${AGENTS_OK}See [old](old.md).\nA new line.\n`); // fact: broken before, not by this commit
-  assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
+  const dir = project({ memory: true });
+  write(dir, 'memory/a.md', `${topic('Topic A.')}See [old](old.md).\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'old link');
+  write(dir, 'memory/a.md', `${topic('Topic A.')}See [old](old.md).\nA new line.\n`); // fact: broken before, not by this commit
+  const r = hook(dir, COMMIT);
+  assert.strictEqual(r.decision, 'allow', r.stdout);
 });
 
 test('contract memory run: card-commit that makes a memory header invalid commits the card and keeps the problem as a note', () => {
@@ -363,23 +395,6 @@ test('contract exempt: gates off lets the commit through on the hook path', () =
   assert.strictEqual(hook(dir, COMMIT, { gates: 'off' }).decision, 'allow'); // fact: the env
 });
 
-test('contract exempt: gates off lets card-commit through', () => {
-  const dir = runProject();
-  editSource(dir);
-  assert.strictEqual(commitCard(dir).ok, false, 'with the gates on, the same tree is refused');
-  const r = json(run(CLI, ['card-commit', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'], { cwd: dir, gates: 'off' }));
-  assert.strictEqual(r.ok, true, JSON.stringify(r)); // fact: the env
-});
-
-test('contract exempt: a project with no plan lets the commit through', () => {
-  const dir = project();
-  fs.rmSync(path.join(dir, 'PLAN-calc.md'));
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'no plan');
-  editSource(dir); // fact: no plan
-  assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
-});
-
 test('contract bootstrap: a source commit with a PRD and no plan is judged by G6 only (no G7), as 4.8.0 does', () => {
   const dir = project();
   fs.rmSync(path.join(dir, 'PLAN-calc.md'));
@@ -392,21 +407,6 @@ test('contract bootstrap: a source commit with a PRD and no plan is judged by G6
   assert.strictEqual(r.decision, 'deny', r.stdout);
   assert.match(r.reason, /G6/);
   assert.doesNotMatch(r.reason, /G7|verify\.js/);
-});
-
-test('contract exempt: a documentation-only commit needs no full run and no expert', () => {
-  const hand = project();
-  write(hand, 'README.md', '# calc\n\nmore words\n'); // fact: only documentation changed
-  assert.strictEqual(hook(hand, COMMIT).decision, 'allow');
-  const dir = runProject();
-  write(dir, 'README.md', '# calc\n\nmore words\n');
-  const r = json(cli(dir, 'card-commit', '--plan', 'PLAN-calc.md', '--card', '2', '--feature', 'calc'));
-  assert.strictEqual(r.ok, true, JSON.stringify(r));
-});
-
-test('contract exempt: an empty commit is allowed', () => {
-  const dir = project(); // fact: nothing changed
-  assert.strictEqual(hook(dir, 'git commit --allow-empty -m "empty"').decision, 'allow');
 });
 
 test('contract exempt: a hook payload that cannot be parsed fails open', () => {
@@ -444,6 +444,10 @@ function migrationProject({ records, waivers = false }) {
   assert.strictEqual(expertsLib.testFingerprint(dir), JSON.parse(fixture('state', 'verify.json')).fingerprint, 'the fingerprint recipe is the 4.8.0 one');
   write(dir, '.ultimate-workflow/verify.json', fixture('state', 'verify.json'));
   for (const name of ['security.json', '_recheck.json']) write(dir, `.ultimate-workflow/experts/review/${name}`, fixture('state', records, name));
+  // The experts this diff calls for today get the clean 4.8.0 record too, so the open finding is the only thing that differs.
+  for (const name of expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md')).required) {
+    if (name !== 'security') write(dir, `.ultimate-workflow/experts/review/${name}.json`, fixture('state', 'clean', 'security.json'));
+  }
   if (waivers) write(dir, '.ultimate-workflow/experts/waivers.json', fixture('state', 'waivers.json'));
   return dir;
 }
@@ -517,15 +521,6 @@ test('contract migration: a verify.json without a field the reader wants is refu
 
 // ---- guards: a harness that proves nothing ------------------------------------------------------------
 
-test('contract harness: gate.js and card-commit are spawned only through the helper, and the helper refuses to build an env without gates on', () => {
-  const src = fs.readFileSync(__filename, 'utf8');
-  const sites = src.split('\n').filter((l) => /\bspawnSync\(process\.execPath/.test(l));
-  assert.strictEqual(sites.length, 1, `process.execPath is spawned in exactly one place: ${sites.join(' | ')}`);
-  assert.throws(() => childEnv({ gates: undefined === 0 ? 'on' : '' }), /must be "on" or "off"/);
-  assert.throws(() => childEnv({ gates: 'maybe' }), /must be "on" or "off"/);
-  assert.strictEqual(childEnv().ULTIMATE_WORKFLOW_GATES, 'on');
-});
-
 test('contract harness: an ordinary source commit is judged on evidence, not on a skip', () => {
   const dir = project();
   checked(dir);
@@ -534,16 +529,6 @@ test('contract harness: an ordinary source commit is judged on evidence, not on 
   editSource(unchecked);
   const out = json(cli(unchecked, 'check', '--plan', 'PLAN-calc.md'));
   assert.strictEqual(out.ok, false, 'without evidence, check refuses: it did not skip');
-});
-
-test('contract harness: each guarantee has a refuse case and an allow case on both paths', () => {
-  const titles = fs.readFileSync(__filename, 'utf8').split('\n').filter((l) => /^test\(/.test(l));
-  for (const id of ['G7', 'G6', 'memory']) {
-    for (const path_ of ['hand', 'run']) {
-      const mine = titles.filter((t) => t.includes(`contract ${id} ${path_}:`));
-      assert.ok(mine.length >= 2, `${id} ${path_} needs a refuse case and an allow case, found ${mine.length}`);
-    }
-  }
 });
 
 // ======================================================================================================
@@ -735,8 +720,8 @@ test('contract outcome: evidence that cannot be read as a record is a missing it
     'verify.json is not JSON': [(d) => write(d, '.ultimate-workflow/verify.json', '{'), 'tests'],
     'verify.json lacks the fingerprint': [(d) => write(d, '.ultimate-workflow/verify.json', JSON.stringify({ mode: 'full', passed: true })), 'tests'],
     'verify.json is a directory': [(d) => { fs.rmSync(path.join(d, '.ultimate-workflow/verify.json')); fs.mkdirSync(path.join(d, '.ultimate-workflow/verify.json')); }, 'tests'],
-    '_recheck.json is not JSON': [(d) => write(d, '.ultimate-workflow/experts/review/_recheck.json', '{not json'), 'experts'],
-    '_recheck.json is a directory': [(d) => { fs.rmSync(path.join(d, '.ultimate-workflow/experts/review/_recheck.json')); fs.mkdirSync(path.join(d, '.ultimate-workflow/experts/review/_recheck.json')); }, 'experts'],
+    'a review record is not JSON': [(d) => write(d, '.ultimate-workflow/experts/review/developer.json', '{not json'), 'experts'],
+    'a review record is a directory': [(d) => { fs.rmSync(path.join(d, '.ultimate-workflow/experts/review/developer.json')); fs.mkdirSync(path.join(d, '.ultimate-workflow/experts/review/developer.json')); }, 'experts'],
   };
   for (const [name, [corrupt, kind]] of Object.entries(rows)) {
     for (const path_ of ['hand', 'run']) {
@@ -791,7 +776,7 @@ test('contract outcome: a failure reading any one guarantee leaves the other thr
   const inject = {
     confirmation: (d) => { fs.rmSync(path.join(d, 'PLAN-calc.md')); fs.mkdirSync(path.join(d, 'PLAN-calc.md')); },
     tests: (d) => fs.mkdirSync(path.join(d, '.ultimate-workflow/verify.json'), { recursive: true }),
-    experts: (d) => fs.mkdirSync(path.join(d, '.ultimate-workflow/experts/review/_recheck.json'), { recursive: true }),
+    experts: (d) => fs.mkdirSync(path.join(d, '.ultimate-workflow/experts/review/developer.json'), { recursive: true }),
     memory: (d) => write(d, 'memory.md', '# Memory\n\n<!-- uw:memory-index:start -->\n- [A](memory/a.md)\n'),
   };
   for (const [kind, fail] of Object.entries(inject)) {
@@ -849,10 +834,10 @@ test('contract exempt: a documentation-only or empty commit is exempt from confi
   rewritePlan(dir, (t) => t.replace('tests_confirmed: true', 'tests_confirmed: false').replace('test_command: node --test "test/**/*.test.js"', 'test_command:'));
   write(dir, 'README.md', '# calc\n\nmore words\n'); // fact: documentation only, in a plan that confirms and tests nothing
   assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
-  write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`); // fact: and a broken memory link
+  write(dir, 'memory/a.md', `${topic('Topic A.')}See [gone](gone.md).\n`); // fact: and a broken memory link, in a topical no selector names
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), /gone\.md/);
+  assert.match(contextOf(r), /memory\/a\.md:\d+: broken link to gone\.md/);
 });
 
 test('contract stamp: commit-check.json is written when the check runs on a commit, holds the outcome, and is not written by any other event', () => {

@@ -13,7 +13,6 @@ const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
 const GATE = path.join(PLUGIN, 'hooks', 'gate.js');
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const made = [];
 process.on('exit', () => {
@@ -136,52 +135,6 @@ test('T2d experts.js script passes the reader model from the environment, chosen
   assert.equal(embedded(r).readerModel, undefined, 'unset: the phase default applies');
 });
 
-// --- AC1: the reminder ----------------------------------------------------------------------
-
-const context = require(path.join(PLUGIN, 'hooks', 'lib', 'context.js'));
-const turn = (ctx) =>
-  JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: ctx - 10, output_tokens: 50 } } });
-
-test('T3 the context size comes from the last assistant turn in the tail; bands decide the reminder', () => {
-  const tail = ['ial line cut in half', turn(40000), JSON.stringify({ type: 'user', message: { content: 'x' } }), turn(160000), 'not json'].join('\n');
-  assert.equal(context.lastContextTokens(tail), 160000);
-  assert.equal(context.lastContextTokens('nothing here'), null);
-  const t = 150000;
-  assert.deepEqual(context.decide({ tokens: 100000, threshold: t, lastBand: 0 }), { band: 0, remind: false });
-  assert.deepEqual(context.decide({ tokens: 160000, threshold: t, lastBand: 0 }), { band: 1, remind: true });
-  assert.deepEqual(context.decide({ tokens: 200000, threshold: t, lastBand: 1 }), { band: 1, remind: false });
-  assert.deepEqual(context.decide({ tokens: 310000, threshold: t, lastBand: 1 }), { band: 2, remind: true });
-  assert.deepEqual(context.decide({ tokens: 900000, threshold: 0, lastBand: 0 }), { band: 0, remind: false });
-  assert.match(context.reminderText(160000), /160k tokens.*\/handoff.*new session/);
-});
-
-function promptEvent(transcript, sessionId, env = {}) {
-  const dir = tmp('gate');
-  const r = spawnSync(process.execPath, [GATE], {
-    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: dir, prompt: 'go on', session_id: sessionId, transcript_path: transcript }),
-    encoding: 'utf8',
-    env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on', ...env },
-  });
-  return { status: r.status, out: r.stdout ? JSON.parse(r.stdout) : null };
-}
-
-test('T4 through gate.js: a large context gets one reminder as context, never a block; gates off says nothing', () => {
-  const dir = tmp('transcript');
-  const file = path.join(dir, 't.jsonl');
-  fs.writeFileSync(file, `${turn(170000)}\n`);
-  assert.equal(promptEvent(file, `s-${path.basename(dir)}-early`).out, null, '170k is below the default of 600k: nothing');
-  fs.writeFileSync(file, `${turn(640000)}\n`);
-  const sid = `s-${path.basename(dir)}`;
-  const first = promptEvent(file, sid);
-  assert.equal(first.status, 0);
-  assert.match(first.out.hookSpecificOutput.additionalContext, /\/handoff/);
-  assert.equal(first.out.hookSpecificOutput.permissionDecision, undefined);
-  assert.equal(promptEvent(file, sid).out, null, 'same band, same session: no second reminder');
-  assert.equal(promptEvent(file, `${sid}-other`, { ULTIMATE_WORKFLOW_GATES: 'off' }).out, null);
-  fs.writeFileSync(file, `${turn(20000)}\n`);
-  assert.equal(promptEvent(file, `${sid}-small`).out, null, 'a small context: nothing');
-});
-
 // --- AC5: the honest value report ----------------------------------------------------------
 
 const usage = require(path.join(PLUGIN, 'experts', 'usage.js'));
@@ -230,15 +183,6 @@ test('T5c experts.js usage prints the summary as JSON', () => {
 
 // --- AC4 and the docs -------------------------------------------------------------------------
 
-test('T6 the docs: loops in agents, value runs usage, the reminder', () => {
-  const rule = /test-and-fix loops and wide searches inside a helper agent/;
-  assert.match(read('skills/the-ultimate-workflow-guidelines/SKILL.md'), rule);
-  assert.match(read('rules/the-ultimate-workflow-guidelines.mdc'), rule);
-  assert.match(read('commands/feature.md'), rule);
-  assert.match(read('commands/value.md'), /experts\.js" usage/);
-  assert.match(fs.readFileSync(path.join(PLUGIN, '..', '..', 'HOW-TO-USE.md'), 'utf8'), /600k/);
-});
-
 // The value report takes its cost from the transcripts, grouped into phases, never from the ledger's tokens.
 test('T7 usage groups the roles into phases whose tokens add up to the total, with shares', () => {
   const s = usage.summarize(usage.scan({ root: transcripts(), match: 'ceo' }));
@@ -259,12 +203,4 @@ test('T9 usage reports which model ran each role and each phase, by tokens', () 
   assert.deepEqual(s.phases.expertsCheck.models, { 'claude-opus-5-5': 1000, 'claude-sonnet-5-5': 100 });
   assert.deepEqual(s.main.models, { 'claude-opus-5-5': 9200 });
   assert.equal(usage.role('Inventory what this repository has ALREADY recorded, so a later step'), 'harvest-reader');
-});
-
-test('T8 value.md takes cost from the usage phases and never reports a ledger token share', () => {
-  const v = read('commands/value.md');
-  assert.match(v, /`phases`/);
-  assert.match(v, /never report the ledger's tokens as a share/i);
-  assert.match(v, /per confirmed unique catch[^.]*`phases\.expertsCheck`/);
-  assert.match(v, /which model ran each/i);
 });

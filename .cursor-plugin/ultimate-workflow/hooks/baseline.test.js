@@ -173,14 +173,9 @@ test('--baseline is refused once a source file has changed, and records nothing'
   assert.strictEqual(fs.existsSync(path.join(dir, '.ultimate-workflow', 'baseline.json')), false);
 });
 
-test('--baseline is allowed when only documents and the plan changed', () => {
+test('--baseline is allowed when only documents, the plan and the local files of the host app changed', () => {
   const dir = repo({ fails: ['x'] });
   fs.writeFileSync(path.join(dir, 'NOTES.md'), 'a note\n');
-  assert.strictEqual(run(dir, ['--baseline']).status, 0);
-});
-
-test('--baseline is allowed when only the local files of the host app changed', () => {
-  const dir = repo({ fails: ['x'] });
   fs.mkdirSync(path.join(dir, '.claude', 'worktrees', 'w'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.claude', 'launch.json'), '{"version":"0.0.1","configurations":[]}\n');
   fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), '{}\n');

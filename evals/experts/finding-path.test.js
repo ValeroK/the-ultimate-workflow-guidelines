@@ -134,6 +134,6 @@ test('finding-path 7: a dismissal made for the old id of a finding still applies
 test('finding-path 8: a path outside the project and a path with a repository name are stored as given', () => {
   const dir = card();
   const outside = path.join(os.tmpdir(), 'not-in-the-project', 'x.js');
-  full(dir, [finding(outside, 'a file outside the project', 'medium'), finding('demo:src/a.js', 'a file of another repository', 'medium')]);
-  assert.deepStrictEqual(onRecord(dir).findings.map((f) => f.file), [outside, 'demo:src/a.js']);
+  full(dir, [finding(outside, 'a file outside the project', 'medium'), finding('demo/src/a.js', 'a file of another repository', 'medium')]);
+  assert.deepStrictEqual(onRecord(dir).findings.map((f) => f.file), [outside, 'demo/src/a.js']);
 });

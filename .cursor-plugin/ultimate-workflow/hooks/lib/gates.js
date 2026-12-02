@@ -150,37 +150,24 @@ function isCommitCommand(command) {
 const findingText = (f) => `[${f.id}] ${f.expert}: ${f.file}${f.line ? `:${f.line}` : ''} ${f.what}`;
 
 /**
- * G6 -- no commit until the domain experts have been re-checked and have reviewed
- * these exact changes.
+ * G6 -- no commit until the domain experts these changes call for have reviewed these exact changes.
  *
- * `ev` is gathered by experts.js commitEvidence: the fingerprint of the uncommitted
- * changes, the last re-check, and which experts have a review record at which
- * fingerprint. A change after the review makes the fingerprints differ, so the gate
- * fires again. The final set may not drop an expert the plan named: the re-check can
- * only add, and this is where that is held to account rather than trusted.
+ * `ev` is gathered by experts.js commitEvidence: the fingerprint of the uncommitted changes, the experts the
+ * changed files call for (`required`, chosen in code as the review chooses them), and which experts have a review
+ * record at which fingerprint. A change after the review makes the fingerprints differ, so the gate fires again.
  */
 // A fingerprint that moved with no code edit is usually a file the tests or the app rewrite (4.2.1).
 const VOLATILE_HINT = 'If you have not changed code since, a file your tests or app rewrite is moving it: list that file in the plan\'s `volatile_paths` (verify.js names the files a run rewrote).';
 
 function expertsGate(ev) {
   if (!ev || ev.skip) return ALLOW;
-  const how = 'Run /ultimate-workflow:experts, which re-asks which domain experts apply (it can only add) and runs them, then commit again.';
+  const how = 'A review of these exact changes is needed: run /ultimate-workflow:experts, which reviews them with the experts their files call for and, after an earlier review, reviews only what changed since. Then commit again.';
 
-  if (!ev.recheck) {
-    return deny(`Gate G6: the domain experts have not been re-checked against these changes. ${how}`);
-  }
-  if (ev.recheck.hash !== ev.hash) {
-    return deny(`Gate G6: the domain experts have not been re-checked against these changes. ${how} ${VOLATILE_HINT}`);
-  }
-  const final = ev.recheck.final || [];
-  const dropped = (ev.planExperts || []).filter((n) => !final.includes(n));
-  if (dropped.length > 0) {
-    const who = ev.cards && ev.cards.length > 0 ? `card ${ev.cards.join(', ')} names` : 'the plan named';
-    return deny(`Gate G6: the re-check dropped ${dropped.join(', ')}, which ${who}. Experts can be added, never removed. ${how}`);
-  }
-  const missing = final.filter((n) => (ev.records || {})[n] !== ev.hash);
+  const records = ev.records || {};
+  const missing = (ev.required || []).filter((n) => records[n] !== ev.hash);
   if (missing.length > 0) {
-    return deny(`Gate G6: no review from ${missing.join(', ')} covers these changes. ${how}`);
+    const stale = missing.some((n) => records[n]);
+    return deny(`Gate G6: no review from ${missing.join(', ')} covers these changes. ${how}${stale ? ` ${VOLATILE_HINT}` : ''}`);
   }
 
   // A blocking finding (rule 30) is repaired before the commit, or the user says to leave it open.
@@ -259,8 +246,7 @@ function commitGate(ev) {
   const deferExperts = Boolean(ev && ev.expertsDeferred && !exemptAll);
   if (deferExperts || (ev && ev.planOnly)) {
     // nothing: deferred is reported as the outcome below, and a commit of the plan alone has nothing for the experts
-  } else if (ev && ev.expertsError && !ev.skip) missing.push({ kind: 'experts', text: `Gate G6: ${ev.expertsError}. Run /ultimate-workflow:experts, then commit again.`, fix: '/ultimate-workflow:experts' });
-  else {
+  } else {
     const verdict = expertsGate(ev);
     if (!verdict.allow) missing.push({ kind: 'experts', text: verdict.reason, fix: '/ultimate-workflow:experts' });
   }

@@ -62,7 +62,7 @@ No filesystem or shell access from the script; no `import()`; `Date.now()`, `Mat
 
 ## Measured cost
 
-Measured before the expert lanes existed; each selected expert adds one agent per stage it joins, plus one selection call at plan and one recheck at review.
+Measured before the expert lanes existed; each selected expert adds one agent per stage it joins, plus one selection call at plan.
 
 Per run, against this repository:
 

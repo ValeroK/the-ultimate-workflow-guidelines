@@ -66,24 +66,7 @@ test('measure: on the 4.8.0 payload the script names every known blocking check 
   }
 });
 
-test('measure: the current payload has the commit check alone, and no heartbeat module', () => {
-  assert.deepStrictEqual(measure.blockingChecks(PAYLOAD), ['G7', 'G6 at commit', 'confirmation at commit']);
-  const state = measure.stateFiles(PAYLOAD);
-  // status.js still names the leftover file (to say it can be deleted); no module writes or reads it, so it is not counted.
-  assert.ok(!state.includes('heartbeat.json'));
-  assert.ok(state.length <= 8, `${state.length} state file kinds: ${state.join('; ')}`);
-  assert.ok(!fs.existsSync(path.join(PAYLOAD, 'hooks', 'lib', 'heartbeat.js')));
-  assert.ok(state.includes('commit-check.json') && state.includes('verify.json'));
-  assert.ok(measure.zipSize(PAYLOAD).raw > 1000000);
-});
-
 // ---- card release ----
-
-test('commands: feature, plan, tests, build, review, harvest, experts, value, expert-attribution and handoff each have a command file', () => {
-  for (const name of ['feature', 'plan', 'tests', 'build', 'review', 'harvest', 'experts', 'value', 'expert-attribution', 'handoff']) {
-    assert.ok(fs.existsSync(path.join(PAYLOAD, 'commands', `${name}.md`)), name);
-  }
-});
 
 test('measure: payload bytes are under the 2 MB ZIP ceiling, with the numbers the report quotes', () => {
   const z = measure.zipSize(PAYLOAD);

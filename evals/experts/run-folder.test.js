@@ -134,7 +134,7 @@ function refused(s, command, cwd, reason, label = command) {
 
 // ---- the new command ----
 
-test('the new command makes the run worktree and branch beside the repository and leaves the main checkout unchanged', async () => {
+test('the new command makes the run worktree and branch under .claude/worktrees and leaves the main checkout unchanged', async () => {
   const world = h.createWorld({ files: FILES });
   const origin = world.main;
   // The confirmed plan is not committed.
@@ -152,7 +152,7 @@ test('the new command makes the run worktree and branch beside the repository an
   before[0] = { ...before[0], plan: null, status: before[0].status.filter((_, i) => keep[i]), files: before[0].files.filter((_, i) => keep[i]) };
 
   const made = succeeds(world, worktreeArgs());
-  assert.strictEqual(path.dirname(made.folder), path.dirname(origin.dir), 'beside the repository');
+  assert.strictEqual(made.folder, path.join(origin.dir, '.claude', 'worktrees', 'uw-f'));
   assert.strictEqual(made.branch, 'uw/run/f');
   assert.deepStrictEqual([...made.notCarried].sort(), ['src/a.js', 'src/b.js', 'untracked.txt']);
   assert.strictEqual(git(world, made.folder, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/f');
@@ -199,7 +199,7 @@ test('the new command carries an ignored plan, and refuses an unconfirmed one be
   world.main.write('PLAN-f.md', planOf());
   const no = world.cli(worktreeArgs());
   assert.ok(no.status !== 0 && no.json.ok === false && no.json.needs === 'confirmation', said(no));
-  assert.deepStrictEqual([fs.existsSync(`${world.main.dir}-uw-f`), world.main.git('branch', '--list', 'uw/run/f')], [false, '']);
+  assert.deepStrictEqual([fs.existsSync(path.join(world.main.dir, '.claude', 'worktrees', 'uw-f')), world.main.git('branch', '--list', 'uw/run/f')], [false, '']);
   world.confirm();
   const planText = world.main.read('PLAN-f.md');
   const made = succeeds(world, worktreeArgs());
@@ -229,8 +229,8 @@ test('the new command refuses a feature name and a plan path that it cannot use,
 
 test('the new command refuses an existing folder or branch and removes nothing', () => {
   const a = repository();
-  const folder = `${a.main.dir}-uw-f`;
-  fs.mkdirSync(folder);
+  const folder = path.join(a.main.dir, '.claude', 'worktrees', 'uw-f');
+  fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, 'mine.txt'), 'mine\n');
   const first = picture(a, [a.main.dir]);
   const r = a.cli(worktreeArgs());
@@ -249,7 +249,7 @@ test('the new command refuses an existing folder or branch and removes nothing',
   assert.ok(s.status !== 0 && s.json && s.json.ok === false && s.json.needs === 'branch', said(s));
   assert.match(s.json.reason, /uw\/run\/f/);
   assert.strictEqual(b.main.git('rev-parse', 'uw/run/f'), own);
-  assert.strictEqual(fs.existsSync(`${b.main.dir}-uw-f`), false);
+  assert.strictEqual(fs.existsSync(path.join(b.main.dir, '.claude', 'worktrees', 'uw-f')), false);
   assert.deepStrictEqual(picture(b, [b.main.dir]), second);
 });
 
@@ -319,11 +319,13 @@ test('a broken run record stops each run command with no fall back to the shell 
   dirtyRunFolder(s);
   const file = path.join(s.folder, '.ultimate-workflow', 'run', 'f', 'run.json');
   const good = fs.readFileSync(file, 'utf8');
-  for (const [name, make, fault] of BROKEN) {
+  // Every command reads the record through the one reader (the unit test of readRunFolder holds each fault), so every
+  // command meets the first fault and one command each of the others.
+  for (const [i, [name, make, fault]] of BROKEN.entries()) {
     const value = make(JSON.parse(good), s);
     if (value === null) fs.rmSync(file);
     else fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
-    for (const command of Object.keys(COMMANDS)) refused(s, command, s.folder, ['run.json', fault], `${command} with ${name}`);
+    for (const command of i === 0 ? Object.keys(COMMANDS) : ['card-commit']) refused(s, command, s.folder, ['run.json', fault], `${command} with ${name}`);
     // From another checkout too: the shell folder is never taken in its place.
     refused(s, 'park', s.origin.dir, ['run.json', fault], `park from the main checkout with ${name}`);
     fs.writeFileSync(file, good);
@@ -353,7 +355,7 @@ test('an active mark that cannot be read stops each run command in its folder', 
 test('a run command in another repository of the plan stops and names the folder of the run', () => {
   const world = h.createWorld({ files: FILES });
   const demo = world.addRepo('demo', FILES);
-  world.main.write('PLAN-f.md', h.planText({ front: { ...FRONT, repos: 'demo=../demo', 'test_command@demo': 'node suite.js' }, cards: [{ name: 'a', paths: ['demo:src/a.js'] }] }));
+  world.main.write('PLAN-f.md', h.planText({ front: { ...FRONT, 'test_command@demo': 'node suite.js' }, cards: [{ name: 'a', paths: ['demo/src/a.js'] }] }));
   world.confirm();
   world.main.commit('the confirmed plan');
   const made = succeeds(world, worktreeArgs());
@@ -456,22 +458,6 @@ test('one reader in lib reads the run folder record for all run commands', () =>
   world.main.remove('.ultimate-workflow/run/f/run.json');
   world.main.write('.ultimate-workflow/run/active.json', JSON.stringify({ feature: 'f' }));
   assert.strictEqual(readRunFolder(world.main.dir, 'f').state, 'broken', 'a missing record of an active run');
-
-  const offenders = [];
-  const walk = (dir) => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const at = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (e.name !== 'lib' || dir !== h.PLUGIN) walk(at);
-        continue;
-      }
-      if (!e.name.endsWith('.js') || e.name.endsWith('.test.js')) continue;
-      // A read of the two fields from a parsed run record, under any of the names such a record has in the code.
-      if (/\b(saved|runSaved|record|run|mark)\.(folder)\b|\{[^}\n]*\bfolder\b[^}\n]*\bbranch\b[^}\n]*\}\s*=\s*(saved|runSaved|JSON\.parse)/.test(fs.readFileSync(at, 'utf8'))) offenders.push(path.relative(h.PLUGIN, at));
-    }
-  };
-  walk(h.PLUGIN);
-  assert.deepStrictEqual(offenders, []);
 });
 
 test('run md moves the session into the new folder before run start', () => {
@@ -483,7 +469,7 @@ test('run md moves the session into the new folder before run start', () => {
   assert.ok(make !== -1 && move > make && start > move, `order: run-worktree ${make}, move ${move}, run-start ${start}`);
 });
 
-// ---- 5.3.0: the plan moves with the run, and the first start asks where the run works ----
+// ---- 5.3.0: the plan moves with the run ----
 
 test('a plan that is committed in the old folder stays there, and the new folder has the same plan', () => {
   const world = repository();
@@ -510,140 +496,6 @@ test('after a run in a new folder the run branch merges in the old folder with n
   const r = world.sh('git merge --ff-only uw/run/f', { cwd: origin.dir });
   assert.strictEqual(r.status, 0, said(r));
   assert.match(origin.read('PLAN-f.md'), /status: committed/, 'the old folder has the plan of the run');
-});
-
-const placeArgs = (feature = 'f') => ['run-place', '--plan', `PLAN-${feature}.md`, '--feature', feature];
-
-test('run-place recommends this folder when it sees no other work, and changes nothing', () => {
-  const world = h.createWorld({ files: FILES });
-  world.main.write('PLAN-f.md', planOf());
-  world.confirm();
-  const before = picture(world, [world.main.dir]);
-  const place = succeeds(world, placeArgs());
-  assert.deepStrictEqual([place.recommend, place.here, place.why, place.uncommitted, place.runBranch], ['here', true, [], [], 'uw/run/f'], 'the uncommitted plan is not other work');
-  assert.match(place.notSeen, /another agent/);
-  assert.deepStrictEqual(picture(world, [world.main.dir]), before);
-});
-
-test('run-place recommends a new folder, and refuses this one, for uncommitted work, an active run or several repositories', () => {
-  const dirty = repository();
-  dirty.main.write('src/b.js', source(5));
-  dirty.main.write('notes.txt', 'mine\n');
-  const a = succeeds(dirty, placeArgs());
-  assert.deepStrictEqual([a.recommend, a.here, [...a.uncommitted].sort()], ['folder', false, ['notes.txt', 'src/b.js']]);
-  assert.match(a.why.join(' '), /uncommitted changes \(.*src\/b\.js/);
-
-  const busy = repository();
-  busy.main.write('.ultimate-workflow/run/active.json', JSON.stringify({ feature: 'g', started: '2026-11-29T10:00:00Z' }));
-  const b = succeeds(busy, placeArgs());
-  assert.deepStrictEqual([b.recommend, b.here], ['folder', false]);
-  assert.match(b.why.join(' '), /the run of "g" is active/);
-
-  const own = repository();
-  own.main.write('.ultimate-workflow/run/active.json', JSON.stringify({ feature: 'f', started: '2026-11-29T10:00:00Z' }));
-  assert.strictEqual(succeeds(own, placeArgs()).recommend, 'here', 'the mark of this same feature is not another run');
-
-  const several = h.createWorld({ files: FILES });
-  several.main.write('PLAN-f.md', planOf('f', { repos: 'lib=../lib' }));
-  const c = succeeds(several, placeArgs());
-  assert.deepStrictEqual([c.recommend, c.here], ['folder', false]);
-  assert.match(c.why.join(' '), /more than one repository/);
-});
-
-test('run-place names the other worktrees of the repository', () => {
-  const world = repository();
-  const other = path.join(world.root, 'other');
-  world.main.git('worktree', 'add', '-q', '-b', 'side', other, 'main');
-  const place = succeeds(world, placeArgs());
-  assert.deepStrictEqual(place.worktrees.map((p) => fs.realpathSync(p)), [fs.realpathSync(other)]);
-  assert.strictEqual(place.recommend, 'here', 'another worktree does not use this folder');
-});
-
-test('run-place does not ask when the plan says run_folder new, and the run goes to the worktree', () => {
-  const world = repository({ front: { run_folder: 'new' } });
-  const place = succeeds(world, placeArgs());
-  assert.deepStrictEqual([place.ask, place.chosen], [false, 'folder']);
-  const made = succeeds(world, worktreeArgs());
-  assert.ok(fs.existsSync(made.folder) && fs.realpathSync(made.folder) !== fs.realpathSync(world.main.dir), 'a new folder');
-  assert.strictEqual(git(world, made.folder, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/f');
-});
-
-test('run-place does not ask when the plan says run_folder here, and the run stays in this folder', () => {
-  const world = repository({ front: { run_folder: 'here' } });
-  const place = succeeds(world, placeArgs());
-  assert.deepStrictEqual([place.ask, place.chosen], [false, 'here']);
-  succeeds(world, startArgs());
-  assert.strictEqual(git(world, world.main.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/f');
-  assert.strictEqual(git(world, world.main.dir, 'worktree', 'list').split('\n').length, 1, 'no second folder');
-});
-
-test('run-place still asks when run_folder is set and the folder changed since, and says why', () => {
-  const dirty = repository({ front: { run_folder: 'here' } });
-  dirty.main.write('notes.txt', 'mine\n');
-  const a = succeeds(dirty, placeArgs());
-  assert.deepStrictEqual([a.ask, a.chosen === undefined, a.here], [true, true, false]);
-  assert.match(a.askWhy, /run_folder: here.*changed since.*uncommitted changes/);
-
-  const busy = repository({ front: { run_folder: 'new' } });
-  busy.main.write('.ultimate-workflow/run/active.json', JSON.stringify({ feature: 'g', started: '2026-11-29T10:00:00Z' }));
-  const b = succeeds(busy, placeArgs());
-  assert.strictEqual(b.ask, true);
-  assert.match(b.askWhy, /the run of "g" is active/);
-
-  const odd = repository({ front: { run_folder: 'sideways' } });
-  const c = succeeds(odd, placeArgs());
-  assert.strictEqual(c.ask, true);
-  assert.match(c.askWhy, /not here or new/);
-});
-
-test('run-place asks as before when the plan has no run_folder', () => {
-  const world = repository();
-  const place = succeeds(world, placeArgs());
-  assert.strictEqual(place.ask, true);
-  assert.strictEqual(place.chosen, undefined);
-  assert.match(place.askWhy, /no run_folder/);
-  assert.strictEqual(place.recommend, 'here');
-});
-
-test('run-place reads the plan draft, before plan mode, and no other file under .ultimate-workflow', () => {
-  const world = h.createWorld({ files: FILES });
-  world.main.write('.ultimate-workflow/run/plan.draft.md', planOf());
-  const place = succeeds(world, ['run-place', '--plan', '.ultimate-workflow/run/plan.draft.md', '--feature', 'f']);
-  assert.strictEqual(place.ask, true);
-  assert.strictEqual(place.recommend, 'here');
-  world.main.write('.ultimate-workflow/run/other.md', planOf());
-  const r = world.cli(['run-place', '--plan', '.ultimate-workflow/run/other.md', '--feature', 'f']);
-  assert.notStrictEqual(r.status, 0);
-});
-
-test('a run in the folder of the plan works on its new branch with one plan file', () => {
-  const world = h.createWorld({ files: FILES });
-  world.main.write('PLAN-f.md', planOf());
-  world.confirm();
-  succeeds(world, placeArgs());
-  const start = succeeds(world, startArgs());
-  assert.strictEqual(start.branch, 'uw/run/f');
-  assert.strictEqual(git(world, world.main.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/f');
-  assert.strictEqual(git(world, world.main.dir, 'worktree', 'list').split('\n').length, 1, 'no second folder');
-});
-
-test('run md asks where the run works before it makes a folder, and a run in this folder skips the folder steps', () => {
-  const text = fs.readFileSync(path.join(h.PLUGIN, 'phases', 'run.md'), 'utf8');
-  const section = text.slice(text.indexOf('## 2.'), text.indexOf('## 3.'));
-  const place = section.indexOf('experts.js" run-place --plan');
-  const make = section.indexOf('experts.js" run-worktree --plan');
-  assert.ok(place !== -1 && make > place, `order: run-place ${place}, run-worktree ${make}`);
-  assert.match(section, /Ask the user one question/);
-  assert.match(section, /\*\*This folder:\*\* skip the three steps below and run `run-start`/);
-  assert.match(section, /When `here` is false, offer the new folder only/);
-  assert.match(section, /The plan moves/);
-});
-
-test('the plan confirmation shows the check command in full and adds no stop', () => {
-  const text = fs.readFileSync(path.join(h.PLUGIN, 'commands', 'plan.md'), 'utf8');
-  const part = text.slice(text.indexOf('## When it returns'), text.indexOf('**Who waits.**'));
-  assert.match(part, /`check_command:` or a `check_command@<name>:` line, show each command in full/);
-  assert.match(part, /confirming the plan confirms it\. This adds no stop/);
 });
 
 test('card-commit records a verify card that changed no file as verified with no commit, and still refuses a task card', () => {

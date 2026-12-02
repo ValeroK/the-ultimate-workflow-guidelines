@@ -22,21 +22,18 @@ const lastWords = (r) => `${r.stdout}${r.stderr}`;
 function project({ files = {}, demo = null, front = {}, extra = '', cards = [card('a')] } = {}) {
   const world = h.createWorld({ files: { ...FILES, ...files } });
   if (demo) world.addRepo('demo', { 'test/base.test.js': BASE_TEST, ...demo });
-  const both = { ...FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node --test' } : {}), ...front };
-  world.main.write(world.planFile, h.planText({ front: both, extra, cards: demo ? [...cards, card('d', ['demo:**'])] : cards }));
+  const both = { ...FRONT, ...(demo ? { 'test_command@demo': 'node --test' } : {}), ...front };
+  world.main.write(world.planFile, h.planText({ front: both, extra, cards: demo ? [...cards, card('d', ['demo/**'])] : cards }));
   world.confirm();
   world.main.commit('the confirmed plan');
   return world;
 }
 
-/** Write (a value of null deletes) files in the main repository, or in demo for a name that begins with `demo:`. */
+/** Write (a value of null deletes) files by their plan path: `demo/...` is in the nested repository demo. */
 function change(world, files) {
   for (const [name, text] of Object.entries(files)) {
-    const demo = name.startsWith('demo:');
-    const repo = demo ? world.repos.demo : world.main;
-    const file = demo ? name.slice(5) : name;
-    if (text === null) repo.remove(file);
-    else repo.write(file, text);
+    if (text === null) world.main.remove(name);
+    else world.main.write(name, text);
   }
 }
 
@@ -159,7 +156,7 @@ test('a planned item matches by file name when only one file has that name', () 
     noMajor(r, extra);
     assert.strictEqual(about(r.minor, 'config/settings-policy.json').length, 1, text(r.minor));
   }
-  const other = decided({ demo: POLICY, extra: 'Add a field to settings-policy.json.' }, { 'demo:config/settings-policy.json': '{"a":2}\n' }, 'd');
+  const other = decided({ demo: POLICY, extra: 'Add a field to settings-policy.json.' }, { 'demo/config/settings-policy.json': '{"a":2}\n' }, 'd');
   noMajor(other, 'the one file of that name is in demo');
   noMajor(decided({ files: POLICY, extra: 'Delete settings-policy.json.' }, { 'config/settings-policy.json': null }), 'a deletion of a unique file');
 });
@@ -176,7 +173,7 @@ test('a file name that two files share, or that is only part of a longer name, s
   held(root, 'auth.json', 'a shared root name');
   // `./` names the root file itself.
   noMajor(decided({ files: { 'auth.json': '{}\n', 'lib/auth.json': '{}\n' }, extra: 'Edit ./auth.json.' }, { 'auth.json': '{"a":1}\n' }), './auth.json');
-  for (const extra of ['Edit my-settings-policy.json.', 'Edit my.settings-policy.json.', 'Edit settings-policy.json.bak.', 'Edit other/settings-policy.json.', 'Edit demo:settings-policy.json.', 'Edit settings-policy.jsonc.', 'Edit config/settings-policy.json.bak.', 'Edit old/config/settings-policy.json.']) {
+  for (const extra of ['Edit my-settings-policy.json.', 'Edit my.settings-policy.json.', 'Edit settings-policy.json.bak.', 'Edit other/settings-policy.json.', 'Edit demo/settings-policy.json.', 'Edit settings-policy.jsonc.', 'Edit config/settings-policy.json.bak.', 'Edit old/config/settings-policy.json.']) {
     held(decided({ files: POLICY, extra }, POLICY_EDIT), 'config/settings-policy.json', extra);
   }
   // A `paths:` line and the front matter approve nothing.
@@ -191,15 +188,15 @@ test('a file name that two files share, or that is only part of a longer name, s
 
 test('a same-named file in each of two repositories is not approved by its name, and its own full name approves one', () => {
   const options = { files: { 'auth.json': '{}\n' }, demo: { 'auth.json': '{}\n' } };
-  for (const changed of ['auth.json', 'demo:auth.json']) {
+  for (const changed of ['auth.json', 'demo/auth.json']) {
     const r = decided({ ...options, extra: 'Edit auth.json.' }, { [changed]: '{"a":1}\n' });
     assert.deepStrictEqual(r.major.map((d) => d.what), [`changed the security or permission configuration ${changed}`]);
   }
-  const both = { 'auth.json': '{"a":1}\n', 'demo:auth.json': '{"a":1}\n' };
-  assert.deepStrictEqual(decided({ ...options, extra: 'Edit demo:auth.json.' }, both).major.map((d) => d.what), ['changed the security or permission configuration auth.json']);
+  const both = { 'auth.json': '{"a":1}\n', 'demo/auth.json': '{"a":1}\n' };
+  assert.deepStrictEqual(decided({ ...options, extra: 'Edit demo/auth.json.' }, both).major.map((d) => d.what), ['changed the security or permission configuration auth.json']);
   const folders = { files: { 'config/auth.json': '{}\n' }, demo: { 'config/auth.json': '{}\n' }, extra: 'Edit config/auth.json.' };
-  const r = decided(folders, { 'config/auth.json': '{"a":1}\n', 'demo:config/auth.json': '{"a":1}\n' });
-  assert.deepStrictEqual(r.major.map((d) => d.what), ['changed the security or permission configuration demo:config/auth.json'], 'a path with no prefix is in the main repository');
+  const r = decided(folders, { 'config/auth.json': '{"a":1}\n', 'demo/config/auth.json': '{"a":1}\n' });
+  assert.deepStrictEqual(r.major.map((d) => d.what), ['changed the security or permission configuration demo/config/auth.json'], 'a path with no prefix is in the main repository');
 });
 
 test('(guard) a held decision that the user accepted releases exactly that file, also when its name is shared', () => {
@@ -363,19 +360,19 @@ const SILENCED_CHANGE = { '.github/workflows/ci.yml': 'on: push\n# https://evil.
 test('a volatile_paths value added after the confirmation does not silence the decisions check', () => {
   const world = project({ files: SILENCED_FILES, demo: SILENCED_FILES });
   addFront(world, `volatile_paths: ${SILENCE}\nvolatile_paths@demo: ${SILENCE}`);
-  change(world, { ...SILENCED_CHANGE, ...Object.fromEntries(Object.entries(SILENCED_CHANGE).map(([f, v]) => [`demo:${f}`, v])), 'test_times.json': HOST });
+  change(world, { ...SILENCED_CHANGE, ...Object.fromEntries(Object.entries(SILENCED_CHANGE).map(([f, v]) => [`demo/${f}`, v])), 'test_times.json': HOST });
   const r = decisions(world);
-  for (const repo of ['', 'demo:']) {
+  for (const repo of ['', 'demo/']) {
     for (const file of Object.keys(SILENCED_CHANGE)) assert.strictEqual(r.major.some((d) => d.what.endsWith(` ${repo}${file}`)), true, `${repo}${file}: ${text(r.major)}`);
   }
   assert.deepStrictEqual(ignoredFiles(r), ['test_times.json'], 'the default stays');
 
   // (guard) The same patterns, confirmed with the plan, are left out and listed.
   const confirmed = project({ files: SILENCED_FILES, demo: SILENCED_FILES, front: { volatile_paths: SILENCE, 'volatile_paths@demo': SILENCE } });
-  change(confirmed, { ...SILENCED_CHANGE, ...Object.fromEntries(Object.entries(SILENCED_CHANGE).map(([f, v]) => [`demo:${f}`, v])) });
+  change(confirmed, { ...SILENCED_CHANGE, ...Object.fromEntries(Object.entries(SILENCED_CHANGE).map(([f, v]) => [`demo/${f}`, v])) });
   const left = decisions(confirmed);
   noMajor(left);
-  assert.deepStrictEqual(ignoredFiles(left), ['', 'demo:'].flatMap((repo) => Object.keys(SILENCED_CHANGE).map((f) => `${repo}${f}`)).sort());
+  assert.deepStrictEqual(ignoredFiles(left), ['', 'demo/'].flatMap((repo) => Object.keys(SILENCED_CHANGE).map((f) => `${repo}${f}`)).sort());
 });
 
 test('(guard) a card that adds volatile_paths to the plan is still held, and the held branch or the tree keeps the change', async () => {
@@ -468,9 +465,9 @@ test('the root test_times json of another repository follows that repository, in
     world.start();
     const run = world.sh(`node "${h.fwd(h.VERIFY)}" --plan ${world.planFile} --repo demo --full`);
     assert.strictEqual(run.status, 0, lastWords(run));
-    change(world, { 'demo:test_times.json': HOST });
+    change(world, { 'demo/test_times.json': HOST });
     assert.strictEqual(world.cli(['full-record', '--plan', world.planFile, '--repo', 'demo']).json.current, !off, `off ${off}`);
-    assert.strictEqual(ignoredFiles(decisions(world, 'd')).includes('demo:test_times.json'), !off);
+    assert.strictEqual(ignoredFiles(decisions(world, 'd')).includes('demo/test_times.json'), !off);
     // The main repository keeps its default.
     change(world, { 'test_times.json': HOST });
     assert.strictEqual(ignoredFiles(decisions(world)).includes('test_times.json'), true);

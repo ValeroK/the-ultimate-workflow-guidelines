@@ -1,6 +1,6 @@
 'use strict';
 
-// The changed-only experts recheck (PLAN-delta-recheck.md, decided 2026-10-29): after a small fix
+// The changed-only experts check: after a small fix
 // an expert reviews only the files that changed since its last review and the files in the diff
 // that use them; its findings elsewhere carry forward, and the commit gate is unchanged.
 
@@ -48,9 +48,11 @@ function card() {
   return dir;
 }
 
+// The experts the card's files call for (each expert's review-when).
+const ALL = ['developer', 'frontend'];
 const lane = (over = {}) => ({
   ok: true,
-  expertLane: { stage: 'review', selected: ['frontend'], ran: ['frontend'], failed: [], recheck: true, skillsLoaded: { frontend: [] }, findings: [], ...over },
+  expertLane: { stage: 'review', selected: ALL, ran: ALL, failed: [], skillsLoaded: {}, findings: [], ...over },
 });
 
 /** The full review the deltas build on: one high finding in b.js, one medium in focus.ts. */
@@ -172,16 +174,15 @@ test('refusals: no snapshot, a chain of three, more than 40% of the files, and e
   assert.match(ex.prepare(dir, 'working', PLUGIN, { delta: true }).deltaRefused, /does not cover the last checked changes/);
 });
 
-test('review.js: a narrowed expert reads the delta file; an expert the recheck adds, and the recheck itself, read the full diff', async () => {
+test('review.js: a narrowed expert reads the delta file; any other expert reads the full diff, and no recheck runs', async () => {
   const run = loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'));
   const delta = { base: 'b'.repeat(64), files: ['src/focus.ts'], removed: [], chain: 1, experts: ['frontend'] };
   const { result, calls } = await run(
-    { range: 'working', available: ex.list(PLUGIN).experts, experts: ['frontend'], diffFile: '.ultimate-workflow/review.diff', deltaFile: '.ultimate-workflow/delta.diff', delta, expertsDir: '/p/experts', skills: {}, expertsOnly: true },
-    async (c) => (c.label === 'recheck' ? { experts: [{ name: 'security', why: 'auth' }] } : { findings: [], lensVerdict: 'clean' })
+    { range: 'working', available: ex.list(PLUGIN).experts, experts: ['frontend', 'security'], diffFile: '.ultimate-workflow/review.diff', deltaFile: '.ultimate-workflow/delta.diff', delta, expertsDir: '/p/experts', skills: {}, expertsOnly: true },
+    async () => ({ findings: [], lensVerdict: 'clean' })
   );
   const prompt = (label) => calls.find((c) => c.label === label).prompt;
-  assert.match(prompt('recheck'), /review\.diff/);
-  assert.doesNotMatch(prompt('recheck'), /delta\.diff/);
+  assert.deepStrictEqual(calls.map((c) => c.label).sort(), ['frontend', 'security']);
   assert.match(prompt('frontend'), /delta\.diff/);
   assert.match(prompt('frontend'), /earlier findings on every other file stand/);
   assert.match(prompt('security'), /saved at \.ultimate-workflow\/review\.diff/);
@@ -189,53 +190,10 @@ test('review.js: a narrowed expert reads the delta file; an expert the recheck a
   assert.deepStrictEqual(result.expertLane.delta.experts, ['frontend']);
 });
 
-// First real-install test (2026-10-29): the recheck answered "nobody" and the expert that reviewed
-// the earlier changes never saw the fix. On a delta its experts stay; the recheck can only add.
-test('review.js: on a delta, the last check\'s experts stay selected when the recheck answers nobody', async () => {
-  const run = loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'));
-  const delta = { base: 'b'.repeat(64), files: ['src/a.css'], removed: [], chain: 1, experts: ['frontend'] };
-  const { result, calls } = await run(
-    { range: 'working', available: ex.list(PLUGIN).experts, experts: [], diffFile: '.ultimate-workflow/review.diff', deltaFile: '.ultimate-workflow/delta.diff', delta, expertsDir: '/p/experts', skills: {}, expertsOnly: true },
-    async (c) => (c.label === 'recheck' ? { experts: [] } : { findings: [], lensVerdict: 'clean' })
-  );
-  assert.ok(calls.some((c) => c.label === 'frontend'), 'frontend reviewed the change');
-  assert.deepStrictEqual(result.expertLane.selected, ['frontend']);
-  assert.deepStrictEqual(result.expertLane.delta.experts, ['frontend']);
-});
-
 test('the commands pass --delta on the experts check and only there', () => {
   const read = (f) => fs.readFileSync(path.join(PLUGIN, 'commands', f), 'utf8');
   assert.match(read('experts.md'), /prepare --range working --delta > \.ultimate-workflow\/run\/prepare\.json/);
   assert.match(read('review.md'), /with `--delta` before the `>` when this is the experts check/);
-});
-
-// PLAN-flow-fixes item 2 (decided 2026-10-29): outside a delta too, the last check's experts stay
-// while the changes are the same work in progress (its snapshot and the diff share a file).
-test('prepare keeps the last check\'s experts while the work shares a file with it, and not after an unrelated new change', () => {
-  let dir = card();
-  assert.equal(ex.prepare(dir, 'working', PLUGIN).keep, undefined, 'no earlier check');
-  fullReview(dir);
-  fix(dir, 'src/b.js');
-  const p = ex.prepare(dir, 'working', PLUGIN);
-  assert.deepStrictEqual(p.keep.experts, ['frontend']);
-
-  dir = card();
-  fullReview(dir);
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'card done');
-  write(path.join(dir, 'src', 'z.js'), 'module.exports = 9;\n');
-  assert.equal(ex.prepare(dir, 'working', PLUGIN).keep, undefined, 'a new, unrelated change keeps nothing');
-});
-
-test('review.js: a full recheck that answers nobody still runs the experts prepare kept', async () => {
-  const run = loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'));
-  const { result, calls } = await run(
-    { range: 'working', available: ex.list(PLUGIN).experts, experts: [], diffFile: '.ultimate-workflow/review.diff', keep: { experts: ['frontend'], base: 'b' }, expertsDir: '/p/experts', skills: {}, expertsOnly: true },
-    async (c) => (c.label === 'recheck' ? { experts: [] } : { findings: [], lensVerdict: 'clean' })
-  );
-  assert.ok(calls.some((c) => c.label === 'frontend'));
-  assert.match(calls.find((c) => c.label === 'frontend').prompt, /saved at \.ultimate-workflow\/review\.diff/, 'a full review reads the full diff');
-  assert.deepStrictEqual(result.expertLane.selected, ['frontend']);
 });
 
 test('prepare warns when untracked files make up most of a large diff, and names the biggest; a normal diff gets no warning', () => {
@@ -262,19 +220,15 @@ test('plan and tests commands write the document with experts.js present, which 
 
 // P8 (status review 2026-12-01): the experts check right after a review of the same changes runs no workflow.
 const prepared = (dir) => fs.readFileSync(path.join(dir, '.ultimate-workflow', 'experts', 'prepared.json'), 'utf8');
-const planWith = (dir, experts) => {
-  write(path.join(dir, 'PLAN-p8.md'), `---\nexperts: [${experts.join(', ')}]\n---\n\n# Plan\n`);
-  return 'PLAN-p8.md';
-};
 
 test('P8: a review on record at this fingerprint makes prepare --delta upToDate, and it records nothing new', () => {
   const dir = card();
   fullReview(dir);
   const before = prepared(dir);
-  const p = ex.prepare(dir, 'working', PLUGIN, { delta: true, plan: planWith(dir, ['frontend']) });
+  const p = ex.prepare(dir, 'working', PLUGIN, { delta: true });
   assert.equal(p.upToDate, true);
-  assert.match(p.reason, /nothing changed since the review of .*frontend/);
-  assert.deepStrictEqual(p.experts, ['frontend']);
+  assert.match(p.reason, /nothing changed since the review of .*developer, frontend\)/);
+  assert.deepStrictEqual(p.experts, ALL);
   assert.equal(p.delta, undefined);
   assert.equal(p.diffFile, undefined, 'no diff for a workflow to read');
   assert.equal(prepared(dir), before, 'prepared.json is not written again');
@@ -293,29 +247,67 @@ test('P8: one file changed since the review is not upToDate', () => {
   assert.deepStrictEqual(p.delta.changed, ['src/focus.ts']);
 });
 
-test('P8: an effective expert with no review at this fingerprint is not upToDate', () => {
-  // The recheck selected security, whose review failed.
-  let dir = card();
+test('P8: an expert the changes call for with no review at this fingerprint is not upToDate', () => {
+  const dir = card();
   ex.prepare(dir, 'working', PLUGIN, { delta: true });
-  ex.record(dir, 'review', lane({ selected: ['frontend', 'security'], ran: ['frontend'], failed: ['security'] }), { pluginRoot: PLUGIN });
-  let p = ex.prepare(dir, 'working', PLUGIN, { delta: true });
+  ex.record(dir, 'review', lane({ ran: ['frontend'], failed: ['developer'] }), { pluginRoot: PLUGIN });
+  const p = ex.prepare(dir, 'working', PLUGIN, { delta: true });
   assert.equal(p.upToDate, undefined);
   assert.ok(p.diffFile);
-  // The plan names security, which the review did not run.
-  dir = card();
-  fullReview(dir);
-  p = ex.prepare(dir, 'working', PLUGIN, { delta: true, plan: planWith(dir, ['frontend', 'security']) });
-  assert.equal(p.upToDate, undefined);
-  // A recheck that had no answer is no base either.
-  dir = card();
-  ex.prepare(dir, 'working', PLUGIN, { delta: true });
-  ex.record(dir, 'review', lane({ recheckFailed: true }), { pluginRoot: PLUGIN });
-  assert.equal(ex.prepare(dir, 'working', PLUGIN, { delta: true }).upToDate, undefined);
 });
 
-test('P8: the experts command skips the workflow on upToDate and still runs check', () => {
-  const text = fs.readFileSync(path.join(PLUGIN, 'commands', 'experts.md'), 'utf8');
-  assert.match(text, /`upToDate`/);
-  assert.match(text, /skip the workflow/i);
-  assert.match(fs.readFileSync(path.join(PLUGIN, 'commands', 'feature.md'), 'utf8'), /upToDate/);
+// Decision 2 (the user, 2026-12-01): review and experts check are one step. No feature text runs the experts check right
+// after a review of the same changes.
+
+test('one step: a review of the working changes alone lets a commit by hand through G6, and a change after it is refused', () => {
+  const dir = card();
+  // The review command: prepare with no --delta, then record the review's lane.
+  ex.prepare(dir, 'working', PLUGIN);
+  ex.record(dir, 'review', lane({ general: [], generalRan: ['correctness'] }), { pluginRoot: PLUGIN });
+  const ok = gates.commitGate(ex.commitEvidence(dir, '', PLUGIN));
+  assert.ok(!(ok.missing || []).some((m) => m.kind === 'experts'), ok.reason);
+  fix(dir);
+  const refused = gates.commitGate(ex.commitEvidence(dir, '', PLUGIN));
+  const g6 = (refused.missing || []).find((m) => m.kind === 'experts');
+  assert.ok(g6, JSON.stringify(refused));
+  assert.match(g6.text, /Gate G6/);
 });
+
+// Decision 3 (value-review, the user, 2026-12-01): a check after the review re-reviews only the changes since, with only
+// the experts that had findings in that review. Rule 29 holds: every expert of the review has a record of the exact changes.
+function reviewOfAll(dir) {
+  ex.prepare(dir, 'working', PLUGIN, { delta: true });
+  ex.record(dir, 'review', lane({
+    findings: [{ expert: 'frontend', file: 'src/focus.ts', line: 2, what: 'focusables misses disabled', confidence: 'medium', status: 'confirmed' }],
+  }), { pluginRoot: PLUGIN });
+}
+
+test('after a review, a check of a small fix asks only the experts that had findings, and the others\' reviews carry to the exact changes', async () => {
+  const dir = card();
+  reviewOfAll(dir);
+  fix(dir);
+  const p = ex.prepare(dir, 'working', PLUGIN, { delta: true });
+  assert.deepStrictEqual(p.delta.experts, ['frontend']);
+  assert.deepStrictEqual(p.delta.quiet, ['developer']);
+  const run = loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'));
+  const { result, calls } = await run(
+    { range: 'working', available: ex.list(PLUGIN).experts, experts: p.experts, diffFile: p.diffFile, deltaFile: p.deltaFile, delta: p.delta, expertsDir: '/p/experts', skills: {}, expertsOnly: true },
+    async () => ({ findings: [], lensVerdict: 'clean' })
+  );
+  assert.deepStrictEqual(calls.map((c) => c.label), ['frontend'], 'the quiet experts are not asked again');
+  assert.deepStrictEqual(result.expertLane.delta.quiet, ['developer']);
+  assert.ok(result.expertLane.selected.includes('developer'), 'developer stays selected');
+  // The result as the review records it, against the fingerprint prepare took.
+  const r = ex.record(dir, 'review', { ok: true, expertLane: { ...result.expertLane, findings: [] } }, { pluginRoot: PLUGIN });
+  assert.deepStrictEqual(r.carriedReviews, ['developer']);
+  const sec = JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'developer.json'), 'utf8'));
+  assert.strictEqual(sec.hash, r.hash);
+  assert.match(sec.delta.carried, /no finding/);
+  const verdict = gates.commitGate(ex.commitEvidence(dir, '', PLUGIN));
+  assert.ok(!(verdict.missing || []).some((m) => m.kind === 'experts'), verdict.reason);
+  // A further change makes both reviews stale again: the gate asks for a new review (rule 29).
+  fix(dir, 'src/c.js');
+  const after = gates.commitGate(ex.commitEvidence(dir, '', PLUGIN));
+  assert.ok((after.missing || []).some((m) => m.kind === 'experts'), after.reason);
+});
+

@@ -35,17 +35,16 @@ function isLinkedWorktree(dir) {
 }
 
 /**
- * Why the folder of `place` (`{ name, dir }`; '' is the main folder of the run) is not proven to be the run's own, or ''.
- * The main folder is a linked worktree whose run record names it, on the run branch before anything is switched. The run
- * makes no folder for another repository, so none is proven: the run branch there may be in the user's own checkout.
+ * Why the folder of `place` (`{ name, dir }`; '' is the run folder's own repository) is not proven to be the run's own,
+ * or ''. The run folder's record names it, and the repository is a linked worktree on the run branch.
  */
 function unproven(mainDir, feature, place) {
-  if (place.name) return `repository ${place.name} is not a folder that the run made, so its uncommitted work may be yours`;
   const run = `uw/run/${feature}`;
+  const where = place.name ? `repository ${place.name}: ` : '';
   const record = readRunFolder(mainDir, feature);
   if (record.state !== 'valid') return record.state === 'broken' ? record.reason : 'it has no record of a run';
-  if (!isLinkedWorktree(mainDir)) return 'it is the main checkout of the repository, where your own work is, not a folder of its own for the run';
-  return branchOf(place.dir) === run ? '' : `the folder is not on ${run}`;
+  if (!isLinkedWorktree(place.dir)) return `${where}it is the main checkout of the repository, where your own work is, not a folder of its own for the run`;
+  return branchOf(place.dir) === run ? '' : `${where}the folder is not on ${run}`;
 }
 
 const IN_PROGRESS = [['MERGE_HEAD', 'a merge'], ['rebase-merge', 'a rebase'], ['rebase-apply', 'a rebase'], ['CHERRY_PICK_HEAD', 'a cherry-pick'], ['REVERT_HEAD', 'a revert']];

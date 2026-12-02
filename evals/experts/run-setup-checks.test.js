@@ -10,7 +10,6 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const h = require('./lib/run-harness.js');
 
 const FRONT = { test_command: 'node suite.js', test_related_command: 'node suite.js {files}' };
@@ -43,14 +42,16 @@ const succeeds = (world, args) => {
 };
 
 /** A confirmed plan with one card in the main repository, and in `demo` too when asked. Its setups are in `front`. */
-function session({ front = {}, demo = false, files = {}, demoFiles = {} } = {}) {
-  const paths = ['src/a.js', ...(demo ? ['demo:src/d.js'] : [])];
-  const both = { ...FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node suite.js' } : {}), ...front };
+function session({ front = {}, demo = false, files = {}, demoFiles = {}, enter = true } = {}) {
+  const paths = ['src/a.js', ...(demo ? ['demo/src/d.js'] : [])];
+  const both = { ...FRONT, ...(demo ? { 'test_command@demo': 'node suite.js' } : {}), ...front };
   const world = h.createWorld({ files: { '.gitignore': IGNORE, 'suite.js': SUITE, 'setup.js': SETUP, 'src/a.js': source(1), ...files } });
   if (demo) world.addRepo('demo', { '.gitignore': IGNORE, 'suite.js': SUITE, 'setup.js': SETUP, 'src/d.js': source(1), ...demoFiles });
   world.main.write('PLAN-f.md', h.planText({ front: both, cards: [{ name: 'a', paths }] }));
   world.confirm();
   world.main.commit('the confirmed plan');
+  // A run of two repositories works in its run folder.
+  if (demo && enter) world.enterRunFolder();
   return world;
 }
 
@@ -60,8 +61,9 @@ const stateOf = (repo) => ({ head: repo.head(), branch: repo.branch(), refs: ref
 /** Everything under a folder, by name: the bytes of a file, the text of a link. `.git` is not read. */
 function snapshot(dir, rel = '', out = {}) {
   for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-    if (entry.name === '.git') continue;
     const name = rel ? `${rel}/${entry.name}` : entry.name;
+    // The run's own worktree lies under .claude/worktrees of the main checkout: it is not the main checkout's state.
+    if (entry.name === '.git' || name === '.claude/worktrees') continue;
     const full = path.join(dir, name);
     if (entry.isSymbolicLink()) out[name] = `link ${fs.readlinkSync(full)}`;
     else if (entry.isDirectory()) {
@@ -119,8 +121,8 @@ test('setup@repo runs in that repository before its baseline, on start and resum
 
   for (const [what, value, files] of [
     ['a failed command', { fail: true }, null],
-    ['a changed tracked file', { writes: { 'src/d.js': source(9) } }, ['demo:src/d.js']],
-    ['a new unignored file', { writes: { 'stray.txt': 'stray\n' } }, ['demo:stray.txt']],
+    ['a changed tracked file', { writes: { 'src/d.js': source(9) } }, ['demo/src/d.js']],
+    ['a new unignored file', { writes: { 'stray.txt': 'stray\n' } }, ['demo/stray.txt']],
   ]) {
     control(demo, value);
     const r = world.cli(RESUME);
@@ -227,22 +229,21 @@ const link = (target, at) => {
 const unlink = (at) => fs.unlinkSync(at);
 
 /**
- * The layout of the real failure: the run folder lies beside the main checkout, and its name starts with the name of the
- * main checkout. There is a third worktree, and the main checkout has installed dependencies.
+ * The run folder lies under .claude/worktrees of the main checkout, so its path starts with the main checkout's. There
+ * is a third worktree, and the main checkout has installed dependencies.
  */
 function layout(options = {}) {
-  const world = session(options);
-  const origin = world.main;
-  const folder = succeeds(world, ['run-worktree', '--plan', 'PLAN-f.md', '--feature', 'f']).folder;
-  assert.ok(folder.startsWith(origin.dir) && path.dirname(folder) === path.dirname(origin.dir), folder);
+  const world = session({ ...options, enter: false });
+  const folder = world.enterRunFolder().dir;
+  const origin = world.user.main;
+  assert.ok(folder.startsWith(origin.dir), folder);
   const sibling = path.join(world.root, 'sibling');
   origin.git('worktree', 'add', '-q', '-b', 'side', sibling, 'main');
   for (const dir of [origin.dir, sibling]) {
     fs.mkdirSync(path.join(dir, 'node_modules', 'dep'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'node_modules', 'dep', 'index.js'), source(1));
   }
-  const run = world.moveTo(folder);
-  return { world, origin, folder, sibling, run };
+  return { world, origin, folder, sibling, run: world.main };
 }
 
 /** run-start stops on the link: it names the link and its target, stages nothing and changes nothing. */
@@ -324,12 +325,12 @@ test('a folder link of the second repository into another checkout of it stops r
   link(path.join(other, 'node_modules'), at);
   const target = path.join(other, 'node_modules');
   const targets = snapshot(other);
-  stoppedOnLink(l, START, 'demo:node_modules', target, 'first start', [demo]);
+  stoppedOnLink(l, START, 'demo/node_modules', target, 'first start', [demo]);
   assert.deepStrictEqual(orderLog(demo), []);
   unlink(at);
   succeeds(l.world, START);
   link(path.join(other, 'node_modules'), at);
-  stoppedOnLink(l, RESUME, 'demo:node_modules', target, 'resume', [demo]);
+  stoppedOnLink(l, RESUME, 'demo/node_modules', target, 'resume', [demo]);
   assert.deepStrictEqual(snapshot(other), targets);
   unlink(at);
   succeeds(l.world, RESUME);
@@ -359,7 +360,7 @@ test('a folder link that setup@repo creates stops run start before the baseline 
   control(demo, { links: { node_modules: other } });
   const r = l.world.cli(START);
   assert.ok(r.status !== 0 && r.json && r.json.needs === 'links', said(r));
-  assert.ok(r.json.reason.includes('demo:node_modules') && r.json.reason.includes(h.fwd(other)), r.json.reason);
+  assert.ok(r.json.reason.includes('demo/node_modules') && r.json.reason.includes(h.fwd(other)), r.json.reason);
   assert.deepStrictEqual(orderLog(demo).map((x) => x.split(' ')[0]), ['setup'], 'no suite of demo ran');
   assert.ok(!fs.existsSync(runScript(l.folder)));
 });
@@ -441,22 +442,4 @@ test('the tester prompt has the same environment rule as the build and fix promp
     assert.ok(call, `no prompt of ${what}: ${done.labels().join(' ')}`);
     assert.ok(call.prompt.includes(ENVIRONMENT_RULE), `${what} has not the environment rule`);
   }
-});
-
-const plannerPrompt = async (args) => {
-  const slice = { area: 'a', filesRead: [], patterns: [], risks: [], notes: '' };
-  const { calls } = await loadWorkflow(path.join(h.PLUGIN, 'phases', 'plan.js'))({ feature: 'x', areas: ['a.ts'], available: [], skills: {}, ...args }, async (c) => (c.label === 'synthesise' ? null : slice));
-  return calls.find((c) => c.label === 'synthesise').prompt;
-};
-
-// (guard) The prompt asked for `setup:` before this card.
-test('the plan phase asks for setup when a new worktree cannot run the tests', async () => {
-  const prompt = await plannerPrompt({});
-  assert.match(prompt, /setup \(one shell command line that makes a FRESH checkout of this repository able to run the test command, because the unattended run may build in a new worktree/);
-  assert.ok(!prompt.includes('setup@'), 'a plan of one repository is not asked for a setup@ line');
-});
-
-test('the plan phase asks for setup@name for another repository whose fresh checkout cannot run its tests', async () => {
-  const prompt = await plannerPrompt({ repos: [{ name: 'demo', place: '../demo' }] });
-  assert.match(prompt, /`setup@<name>` \(when a fresh checkout of that repository cannot run its test command/);
 });

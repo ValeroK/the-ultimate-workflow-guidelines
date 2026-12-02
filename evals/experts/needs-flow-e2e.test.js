@@ -126,7 +126,7 @@ function world({ situation = 'new', cards = ['1', '2', 'v1'], harness = false } 
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
   const base = git(dir, 'rev-parse', 'HEAD');
-  const env = { ...process.env, HOME: box, USERPROFILE: box, TMPDIR: box, TEMP: box, TMP: box, ULTIMATE_WORKFLOW_GATES: 'off', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+  const env = { ...process.env, HOME: box, USERPROFILE: box, TMPDIR: box, TEMP: box, TMP: box, ULTIMATE_WORKFLOW_GATES: 'off' };
   delete env.NODE_TEST_CONTEXT;
   const cli = (...a) => spawnSync(process.execPath, [CLI_FILE, ...a], { cwd: dir, encoding: 'utf8', env });
   const branch = cli('run-branch', '--feature', FEATURE);
@@ -451,10 +451,3 @@ test('build.js: a red round is judged by loop-step, and a build that leaves no f
 });
 
 // Card 1 left this test for this card: it needs the three files of cards 2 to 4.
-test('new test files exist, with no skip, todo or only', () => {
-  for (const f of ['needs-phases.test.js', 'loop.test.js', 'needs-flow-e2e.test.js']) {
-    assert.ok(fs.existsSync(path.join(__dirname, f)), `${f} exists`);
-    const text = fs.readFileSync(path.join(__dirname, f), 'utf8');
-    assert.doesNotMatch(text, /\b(?:test|it)\.(?:skip|todo|only)\b|\{\s*(?:skip|todo|only)\s*:/, `${f} has no skip, todo or only`);
-  }
-});

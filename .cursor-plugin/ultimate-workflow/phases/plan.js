@@ -45,17 +45,6 @@ if (!feature) {
   }
 }
 
-// One plan for several repositories (lib/repos.js). `args.repos` are the other repositories the user named, each
-// with its folder as seen from the main one, which is the folder of this session. With none, every prompt here is the
-// text it was before.
-const PLAN_REPOS = (Array.isArray(args && args.repos) ? args.repos : []).filter((x) => x && typeof x.name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(x.name) && typeof x.place === 'string' && x.place.trim())
-const REPOS_NOTE = PLAN_REPOS.length
-  ? `\n\nThis change is in more than one repository. This folder is the main one. The others: ${PLAN_REPOS.map((x) => `"${x.name}" in the folder ${x.place}`).join('; ')}. Read there too where your slice reaches, and say which repository each thing you report is in.`
-  : ''
-const REPOS_SHAPE = PLAN_REPOS.length
-  ? `\n- **Repositories** -- this plan is for more than one repository, and it lives in this one, the main one. In the front matter write the line \`repos: ${PLAN_REPOS.map((x) => `${x.name}=${x.place}`).join(', ')}\`, and for each of those repositories its own commands: \`test_command@<name>\` (its real full verification command, required), \`check_command@<name>\` (its lint, format and type checks, when it has them), \`test_related_command@<name>\` (when its runner supports it) and \`setup@<name>\` (when a fresh checkout of that repository cannot run its test command: one shell command line that is run in that repository, under the same rules as setup). In the Cards section a path in another repository carries its name and a colon in front: \`${PLAN_REPOS[0].name}:src/lib/**\`; a path with no name is in the main repository. A card may have paths in more than one repository when one change needs both sides to be right together; otherwise give each repository its own card.`
-  : ''
-
 // @shared selection
 // @shared lane-helpers
 
@@ -193,16 +182,12 @@ const readers = [
     label: area,
     prompt: `Read ${area} and report what it constrains for a change described as "${feature}".`,
   })),
-  ...PLAN_REPOS.map((x) => ({
-    label: `repo:${x.name}`,
-    prompt: `Read the repository "${x.name}" in the folder ${x.place}: its own documentation (README, AGENTS.md, CLAUDE.md), how its tests are run, and the code that a change described as "${feature}" touches there. Report what it constrains, and the exact command that runs its full test suite.`,
-  })),
 ]
 
 const slices = await parallel(
   readers.map((r) => () =>
     asReader(
-      `${r.prompt}${REPOS_NOTE}
+      `${r.prompt}
 
 Report what someone about to build this would need to know: the patterns they must follow, the utilities that already exist so they are not rewritten, and the constraints that are not obvious from reading the code once.
 
@@ -296,7 +281,7 @@ ${failed.length ? `\nNOTE: these readers failed and their ground is uncovered: $
 
 Produce the complete plan document as markdown, following this shape:
 
-- YAML front matter: phase, plan_confirmed (false), tests_confirmed (false), test_related_command matters: without it every card and every fix would have to run the whole suite or name its tests by hand, so give it whenever the runner can run chosen files or tests; setup (one shell command line that makes a FRESH checkout of this repository able to run the test command, because the unattended run may build in a new worktree, which gets none of the files git ignores: installing the locked dependencies, building or providing a tool the tests need. Take it from the CI workflow or the setup docs the readers found. It runs again on every resume, so it must be safe to repeat, and it must change no file that git does not ignore. Leave it empty when a fresh checkout passes as it is, and return a question in openQuestions when you cannot tell), test_command (the project's real full verification command if the readers found one, otherwise empty), check_command (one shell command line with the lint, format and type checks that the project's CI or setup docs require, joined with &&, each in the form that only reports and changes no file, for example \`npx eslint . && npx tsc --noEmit\`; it runs with every full test run, the user confirms it, and a run is not ready while it fails; leave the line out when the project has no such check, and put no test run in it), test_related_command (the same runner narrowed to the changed code, with {files} for the changed files or {tests} for the test files that use them, when the runner supports it: for example \`npx vitest related --run {files}\`, \`npx jest --findRelatedTests {files}\`, \`pytest {tests}\`, \`node --test {tests}\`; otherwise empty, and every run is the full suite), full_suite_paths (empty unless the readers found shared code whose change should always run the full suite: comma-separated globs), volatile_paths (empty unless the readers found tracked files that tests or the running app rewrite on every run, such as a test-timing file or a local database: comma-separated globs)
+- YAML front matter: phase, plan_confirmed (false), tests_confirmed (false), test_related_command matters: without it every card and every fix would have to run the whole suite or name its tests by hand, so give it whenever the runner can run chosen files or tests; setup (one shell command line that makes a FRESH checkout of this repository able to run the test command, because the unattended run may build in a new worktree, which gets none of the files git ignores: installing the locked dependencies, building or providing a tool the tests need. Take it from the CI workflow or the setup docs the readers found. It runs again on every resume, so it must be safe to repeat, and it must change no file that git does not ignore. Leave it empty when a fresh checkout passes as it is, and return a question in openQuestions when you cannot tell), test_command (the project's real full verification command if the readers found one, otherwise empty), check_command (one shell command line with the lint, format and type checks that the project's CI or setup docs require, joined with &&, each in the form that only reports and changes no file, for example \`npx eslint . && npx tsc --noEmit\`; it runs with every full test run, the user confirms it, and a run is not ready while it fails; leave the line out when the project has no such check, and put no test run in it), test_related_command (the same runner narrowed to the changed code, with {files} for the changed files or {tests} for the test files that use them, when the runner supports it: for example \`npx vitest related --run {files}\`, \`npx jest --findRelatedTests {files}\`, \`pytest {tests}\`, \`node --test {tests}\`; otherwise empty, and every run is the full suite), full_suite_paths (empty unless the readers found shared code whose change should always run the full suite: comma-separated globs), volatile_paths (empty unless the readers found tracked files that tests or the running app rewrite on every run, such as a test-timing file or a local database: comma-separated globs). When the cards change more than one git repository under this folder, each repository other than this folder's own gets its commands with its folder after an @: \`test_command@<folder>\` (required), and \`setup@<folder>\`, \`check_command@<folder>\`, \`test_related_command@<folder>\` and \`volatile_paths@<folder>\` when it needs them; card paths stay plain paths from this folder
 - Feature description and goal
 - Goal / success criteria, in verifiable terms, each a list item that begins with its id: \`- G1. ...\`, \`- G2. ...\` (the tests cite these ids)
 - Files explored, as a table of path and why it matters
@@ -304,7 +289,7 @@ Produce the complete plan document as markdown, following this shape:
 - **Deviation justification** -- every place you propose departing from an existing pattern, with the current pattern, the alternative, and pros and cons for both. If there are none, write "None -- reuses existing patterns." Do not manufacture a deviation to look thorough; do not hide one to look tidy.
 - Open questions: return them in openQuestions, each with its class, and write no "Open questions" or "Decided by the agent" section yourself: the script writes both from your answer. ${HOLD_WORDS[2]}
 ${NEEDS_SHAPE}
-${CARDS_SHAPE}${REPOS_SHAPE}
+${CARDS_SHAPE}
 
 Two rules on content. Anchor every claim about the codebase in something a reader actually reported -- do not assert structure nobody observed. And leave the Tests section out entirely; it is written and confirmed separately, after this plan is.
 
@@ -472,13 +457,8 @@ planMarkdown = planMarkdown.replace(/^(﻿?---[ \t]*\r?\n)([\s\S]*?)(\r?\n---)/,
 
 const cards = parseCards(planMarkdown).map(({ name, title, paths }) => ({ name, title, paths }))
 const noPaths = cards.filter((c) => c.paths.length === 0).map((c) => c.name)
-// A path with a repository name the plan's header does not declare: the run refuses to start on it.
-const declaredRepos = ((/^repos:\s*(.*)$/m.exec(String(planMarkdown).split(/\r?\n---\r?\n/)[0] || '') || [])[1] || '').replace(/^\[|\]$/g, '').split(',').map((s) => s.split('=')[0].trim()).filter(Boolean)
-const undeclared = [...new Set(cards.flatMap((c) => c.paths.map((x) => (/^([A-Za-z0-9][A-Za-z0-9._-]*):(?![\\/])/.exec(x) || [])[1]).filter(Boolean)))].filter((n) => !declaredRepos.includes(n))
 const cardsNote =
-  undeclared.length > 0
-    ? `Card paths name ${undeclared.length === 1 ? 'a repository' : 'repositories'} the plan's header does not declare: ${undeclared.join(', ')}. Add ${undeclared.length === 1 ? 'it' : 'them'} to the header line \`repos: <name>=<folder>\`, or correct the paths, before the user sees the plan.`
-    : WANT_CARDS && cards.length === 0
+  WANT_CARDS && cards.length === 0
     ? 'The plan has no ## Cards section, and this tier builds cards. Add them with `experts.js card-add` before the user sees the plan: the cards are part of what the user confirms.'
     : noPaths.length > 0
       ? `These cards have no paths line: ${noPaths.join(', ')}. Give each its paths in the plan file before the user sees the plan.`

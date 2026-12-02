@@ -5,7 +5,7 @@
 // command works only in that folder on that branch. This file is the one reader of the two fields.
 //
 // The record is found from every checkout of the repository: a checkout whose `.ultimate-workflow/run/active.json` names a
-// run holds that run's record. In another repository of a plan the mark names the folder of the run as `main`. So each run
+// run holds that run's record. In another repository of the run the mark names the run folder as `main`. So each run
 // keeps its own record, and a command in another checkout finds it. With no active mark nothing is checked.
 //
 // A record that is broken or wrong stops the command. Nothing falls back to the folder of the shell.
@@ -118,7 +118,8 @@ function folderRefusal(cwd, { feature = '', plan = '' } = {}) {
       return refuse(`${why}. The run of ${mark.feature} is marked active, and no command guesses its folder. ${next}`);
     }
     if (!samePath(record.folder, here)) return refuse(`the run of ${mark.feature} works in the folder ${record.folder}, and this command runs in ${here}. Run it in the folder of the run`, { expected: record.folder, actual: here });
-    const now = gitOut(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    // A run folder that is no repository (a workspace of several) has no branch of its own: each worktree in it has.
+    const now = fs.existsSync(path.join(here, '.git')) ? gitOut(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : record.branch;
     if (now !== record.branch) {
       const on = now === 'HEAD' ? 'no branch (detached HEAD)' : `the branch ${now || 'that git cannot name'}`;
       return refuse(`the run of ${mark.feature} works on the branch ${record.branch}, and this folder is on ${on}. Check out ${record.branch}, then run the command again`, { expected: record.branch, actual: now });

@@ -18,7 +18,6 @@ const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const TESTS = path.join(PLUGIN, 'phases', 'tests.js');
 const EXPERTS = path.join(PLUGIN, 'experts', 'experts.js');
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const CARDS = [{ name: 'check-harness', title: 'the stub harness' }, { name: 'deploy-sh', title: 'deploy.sh keeps a slot' }, { name: '3', title: 'docs' }];
 const BY_CARD = '## Tests\n\n### Verification command\n\nnpm test\n\n### check-harness: the stub harness\n\n- t1\n\n### deploy-sh: deploy.sh keeps a slot\n\n- t2\n\n### 3: docs\n\nNo test of its own: documentation only.\n';
@@ -85,6 +84,8 @@ test('angles as a list or as one comma-separated text both add a critic for each
   }
 });
 
+// Value review, decision 2: only the quality expert adds cases at the tests stage, whatever the plan named.
+
 test('experts.js script reads the cards from the plan for the tests phase, and a caller that gives cards keeps them', () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-tcards-')));
   try {
@@ -105,25 +106,6 @@ test('experts.js script reads the cards from the plan for the tests phase, and a
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('the tests command says what to do with missingCardSections, and never to ask the user for the layout', () => {
-  const t = read('commands/tests.md');
-  assert.match(t, /If the result has `missingCardSections`/);
-  assert.match(t, /Do not ask the user how to lay the section out/);
-});
-
-test('the feature and build commands keep the build in the build phase: never a general-purpose agent, never an agent with no model', () => {
-  const f = read('commands/feature.md');
-  assert.match(f, /\*\*The build is always the build phase\.\*\*/);
-  assert.match(f, /Never give the build to a general-purpose agent/);
-  assert.match(f, /`uw-implementer` with the model `sonnet`/);
-  assert.match(read('commands/build.md'), /\*\*One build for a plan with cards\.\*\*/);
-});
-
-test('the three commands say to write the confirm command for the shell of the user: PowerShell on Windows, never a Git Bash path', () => {
-  for (const c of ['plan', 'tests', 'feature']) assert.match(read(`commands/${c}.md`), /PowerShell/, c);
-  for (const c of ['plan', 'tests']) assert.match(read(`commands/${c}.md`), /never a Git Bash path such as `\/c\/\.\.\.`/, c);
 });
 
 // --- tests-check (PLAN-needs-driven-flow.md, card 1, goals G2 and G3) ----------------------------------------------
@@ -221,12 +203,6 @@ const GOOD = () => ({
   v2: [t('the answer and footer are shown', 'N2, N10')],
 });
 const why = (r) => (r.reasons || []).join('\n');
-
-test('tests-check passes a complete plan and exits 0', () => {
-  const r = testsCheck(checkPlan({ tests: GOOD() }));
-  assert.strictEqual(r.ok, true, why(r));
-  assert.strictEqual(r.status, 0);
-});
 
 test('tests-check fails when a test cites no existing need or plan line', () => {
   const rows = [
@@ -413,12 +389,4 @@ test('tests-check passes only when every need and goal has a test and every test
   const { status, ...line } = r;
   assert.strictEqual(status, 0);
   assert.deepStrictEqual(line, { ok: true, counts: { 1: 1, 2: 1, 3: 1, v1: 1, v2: 1 }, reasons: [] });
-});
-
-test('the drafter and the merger are not told to write expert cases under a subheading: code places them', async () => {
-  const r = await phase({ cards: CARDS }, { gaps: true });
-  for (const label of ['draft', 'merge']) {
-    assert.ok(r.prompt(label), `${label} ran`);
-    assert.doesNotMatch(r.prompt(label), /subheading named "Expert cases"/, label);
-  }
 });

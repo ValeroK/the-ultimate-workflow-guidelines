@@ -58,32 +58,10 @@ Run the tests the change needs: while iterating, only the tests related to the c
 
 - **Skip** -- typos and formatting, single-line fixes with an obvious cause, pure-doc edits, trivial renames with no behavioural change. Just make the change.
 - **Light** -- a small, clear change of a few files with no new module, contract, schema or external service: plan without experts, tests, build, experts check.
-- **Full** -- everything else, and any PRD or new project: plan with experts, tests, build per card, review, experts check, harvest. A PRD runs the bootstrap first, then the full tier once per roadmap milestone.
+- **Full** -- everything else, and any PRD or new project: plan with experts, tests, build per card, review (its record is what the commit needs), harvest. A PRD runs the bootstrap first, then the full tier once per roadmap milestone.
 
 When in doubt, take the bigger tier.
 
 ## Where things live
 
-Each row below also ships as an on-demand rule (`rules/uw-*.mdc`, `alwaysApply: false`) that Cursor selects on its own — that is Cursor's retrieval mechanism, and it is why these topicals are reachable here at all. If one fires, follow it. If none does, read `memory.md` and open whatever its **Read when** cues match:
-
-| Read when | File |
-|---|---|
-| Deciding what belongs in always-on context; editing `AGENTS.md` | `memory/context-boundary.md` |
-| Touching `hooks/**`, adapters, `status.js`; adding a host | `memory/hooks-and-gates.md` |
-| Touching `phases/*.js` or `agents/uw-*.md` | `memory/workflows-authoring.md` |
-| Editing `SKILL.md`, `rules/*.mdc`, `references/`, `agents/` | `memory/mirrors.md` |
-| Marketplace sources, `/add-plugin`, release ZIP, empty Cursor install | `memory/cursor-install.md` |
-| A feature has landed and its lessons need a home | `skills/the-ultimate-workflow-guidelines/references/memory-protocol.md` |
-
-## Hard constraints
-
-- **No `package.json`, no build step, no dependency.** The one-command, no-install path across five host apps is the criterion that decided this architecture.
-- **No emojis in code.** They break Windows terminals and corrupt pipelines. Prose and docs are fine.
-- **Verify with `node --test ".cursor-plugin/ultimate-workflow/hooks/**/*.test.js" "evals/**/*.test.js" mirrors.test.js`.** Quoted, so Node expands the globs rather than the shell. `mirrors.test.js` sits at the repo root and neither glob reaches it, so the shorter form skips the mirror-drift check entirely and goes green locally while CI goes red.
-
-## Gotchas
-
-> Defensive one-liners with no topical cue. Subsystem warnings live in the `memory/` topicals above.
-- **Don't do backslash string surgery through `node -e` or a heredoc.** The pipeline collapses a doubled backslash before Node sees it, so a replacement meant to emit `C:\\Users` emits `C:\Users` — invalid inside a JSON string. It has corrupted a test file, a regex, and a directory of fixtures, each time silently until something downstream failed to parse.
-- **Don't assert on `stderr` from `execFileSync`.** It returns stdout alone and forwards the child's stderr to the parent's, so `result.stderr` is `undefined` and every stderr assertion passes vacuously. Use `spawnSync`, which captures both.
-- **Don't run `node --test <dir>`.** Node resolves a directory argument as a module path, not a search root. Use the quoted glob above.
+Read the project's `memory.md`, when it has one, and open whatever its **Read when** cues match. When a feature has landed and its lessons need a home, follow `skills/the-ultimate-workflow-guidelines/references/memory-protocol.md`.

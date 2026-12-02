@@ -35,10 +35,3 @@ test('resume: the resume object is built by one pure function from the flags and
   // ... and when the plan has no parked field the branch is the computed one.
   assert.strictEqual(rules.resumeObject({ flag: { card: 'b', reason: 'no' }, held: { name: 'b', decision: 'd' }, feature: 'f' }).heldBranch, 'uw/parked/f/b');
 });
-
-test('resume: --resume-card and --resume-reason only name the card and the reason, and deleting parked.md changes nothing the resume decides', () => {
-  const a = rules.resumeObject({ flag: { card: 'B', reason: 'r' }, held: { name: 'b', parked: { branch: 'x' } }, back: { testFiles: [] }, feature: 'f' });
-  assert.strictEqual(a.card, 'B', 'the card as the user named it, matched to the plan case-insensitively by the caller');
-  const src = require('node:fs').readFileSync(path.join(PLUGIN, 'lib', 'run-rules.js'), 'utf8');
-  assert.ok(!/parked\.md/.test(src.slice(src.indexOf('function resumeObject'))), 'the resume form reads no parked.md');
-});

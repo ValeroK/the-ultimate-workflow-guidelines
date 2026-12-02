@@ -55,16 +55,15 @@ const RESUME = [...START, '--resume'];
  * `origin` the main checkout. `demo` adds a second repository. With `start`, the first run-start has run there.
  */
 function runFolder({ files = {}, front = {}, cards = CARDS, demo = null, start = true, extra = '' } = {}) {
-  const both = { ...FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node suite.js' } : {}), ...front };
-  const all = demo && !cards.some((c) => c.paths.some((p) => p.startsWith('demo:'))) ? [...cards, card('d', ['demo:src/d.js'])] : cards;
+  const both = { ...FRONT, ...(demo ? { 'test_command@demo': 'node suite.js' } : {}), ...front };
+  const all = demo && !cards.some((c) => c.paths.some((p) => p.startsWith('demo:'))) ? [...cards, card('d', ['demo/src/d.js'])] : cards;
   const world = h.createWorld({ files: { 'suite.js': SUITE, 'setup.js': SETUP, 'src/a.js': source(1), 'src/b.js': source(1), ...files } });
   if (demo) world.addRepo('demo', { 'suite.js': SUITE, 'src/d.js': source(1), ...demo });
   world.main.write(world.planFile, h.planText({ front: both, cards: all, extra }));
   world.confirm();
   world.main.commit('the confirmed plan');
-  const origin = world.main;
-  const made = succeeds(world, ['run-worktree', '--plan', 'PLAN-f.md', '--feature', 'f']);
-  world.moveTo(made.folder);
+  world.enterRunFolder();
+  const origin = world.user.main;
   const s = { world, origin, main: world.main, demo: world.repos.demo };
   if (start) s.started = succeeds(world, START);
   return s;
@@ -154,29 +153,23 @@ function makeWork(repo, tag) {
   return { present: Object.fromEntries(present.map((f) => [f, fs.readFileSync(path.join(repo.dir, f))])), gone: ['src/gone.js', 'src/old.js'] };
 }
 
-test('rule 7: a restart never moves the uncommitted work of another repository', () => {
-  // The second repository is on the run branch and the record names it: it is still the user's own checkout.
-  for (const mainDirty of [false, true]) {
-    const s = runFolder({ files: DIRTY_FILES, demo: DIRTY_FILES });
-    makeWork(s.demo, 'demo');
-    if (mainDirty) s.main.write('src/a.js', source(2));
-    assert.strictEqual(s.demo.branch(), 'uw/run/f');
-    const r = refusedUnchanged(s, { needs: 'uncommitted', reason: [/demo:src\/mod\.js/, /demo:src\/new\.js/, /not a folder that the run made/], label: `main dirty: ${mainDirty}` });
-    assert.ok(r.files.includes('demo:src/mod.js'), JSON.stringify(r));
-    assert.deepStrictEqual([savedBranches(s.main), savedBranches(s.demo)], [[], []]);
-  }
-  // A linked worktree that the user made is not one the run made.
-  const s = runFolder({ demo: {}, start: false });
-  const theirs = path.join(s.world.root, 'demo-theirs');
-  s.demo.git('worktree', 'add', '-q', '-b', 'uw/run/f', theirs);
-  s.main.write('PLAN-f.md', s.main.read('PLAN-f.md').replace('demo=../demo', 'demo=../demo-theirs'));
-  s.world.confirm();
-  succeeds(s.world, START);
-  fs.writeFileSync(path.join(theirs, 'src', 'd.js'), source('"mine"'));
-  const r = s.world.cli(RESUME);
-  assert.deepStrictEqual([r.status !== 0, r.json.ok, r.json.needs], [true, false, 'uncommitted'], said(r));
-  assert.match(r.json.reason, /demo:src\/d\.js/);
-  assert.strictEqual(fs.readFileSync(path.join(theirs, 'src', 'd.js'), 'utf8'), source('"mine"'));
+test('rule 7: a restart saves the work of each repository of the run folder on one side branch name, and the user\'s checkouts stay as they are', () => {
+  const s = runFolder({ files: DIRTY_FILES, demo: DIRTY_FILES });
+  const user = [s.world.user.main, s.world.user.repos.demo];
+  // The run folder lies under the user's checkout, and the nested repository is its own: neither is the checkout's state.
+  // The refs are shared with the worktrees of the run, so they are not compared.
+  const own = (repo) => ({ head: repo.head(), branch: repo.branch(), status: repo.status(), bytes: Object.fromEntries(Object.entries(treeBytes(repo.dir)).filter(([f]) => !/^(\.claude|demo)\//.test(f))) });
+  const before = user.map(own);
+  const work = makeWork(s.demo, 'demo');
+  s.main.write('src/a.js', source(2));
+  const done = succeeds(s.world, RESUME);
+  assert.strictEqual(done.saved.branch, 'uw/saved/f-1', JSON.stringify(done));
+  assert.ok(done.saved.files.includes('demo/src/mod.js') && done.saved.files.includes('src/a.js'), JSON.stringify(done.saved));
+  for (const [file, bytes] of Object.entries(work.present)) assert.deepStrictEqual(blobAt(s, s.demo, 'uw/saved/f-1', file), bytes, file);
+  assert.strictEqual(blobAt(s, s.main, 'uw/saved/f-1', 'src/a.js').toString(), source(2));
+  assert.deepStrictEqual([dirt(s.main), dirt(s.demo)], [[], []]);
+  assert.deepStrictEqual(user.map(own), before, 'the user\'s own checkouts are not switched or written');
+  assert.deepStrictEqual(user.map((r) => r.branch()), ['main', 'main']);
 });
 
 test('rule 7: a restart saves the uncommitted work of the run folder to a side branch, names it and goes on', () => {
@@ -283,20 +276,11 @@ test('rule 7: a folder not proven to be the run\'s own stops and changes nothing
   bare.main.write('mine.txt', 'mine\n');
   refusedUnchanged(bare, { needs: 'uncommitted', reason: /mine\.txt/, label: 'no run record' });
 
-  // A second repository that the record does not name.
-  const two = runFolder({ demo: {} });
-  const record = JSON.parse(two.main.read('.ultimate-workflow/run/f/run.json'));
-  delete record.repos;
-  two.main.write('.ultimate-workflow/run/f/run.json', JSON.stringify(record));
-  two.demo.write('src/d.js', source('"mine"'));
-  two.main.write('src/a.js', source('"mine"'));
-  refusedUnchanged(two, { needs: 'uncommitted', reason: /demo:src\/d\.js/, label: 'a repository with no record' });
-
-  // A second repository that is on another branch: its work is not the run's.
+  // A second repository of the run folder that is on another branch: its work is not the run's.
   const away = runFolder({ demo: {} });
-  away.demo.git('switch', '-q', 'main');
+  away.demo.git('switch', '-q', '-c', 'elsewhere');
   away.demo.write('src/d.js', source('"mine"'));
-  refusedUnchanged(away, { needs: 'uncommitted', reason: /demo:src\/d\.js/, label: 'a repository on another branch' });
+  refusedUnchanged(away, { needs: 'repos', reason: /repository demo: the folder .* is not on uw\/run\/f/, label: 'a repository on another branch' });
 });
 
 test('rule 7: an unsafe save stops and deletes nothing', () => {
@@ -569,46 +553,14 @@ test('rule 9: old test failures are recorded without a question and shown at the
   assert.deepStrictEqual(recordedNames(s.main), ['a second old failure', 'an old failure']);
 });
 
-test('rule 9: a failure that the plan names or the work must repair is not recorded', () => {
-  const names = ['adds two numbers', 'adds', 'subtracts', 'an old failure'];
-  const tests = '## Repairs\n\n- `adds two numbers` fails today, and the work repairs it\n- subtracts -- passes after card a';
+test('rule 9: every test that fails on the base tree is old, also one the plan names', () => {
+  const names = ['adds two numbers', 'an old failure'];
+  const tests = '## Repairs\n\n- \`adds two numbers\` fails today, and the work repairs it';
   const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names) }, extra: tests, start: false });
   const done = succeeds(s.world, START);
-  assert.deepStrictEqual(recordedNames(s.main), ['adds', 'an old failure']);
+  assert.deepStrictEqual(recordedNames(s.main), ['adds two numbers', 'an old failure']);
   assert.strictEqual(done.baseline.failures, 2);
-  const red = verify(s, '--full');
-  assert.notStrictEqual(red.status, 0, said(red));
-  assert.match(red.stdout, /- adds two numbers/);
-  assert.match(red.stdout, /- subtracts/);
-  s.main.write('test/old.test.js', suiteOf(names, ['adds', 'an old failure']));
-  assert.strictEqual(verify(s, '--full').status, 0, 'green when the named tests pass');
-});
-
-test('rule 9: a plan line that names a test as a known baseline failure does not excuse it', () => {
-  const names = ['adds two numbers', 'an old failure'];
-  const tests = '## Baseline\n\n- The known baseline failure is `an old failure`; it must stay failing.\n- Gate: `node --test --deselect an old failure` exits 0.\n- `adds two numbers` fails today, and the work repairs it';
-  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names) }, extra: tests, start: false });
-  succeeds(s.world, START);
-  assert.deepStrictEqual(recordedNames(s.main), ['an old failure']);
-  assert.deepStrictEqual(baselineOf(s.main).excluded, ['adds two numbers']);
-});
-
-test('rule 9: a plan line that asks to repair an old failing test still excludes it', () => {
-  const names = ['subtracts', 'an old failure', 'divides'];
-  const tests = '## Repairs\n\n- Card a repairs the old failing test `subtracts`.\n- The known failure `divides` must pass after card a.\n- `an old failure` is a known failure and stays failing.';
-  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names) }, extra: tests, start: false });
-  succeeds(s.world, START);
-  assert.deepStrictEqual(recordedNames(s.main), ['an old failure']);
-  assert.deepStrictEqual(baselineOf(s.main).excluded.sort(), ['divides', 'subtracts']);
-});
-
-test('rule 9: a deselect gate, or a known failure on a line about fixtures, does not exclude the test', () => {
-  const names = ['adds', 'an old failure', 'a seeded failure'];
-  const tests = '## Gates\n\n- Gate: node --test --deselect \'an old failure\' exits 0.\n- `a seeded failure` is a known failure; its fixture uses a fixed seed.';
-  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names) }, extra: tests, start: false });
-  succeeds(s.world, START);
-  assert.deepStrictEqual(recordedNames(s.main), ['a seeded failure', 'adds', 'an old failure']);
-  assert.strictEqual(baselineOf(s.main).excluded, undefined);
+  assert.strictEqual(verify(s, '--full').status, 0, 'they do not block');
 });
 
 test('records: an agent edit of baseline.json is restored, the report says so, and the excused list is the code\'s', () => {
@@ -639,15 +591,6 @@ test('records: an agent edit of check-baseline.json is restored', () => {
   assert.strictEqual(answer.json.ok, true, said(answer));
   assert.deepStrictEqual(JSON.parse(s.main.read(file)), true_);
   assert.match(reportNow(s), /an agent changed the record of old failures \(check-baseline\.json\); code restored it/);
-});
-
-test('rule 9: a deselect gate whose line says the test must pass does not exclude it', () => {
-  const names = ['adds', 'an old failure'];
-  const tests = "## Gates\n\n- Gate: --deselect 'an old failure' must pass.\n- Gate: `node --test --deselect an old failure` makes it pass: exits 0.";
-  const s = runFolder({ front: NODE, files: { 'test/old.test.js': suiteOf(names, ['an old failure']) }, extra: tests, start: false });
-  succeeds(s.world, START);
-  assert.deepStrictEqual(recordedNames(s.main), ['an old failure']);
-  assert.strictEqual(baselineOf(s.main).excluded, undefined);
 });
 
 /** The folder that holds the run's copy of the record ids, outside the work tree: the main checkout's git dir. */
@@ -808,7 +751,7 @@ const READER = (name, file) => `const test = require('node:test');\nconst assert
 /** A run whose card a committed a change that breaks the test `adds`, which its own tests do not cover. */
 function runWithBrokenCommit({ demo = false } = {}) {
   const files = { 'test/adds.test.js': READER('adds', '../src/b.js'), 'test/a.test.js': "require('node:test')('card a', () => {});\n" };
-  const s = runFolder({ front: { ...NODE, ...(demo ? { 'test_command@demo': 'node --test' } : {}) }, files, cards: demo ? [card('a', ['src/b.js', 'demo:src/d.js'])] : [card('a', ['src/b.js'])], ...(demo ? { demo: { 'test/adds.test.js': READER('adds in demo', '../src/d.js') } } : {}) });
+  const s = runFolder({ front: { ...NODE, ...(demo ? { 'test_command@demo': 'node --test' } : {}) }, files, cards: demo ? [card('a', ['src/b.js', 'demo/src/d.js'])] : [card('a', ['src/b.js'])], ...(demo ? { demo: { 'test/adds.test.js': READER('adds in demo', '../src/d.js') } } : {}) });
   s.main.write('src/b.js', source(2));
   s.main.write('.ultimate-workflow/run/targeted.txt', 'node --test test/a.test.js\n');
   const related = verify(s, '--targeted-file .ultimate-workflow/run/targeted.txt');
@@ -884,52 +827,6 @@ test('rule 9: a tree with changed source and no record excuses nothing', () => {
 });
 
 // ---- rule 14 ----------------------------------------------------------------------------------
-
-const assertTest = (value) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('a', () => assert.strictEqual(require('../src/a.js'), ${value}));\n`;
-
-/** What every prompt of a role that edits must say. */
-function assertRule14(prompt, what) {
-  assert.ok(prompt.includes(rowOf(14).agent), `${what}: not the words of rule 14\n${prompt}`);
-  assert.match(prompt, /Install only a dependency that the dependency files of the last commit list, or that the confirmed plan names/, what);
-  assert.match(prompt, /also one that this work added, run no install command that reads that file: report green false and name the package in decisions as major/, what);
-  assert.match(prompt, /create no link or copy to anything outside this working folder/, what);
-  assert.match(prompt, /When this is not enough .*report green false and say exactly what is missing/, what);
-  assert.match(prompt, /Report each repair: .*loop-note --feature f --card [A-Za-z0-9._-]+ --round \d+ --kind env --text/, what);
-  assert.doesNotMatch(prompt, /install nothing, download nothing/, what);
-}
-
-test('rule 14: each role that edits gets the new environment rule', async () => {
-  const SUITE_A = "const text = require('fs').readFileSync('src/a.js', 'utf8');\nif (process.argv.length === 2 && text.includes('= 2;') && !text.includes('final')) { console.log('not ok 1 - the full run'); process.exit(1); }\n";
-  const world = h.createWorld({ files: { 'suite.js': SUITE_A, 'src/a.js': source(1) }, plan: h.planText({ front: { test_command: 'node suite.js', test_related_command: 'node suite.js {files}' }, cards: [card('a')] }) });
-  let fixes = 0;
-  const models = h.standardModels({
-    cards: { a: { tests: { 'test/a.test.js': assertTest(3) }, code: { 'src/a.js': source(2) } } },
-    findings: { correctness: [{ file: 'src/a.js', line: 1, what: 'the value is bare', howItFails: 'a reader cannot tell', confidence: 'medium' }] },
-    fix: (agent) => agent.edit({ 'src/a.js': /^full-suite/.test(agent.label) ? `${source(2)}// final\n` : `${source(2)}// ${(fixes += 1)}\n` }),
-    override: (agent) => {
-      if (agent.who === 'a' && agent.role === 'attempt-1') {
-        agent.edit({ 'src/a.js': source(2) });
-        return { green: false, filesChanged: ['src/a.js'], summary: 'red', failureOutput: 'not ok 1 - a' };
-      }
-      if (agent.who === 'a' && agent.role === 'diagnose-1') return { cause: 'the test asks for 3', signature: 'a-value', suggestedFix: 'correct the test', confidence: 'high', kind: 'test-correction', testMayBeWrong: true, wrongTests: [{ test: 'test/a.test.js::a', why: 'it asks for 3', planReference: 'PLAN-f.md: card a works' }] };
-      if (agent.who === 'a' && agent.role === 'correct-tests') {
-        agent.edit({ 'test/a.test.js': assertTest(2) });
-        return { changed: true, tests: [{ test: 'test/a.test.js::a', verdict: 'corrected' }], summary: 'the test asserts 2' };
-      }
-      if (/^full-suite.*:diagnose$/.test(agent.label)) return { cause: 'the last line is not there', signature: 'full', suggestedFix: 'add it', confidence: 'high', kind: 'fix' };
-      return undefined;
-    },
-  });
-  const done = await world.run(world.start(), models);
-  for (const [what, label] of [['test writer', /^a:write-tests$/], ['test correction', /^a:correct-tests$/], ['code round', /^a:attempt-1$/], ['review fix', /^review-fix:1$/], ['full-suite fix', /^full-suite.*:fix-1$/]]) {
-    const call = done.calls.find((c) => label.test(c.label));
-    assert.ok(call, `no prompt of ${what}: ${done.labels().join(' ')}`);
-    assertRule14(call.prompt, what);
-  }
-  const diagnose = done.calls.find((c) => c.label === 'a:diagnose-1').prompt;
-  assert.doesNotMatch(diagnose, /The run stops on env/);
-  assert.match(diagnose, /the next round may install the listed dependencies of the project inside the folder of the run/);
-});
 
 const NEEDS_DEP = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('a', () => assert.strictEqual(require('../src/a.js'), 2));\n";
 const WITH_DEP = "module.exports = require('listed-dep');\n";

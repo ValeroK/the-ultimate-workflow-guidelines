@@ -35,16 +35,16 @@ updated: 2026-11-26
 | 3 | The plan structure check keeps all its rules. It runs before the user sees the plan, and the agent repairs the plan. |
 | 4 | Code confirms the tests. Only a big question goes to the user. |
 | 5 | No size check of plan claims. A test covers a size goal. The agent repairs missing build input. |
-| 6 | Setup questions stay: the main repository, replacing a plan file, each bootstrap document. |
+| 6 | Setup questions stay: replacing a plan file, each bootstrap document. |
 | 33 | The plan can name a check command (`check_command:`: lint, format, types). The user confirms it as a command the run executes. Code runs it with each full test run, and a full run counts only when it ran this command (rule 28). In a run, a failure goes to the repair of the full run, and the run is never ready while it fails. By hand it is a warning (rule 28). A command that failed before the work is recorded and does not block; the report says that its new errors are not seen. A command that cannot run stops the start of the run. |
 
 ## Start of a run
 
 | # | Rule |
 |---|---|
-| 7 | Stop when the user's work is at risk or the run cannot work (wrong folder or branch, uncommitted files at a first start, another active run, a folder link into another checkout, unsafe restore of parked work, no git author, old git, failed setup command). On a restart, save uncommitted changes of the run's own folder to a side branch, name it, and go on. Stop when the folder is not proven to be the run's own, or the save is not safe. Delete nothing. |
+| 7 | Stop when the user's work is at risk or the run cannot work (wrong folder or branch, a session folder that does not hold every repository the cards use, uncommitted files in the run folder at a first start, another active run, a folder link into another checkout, unsafe restore of parked work, no git author, old git, failed setup command). Uncommitted files in the user's own checkouts do not stop a run: the run never switches them. On a restart, save uncommitted changes of the run's own folder to a side branch, name it, and go on. Stop when the folder is not proven to be the run's own, or the save is not safe. Delete nothing. |
 | 8 | Ask for a new confirmation only when goals, needs or a command the run executes change, or for a big question. Code confirms changed tests again. The report lists other plan changes. The structure check still runs. |
-| 9 | Record old test failures automatically and show them at the top of the report, in a run and by hand. Do not record a test that the plan names or that the work must repair. Stop only when tests cannot run or failures have no names. |
+| 9 | Tests that fail on each repository's base at run start are old: code records them, shows them at the top of the report and they do not block; stop only when tests cannot run or failures have no names. |
 
 ## Each card
 
@@ -62,7 +62,7 @@ updated: 2026-11-26
 | 19 | Stop for a new external host that the plan does not name. |
 | 20 | A deletion or rename stops only for a migration or a sensitive file of rule 17, when no plan line asks for it. Others are notes. |
 | 21 | A choice that the agent marks major stops the card. The agent can mark any choice. Its instructions must not give a note as an example of major. **With rule 13:** a major change of the behaviour, the flow or the goals is marked major, also when a test dispute led to it. A choice only about a test is not. |
-| -- | A function or an exported name that the work adds, changes, removes or renames is a note. |
+| -- | An exported or public name that the work adds, changes, removes or renames is a note. |
 | 22 | Two cards in a row with the same real cause stop the run. For red tests, the same cause is the same list of failing test names. Never compare only the start of a message. |
 | 23 | A card waits for the cards it depends on. |
 | 24 | Run commit: when only the test result is out of date, run the tests again and retry one time. A failed test, a second file change, a wrong branch, a git refusal and mixed old edits stop the card. |
@@ -80,7 +80,7 @@ updated: 2026-11-26
 | # | Rule |
 |---|---|
 | 28 | One check decides whether a full test run covers the changes. It counts only a passing run of the plan's test command, and of its check command when it has one, on the same tree. By hand, a missing or old full test result is a warning. Run commits still need tests (rule 24). By an explicit instruction the user may override the check for one tree, for a commit by hand only; the override is recorded and the commit check says so. A run never counts an override: it needs a passing full run, and its report notes an override it found. |
-| 29 | By hand, a commit needs an expert review of the exact changes. |
+| 29 | By hand, a commit needs an expert review of the exact changes when an expert's selector (`review-when`) names them. A change that no selector names needs none. A final review always has security. |
 | 30 | Only a finding with high confidence and high severity blocks. The agent can repair it without a question; it asks only to leave it open. It repairs or lists the others. |
 | 31 | The memory check never stops. Rebuild an old index, in a run and by hand. Warn about what cannot be repaired. |
 | 32 | Keep these questions: "do you want a plan?" for a feature, approval of harvest proposals, commit only when the user asks. |
@@ -99,7 +99,7 @@ Rules 11, 12 and 13 together let a build weaken a test until it passes. The repo
 - **Rule 30:** when only confirmed findings keep a run from recording its review, the run saves the review. A resume on the same committed work records the saved review again, so that a dismissal still matches its finding, and asks no reviewer and starts no fix. A new commit makes the resume review again. A review with a finding that got no verdict is not saved.
 - **Rules 16 to 19:** code knows only common data removal forms; a security setting by its file name and format, not one inside program code; environment reads in JavaScript and Python only; a host only in an `http` or `https` URL. It does not read test files or volatile files for variables and hosts.
 - **Rule 22:** a card that stopped on red tests is compared by its list of failing names only; with unreadable names it matches no card. Any other park is compared by its whole reason without punctuation. Numbers stay, and only a hash (7 or more of 0-9a-f, with a letter) is taken out. So two reasons with one real cause and another time, round or line number count as different.
-- **Run folder:** in Claude Code a plan of one repository runs under `.claude/worktrees/` of the main checkout. A tool that looks in parent folders (Node package lookup, some lint and type settings) can then read files or installed packages of the main checkout, so a missing `setup:` step may not show. A tool of the main checkout that reads hidden folders can see the run's files. Delete a finished run folder with `git worktree remove`. A run can also work in the folder of the plan on its new branch, when the user chooses it at the first start: then `run-start` switches that folder to `uw/run/<feature>`, a stop can leave it there, and a resume with uncommitted work there stops. Code sees uncommitted files and an active run, not another agent that left no record: the user decides.
+- **Run folder:** a run always works in its run folder `<session folder>/.claude/worktrees/uw-<feature>`, which mirrors the session folder: one worktree for each repository the cards use, at the same place. The root repository's `info/exclude` names the nested repository folders. A tool that looks in parent folders (Node package lookup, some lint and type settings) can then read files or installed packages of the session folder, so a missing `setup:` step may not show. A tool of the main checkout that reads hidden folders can see the run's files. Delete a finished run folder with `git worktree remove`.
 - **Rule 33:** a check has no failure names. So an old failing check excuses the whole command, and a repeat is counted as unreadable under rule 11. `check --range` reads the expert review only: it runs no check and no test. With a check command in the plan, a test command that you type directly records no passing full run: run `verify.js --full`. A run start tries the check command also when it keeps the record of the old tests.
 - **Rules 28 to 31:** a commit by hand is not checked when no plan is open, or several are open and none is chosen. The hook does not see every commit that a script builds at run time.
 - **Rule 28:** only the main session runs the override (`verify.js --override --reason "<the user's words>"`), on the user's explicit instruction, and it refuses while a run is active in the folder. A run never counts an override. Code cannot tell who typed the command, so by hand an agent that sets out to cheat can still run it or write its record.

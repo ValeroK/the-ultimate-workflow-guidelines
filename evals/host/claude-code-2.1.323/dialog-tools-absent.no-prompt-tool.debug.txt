@@ -1,0 +1,4 @@
+2026-12-01T18:47:15.840Z [DEBUG] session.start: raised (surface none, not interactive)
+2026-12-01T18:47:15.937Z [DEBUG] [session-notices] advertise=false mode=auto flag=true(disk) pollChannel=false ownEventsOnly=false remote=false remoteEnv=false nonInteractive=true
+2026-12-01T18:48:00.426Z [DEBUG] [session-notices] advertise=false mode=auto flag=true(payload) pollChannel=false ownEventsOnly=false remote=false remoteEnv=false nonInteractive=true
+2026-12-01T18:48:06.261Z [DEBUG] ToolSearchTool: select failed — none found: AskUserQuestion, EnterPlanMode, ExitPlanMode

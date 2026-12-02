@@ -44,7 +44,7 @@ const ONE_LINE = /holds one command line/;
 function commands(front = {}) {
   const world = h.createWorld({ files: FILES });
   const demo = world.addRepo('demo', DEMO);
-  world.main.write(world.planFile, h.planText({ front: { test_command: 'node mark.js suite', repos: 'demo=../demo', 'test_command@demo': 'node mark.js demo-suite', ...front }, cards: [{ name: 'a', paths: ['src/a.js'] }] }));
+  world.main.write(world.planFile, h.planText({ front: { test_command: 'node mark.js suite', 'test_command@demo': 'node mark.js demo-suite', ...front }, cards: [{ name: 'a', paths: ['src/a.js', 'demo/src/d.js'] }] }));
   world.main.commit('the plan');
   return { world, main: world.main, demo };
 }
@@ -162,13 +162,13 @@ test('a targeted command that fails exits with its code, prints ok false and rec
 function session({ front, cards }) {
   const world = h.createWorld({ files: FILES });
   const demo = world.addRepo('demo', DEMO);
-  world.main.write(world.planFile, h.planText({ front: { test_command: 'node --test', repos: 'demo=../demo', 'test_command@demo': 'node --test', ...front }, cards }));
+  world.main.write(world.planFile, h.planText({ front: { test_command: 'node --test', 'test_command@demo': 'node --test', ...front }, cards }));
   world.confirm();
   world.main.commit('the confirmed plan');
   return { world, main: world.main, demo };
 }
-const DEMO_CARD = { name: 'd', paths: ['demo:src/d.js', 'demo:test/d2.test.js'] };
-const DEMO_WORK = { tests: { 'demo:test/d2.test.js': testOf('d', 2) }, code: { 'demo:src/d.js': source(2) } };
+const DEMO_CARD = { name: 'd', paths: ['demo/src/d.js', 'demo/test/d2.test.js'] };
+const DEMO_WORK = { tests: { 'demo/test/d2.test.js': testOf('d', 2) }, code: { 'demo/src/d.js': source(2) } };
 const MAIN_CARD = { name: 'a', paths: ['src/a.js', 'test/a2.test.js'] };
 const MAIN_WORK = { tests: { 'test/a2.test.js': testOf('a', 2) }, code: { 'src/a.js': source(2) } };
 const promptOf = (done, label) => {
@@ -232,7 +232,7 @@ test('a repository with no related command gets the targeted rule, although the 
 });
 
 test('a card of two repositories is given for each one the command that fits it', async () => {
-  const both = { name: 'b', paths: ['src/a.js', 'test/a2.test.js', 'demo:src/d.js', 'demo:test/d2.test.js'] };
+  const both = { name: 'b', paths: ['src/a.js', 'test/a2.test.js', 'demo/src/d.js', 'demo/test/d2.test.js'] };
   const s = session({ front: { test_related_command: REL_COMMAND }, cards: [both] });
   const done = await s.world.run(s.world.start(), h.standardModels({
     cards: { b: { tests: { ...MAIN_WORK.tests, ...DEMO_WORK.tests } } },
@@ -255,15 +255,15 @@ test('a card of two repositories is given for each one the command that fits it'
 });
 
 test('a card of a second repository proves a passing verify test with its targeted command and is committed', async () => {
-  const s = session({ front: {}, cards: [{ name: 'v1', paths: ['demo:test/v.test.js'] }] });
+  const s = session({ front: {}, cards: [{ name: 'v1', paths: ['demo/test/v.test.js'] }] });
   const done = await s.world.run(s.world.start(), h.standardModels({
     override: (agent) => {
       assert.notStrictEqual(agent.label, 'v1:attempt-1', 'a code round started for a verify card whose tests pass: nothing confirmed them with one command');
       if (agent.label !== 'v1:write-tests') return undefined;
-      const written = agent.edit({ 'demo:test/v.test.js': testOf('d', 1) });
+      const written = agent.edit({ 'demo/test/v.test.js': testOf('d', 1) });
       const run = agent.sh('node --test test/v.test.js', { cwd: s.demo.dir });
       assert.strictEqual(run.status, 0, said(run));
-      return { filesWritten: written, testsFailAsExpected: false, unexpectedlyPassing: ['demo:test/v.test.js::d is 1'], targetedCommand: run.command, testCommand: 'node --test', summary: 'they pass' };
+      return { filesWritten: written, testsFailAsExpected: false, unexpectedlyPassing: ['demo/test/v.test.js::d is 1'], targetedCommand: run.command, testCommand: 'node --test', summary: 'they pass' };
     },
   }));
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);

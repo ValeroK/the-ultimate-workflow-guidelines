@@ -92,7 +92,7 @@ You can still run them one at a time; `/ultimate-workflow:feature` is just the f
 
 For the Full tier on Claude Code, `/feature` runs **unattended** (there is no separate command): after the plan is confirmed it builds every card in one background run. Each card is tested, implemented and committed to the `uw/run/<feature>` branch, or parked on `uw/parked/<feature>/<card>` with its diagnosis. A card stops for you only for a risk you must decide, such as a new dependency or a new external host that the plan does not name. Then the experts review the whole run once, the findings are fixed, the full suite runs, and the lessons are committed to `uw/harvest/<feature>` (the review and the harvest wait while a card is held). You get one report with each note, warning and flag, and merge the branch yourself; nothing is pushed.
 
-Three more commands sit outside the loop. **`/ultimate-workflow:experts`** is the quick expert check before a commit: it asks again which experts apply to the real diff, runs them and records the evidence. **`/ultimate-workflow:expert-attribution`** reports, from that evidence, which skills each expert had at each stage and where its findings say they came from (a skill, its reference, or the model's own knowledge), with any citation that does not check out. **`/ultimate-workflow:value`** reports, from the value ledger every phase appends to (`.ultimate-workflow/ledger.jsonl`), what the workflow cost per phase and what the experts and skills contributed: catches by stage and origin, the experts' confirmed unique catches and their precision, skill citation rates and skills never cited, and the workarounds sessions needed. **`/handoff`** writes a handoff document when a session ends with work still in flight, so the next agent inherits the state that hasn't landed in any committed file yet. You run it; it is never invoked on your behalf.
+Three more commands sit outside the loop. **`/ultimate-workflow:experts`** is the quick re-review after a change made since the review: it asks again which experts apply to the real diff, runs again only the experts that had findings, on the files changed since, and records the evidence. Right after a review it is not needed. **`/ultimate-workflow:expert-attribution`** reports, from that evidence, which skills each expert had at each stage and where its findings say they came from (a skill, its reference, or the model's own knowledge), with any citation that does not check out. **`/ultimate-workflow:value`** reports, from the value ledger every phase appends to (`.ultimate-workflow/ledger.jsonl`), what the workflow cost per phase and what the experts and skills contributed: catches by stage and origin, the experts' confirmed unique catches and their precision, skill citation rates and skills never cited, and the workarounds sessions needed. **`/handoff`** writes a handoff document when a session ends with work still in flight, so the next agent inherits the state that hasn't landed in any committed file yet. You run it; it is never invoked on your behalf.
 
 ## Domain experts
 
@@ -106,16 +106,16 @@ A **domain expert** is an agent with a vetted checklist for one domain. Unlike a
            each expert chosen adds constraints, risks and questions to the plan
            YOU confirm the plan, expert input included (larger work)
               |
- /tests    the same experts, plus quality (it always joins), add the test cases
-           their domain needs
+ /tests    the quality expert adds the test cases the plan needs
            code confirms the tests; you get only big questions
               |
  /build    the implementer treats the expert input as requirements, and gets the
            developer and quality briefs on every build (how to write, never what to
            build), with the shared skills the plan's files call for
               |
- commit    with the gates on, refused until /ultimate-workflow:experts has run:
-             the question is asked again against the real diff (it can only ADD experts)
+ commit    with the gates on, refused until a review of these exact changes is on record
+           (/ultimate-workflow:review, or /ultimate-workflow:experts after a later fix):
+             code picks the experts from the changed files alone
              each expert reviews the diff, and checks it against what it required in the plan
              a high-confidence, high-severity finding blocks until repaired, or YOU dismiss it
              any change after the review makes the evidence stale, so it runs again
@@ -123,7 +123,7 @@ A **domain expert** is an agent with a vetted checklist for one domain. Unlike a
 
 What you see: ask for an order lookup route and the plan comes back with a security section that says, for example, "support staff are not let through, as the invoice route does, because an order carries a shipping address; the refusal body must be a fixed string". Ask for a button colour and no expert is involved. If the code later copies the invoice route's admin bypass, the review names it as a requirement the code does not honour, and a blocking finding of that kind keeps the commit refused until it is repaired or you say to leave it open.
 
-**What is code and what is a model.** Code decides which experts exist (it scans the agents folder), that the answer can only add, that an expert actually ran, that the evidence matches the code being committed, and whether the commit is allowed. A model decides which experts apply, what they advise, and what the review finds. The gate guarantees the question is asked and answered. It cannot guarantee the answer is right.
+**What is code and what is a model.** Code decides which experts exist (it scans the agents folder), which experts review a diff (from its files), that an expert actually ran, that the evidence matches the code being committed, and whether the commit is allowed. A model decides which experts give input to the plan, what they advise, and what the review finds. The gate guarantees the question is asked and answered. It cannot guarantee the answer is right.
 
 **Adding an expert** is one agent file, one reference file per stage it joins, and an examples file. Nothing else is edited: no registry, no router, no workflow. The step-by-step playbook is **[docs/expert-playbook.md](docs/expert-playbook.md)** and the recipe for the mechanics is **[docs/adding-an-expert.md](docs/adding-an-expert.md)**, and it is tested by following it mechanically. What a good expert looks like, and how to vet one before you trust it, is **[docs/what-a-good-expert-looks-like.md](docs/what-a-good-expert-looks-like.md)**. Nine experts ship: `architect` (how services, queues, data stores and AWS resources fit together, and the alarms on them), `softarch` (module boundaries and dependency direction), `developer` (craft in new production code, telemetry in code, and what a web page loads first), `devops` (infrastructure code, pipelines, containers and releases: what a change replaces or destroys, and whether it can be repeated and undone), `quality` (whether tests, evals and gates can fail), `security` (which also audits dependencies with a script that checks real advisories instead of guessing, and follows where personal data goes), `frontend` (accessibility, layout on real data, the web on phones, tablets and desktops, motion), `genai` (model calls, agent loops and tools, retrieval, Bedrock and AgentCore) and `data` (schema changes and stores; today, whether a deletion reaches every copy). The list of experts, and of the skills each one uses, is in [docs/expert-catalogue.md](docs/expert-catalogue.md).
 

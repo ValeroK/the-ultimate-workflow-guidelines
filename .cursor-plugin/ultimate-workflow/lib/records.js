@@ -34,9 +34,9 @@ function save(dir) {
   return out;
 }
 
-/** The records of the main folder and of each other repository, for run.json. */
+/** The records of the main folder (none when it is no repository) and of each other repository, for run.json. */
 function saveAll(main, others) {
-  return { '': save(main), ...Object.fromEntries(others.map((o) => [o.name, save(o.dir)])) };
+  return { ...(main ? { '': save(main) } : {}), ...Object.fromEntries(others.map((o) => [o.name, save(o.dir)])) };
 }
 
 /** Where the ids are also kept: the main checkout's git dir, which the run's folder (a linked worktree) shares and no agent edits as a work file. */

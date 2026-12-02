@@ -161,15 +161,6 @@ test('bad invocations exit 2 with a reason', () => {
   assert.strictEqual(unknown.status, 2);
 });
 
-test('the tool says in its own header what it does not do, and the vetting guide points at it', () => {
-  const src = fs.readFileSync(REPLAY, 'utf8');
-  assert.match(src, /does not call a model/);
-  assert.match(src, /how the prompts and the script behave with a real model/);
-  const guide = fs.readFileSync(path.join(ROOT, 'docs', 'what-a-good-expert-looks-like.md'), 'utf8');
-  assert.ok(guide.includes('`evals/experts/manual/replay.js`'));
-  assert.doesNotMatch(guide, /is not committed/);
-});
-
 test('a script that neither finishes nor asks for anything is called stuck, not waited on forever', () => {
   const s = setup(planArgs());
   // A copy of the plugin whose plan workflow awaits a promise that never settles.

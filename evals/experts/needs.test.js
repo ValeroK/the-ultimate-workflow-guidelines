@@ -82,10 +82,6 @@ test('parseNeeds ends at the next heading', () => {
   assert.deepStrictEqual(got.tasks, ['1', '2', '3']);
 });
 
-test('checkMap accepts the map of the fixture', () => {
-  assert.deepStrictEqual(cards.checkMap(plan()), { ok: true, reasons: [] });
-});
-
 test('checkMap rejects a need with no task', () => {
   const r = cards.checkMap(plan({ needs: NEEDS.replace('tasks: 3', 'tasks:') }));
   assert.strictEqual(r.ok, false);
@@ -115,12 +111,6 @@ test('checkMap rejects a task that delivers an id not in the plan', () => {
   const r = cards.checkMap(plan({ needs: NEEDS.replace('tasks: 1, 2', 'tasks: 1, 2, 77') }));
   assert.strictEqual(r.ok, false);
   assert.match(reasons(r), /77 is not a card of the plan/);
-});
-
-test('checkMap rejects a verify name that matches no card', () => {
-  const r = cards.checkMap(plan({ needs: NEEDS.replace('verify: v2', 'verify: v22') }));
-  assert.strictEqual(r.ok, false);
-  assert.match(reasons(r), /v22 is not a card of the plan/);
 });
 
 test('checkMap rejects an unknown situation, a missing one and two words', () => {

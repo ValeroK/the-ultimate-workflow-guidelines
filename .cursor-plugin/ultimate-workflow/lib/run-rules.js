@@ -4,39 +4,8 @@
 // required here: experts.js requires this one, and a require the other way round would hand it a
 // half-built exports object.
 
-// The cards the run writes itself. They are left out of the confirmed hash, so they never narrow G6
-// on their own word.
+// The cards the run writes itself. They are left out of the confirmed hash.
 const RUN_ADDED = /^(findings|fixup)(-\d+)?$/i;
-
-// A card's `experts: none` is the empty list.
-const expertsOf = (card) => (card.experts.length === 1 && card.experts[0].toLowerCase() === 'none' ? [] : card.experts);
-
-/**
- * The experts G6 asks for when card `name` is being committed, or null when the card cannot narrow
- * the union of the cards that cover the changed files (the caller then keeps that union).
- *   - every changed file must be the card's own: under its paths or accepted for it;
- *   - a card of the plan gives its own `experts` field;
- *   - a card the run added gives that field plus the experts of every plan card covering the changed
- *     files, and is null when some file has no such card or such a card has no field;
- *   - an expert outside `valid` makes it null.
- * `covers(paths, file)` is the project's glob match.
- */
-function narrowedExperts({ cards, name, changed, accepted, covers, valid }) {
-  const card = cards.find((c) => c.name.toLowerCase() === String(name).toLowerCase());
-  if (!card || card.experts === undefined) return null;
-  if (!changed.every((f) => accepted.includes(f) || (card.paths.length > 0 && covers(card.paths, f)))) return null;
-  const experts = new Set(expertsOf(card));
-  if (RUN_ADDED.test(card.name)) {
-    const planCards = cards.filter((c) => !RUN_ADDED.test(c.name));
-    for (const f of changed) {
-      const covering = planCards.filter((c) => c.paths.length > 0 && covers(c.paths, f));
-      if (covering.length === 0 || covering.some((c) => c.experts === undefined)) return null;
-      for (const c of covering) for (const n of expertsOf(c)) experts.add(n);
-    }
-  }
-  if (![...experts].every(valid)) return null;
-  return { experts: [...experts], cards: [card.name] };
-}
 
 const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
 
@@ -115,4 +84,4 @@ function resumeObject({ flag, held = null, back = null, feature = '' }) {
   return { card: flag.card, reason: flag.reason, testFiles: (back && back.testFiles) || [], ...(back && back.verifyPassedFirst ? { verifyPassedFirst: back.verifyPassedFirst } : {}), ...(held && held.decision ? { accepted: held.decision } : {}) };
 }
 
-module.exports = { resumeObject, RUN_ADDED, narrowedExperts, REASON_KEEP, shortReason, CONFLICT_TAIL, conflictOf, cardTokens };
+module.exports = { resumeObject, RUN_ADDED, REASON_KEEP, shortReason, CONFLICT_TAIL, conflictOf, cardTokens };

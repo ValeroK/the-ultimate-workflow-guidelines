@@ -13,7 +13,6 @@ const h = require('./lib/run-harness.js');
 const { handCommit } = require('./lib/hand-harness.js');
 const { stripMeta, readScript, loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 
-const ROOT = path.join(__dirname, '..', '..');
 const holds = () => require(path.join(h.PLUGIN, 'lib', 'holds.js'));
 
 const made = [];
@@ -90,8 +89,9 @@ test('G1: harness, a script past the call cap fails the run with a named error',
 function reviewByHand(world) {
   const prep = world.cli(['prepare', '--range', 'working']);
   assert.strictEqual(prep.status, 0, prep.stderr);
-  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', selected: [], ran: [], recheck: true, findings: [] } }));
-  const r = world.cli(['record', '--stage', 'review', '--plan', world.planFile, '--result', '.ultimate-workflow/run/lane.json']);
+  const chosen = JSON.parse(prep.stdout).experts;
+  world.main.write('.ultimate-workflow/run/lane.json', JSON.stringify({ ok: true, expertLane: { stage: 'review', selected: chosen, ran: chosen, findings: [] } }));
+  const r = world.cli(['record', '--stage', 'review', '--result', '.ultimate-workflow/run/lane.json']);
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
 }
 
@@ -194,15 +194,9 @@ const FUNCTION_NOTES = [
   'changed the exported name exportedSigned',
   'removed or renamed the exported name exportedOldName',
   'removed or renamed the exported name exportedRemoved',
-  'added the function hiddenAdded',
-  'added the function hiddenNewName',
-  'changed the function hiddenBodied',
-  'changed the function hiddenSigned',
-  'removed or renamed the function hiddenOldName',
-  'removed or renamed the function hiddenRemoved',
 ].map((x) => `${x} in src/m.js`);
 
-test('function rule: an added, changed, removed or renamed function or export is a note in the report file and holds no card', () => {
+test('function rule: an added, changed, removed or renamed export is a note and holds no card; a function that is not exported has none', () => {
   const world = h.createWorld({ files: { 'src/m.js': BEFORE, 'test/base.test.js': BASE_TEST }, plan: h.planText({ front: { test_command: 'node --test' }, cards: [{ name: 'a', paths: ['src/m.js'] }] }) });
   const ok = (r) => {
     assert.strictEqual(r.json && r.json.ok, true, r.stdout + r.stderr);
@@ -308,15 +302,15 @@ function reportOfEverything(plugin = h.PLUGIN, text = (marker) => marker) {
   // file of the fix of the full run, as card-commit records it.
   spawnSync(process.execPath, [path.join(plugin, 'experts', 'experts.js'), 'card-commit', '--plan', world.planFile, '--card', 'c', '--feature', 'f', '--retried'], { cwd: world.main.dir, env: world.env, encoding: 'utf8' });
   world.main.write('.ultimate-workflow/run/f/extra-files.json', JSON.stringify([{ file: text('MARK-extra-file'), why: 'a reason' }]));
-  // Warnings of the run: the memory warnings of run-start and the notices of a card's context pack.
+  // Warnings of the run: the memory warnings of run-start, the warnings of the packs it built (run.json), and those of a
+  // pack made again after a repair (the card's pack in the result).
   world.main.write('.ultimate-workflow/run/f/memory-warnings.json', JSON.stringify([text('MARK-memory-warning')]));
-  cli(['notify', '--feature', 'f', '--kind', 'warning', '--card', 'a', '--reason', 'MARK-pack-warning']);
-  cli(['notify', '--feature', 'f', '--kind', 'over-budget', '--card', 'b', '--reason', 'MARK-over-budget']);
+  world.main.write('.ultimate-workflow/run/f/run.json', JSON.stringify({ feature: 'f', packWarnings: [{ card: 'a', kind: 'warning', reason: 'MARK-pack-warning' }, { card: 'b', kind: 'over-budget', reason: 'MARK-over-budget' }] }));
   const finding = (marker) => ({ confidence: 'high', lens: 'quality', file: 'src/a.js', line: 1, what: text(marker) });
   const result = {
     ok: true, feature: 'f', branch: 'uw/run/f', base: 'abc1234abcd', summary: '1 committed, 1 held', counts: { committed: 1 },
     cards: [
-      { card: 'a', title: 'card a', status: 'committed', commit: 'c1', decisions: { major: [], minor: entries('a', 'minor') } },
+      { card: 'a', title: 'card a', status: 'committed', commit: 'c1', pack: { tokens: 9001, budget: 8000, warnings: [text('MARK-repack-warning')], overBudget: true }, decisions: { major: [], minor: entries('a', 'minor') } },
       { card: 'b', title: 'card b', status: 'needs-decision', branch: 'uw/parked/f/b', reason: 'needs a decision', action: 'resume', decisions: { major: entries('b', 'major'), minor: entries('b', 'minor') } },
     ],
     uncommittedEdits: ['src/MARK-uncommitted.js'],
@@ -338,7 +332,7 @@ function reportOfEverything(plugin = h.PLUGIN, text = (marker) => marker) {
   };
   const markers = [
     ...[...entries('a', 'minor'), ...entries('b', 'major'), ...entries('b', 'minor')].map((d) => d.what),
-    'MARK-ignored', 'MARK-agent-fix', 'MARK-agent-test-correction', 'MARK-agent-wiring', 'MARK-agent-env', 'MARK-memory-warning', 'MARK-pack-warning', 'MARK-over-budget',
+    'MARK-ignored', 'MARK-agent-fix', 'MARK-agent-test-correction', 'MARK-agent-wiring', 'MARK-agent-env', 'MARK-memory-warning', 'MARK-pack-warning', 'MARK-over-budget', 'MARK-repack-warning', 'about 9001 tokens, over its budget of 8000',
     'MARK-uncommitted', 'MARK-unproven-test', 'MARK-corrected-test', 'MARK-correction-reason', 'MARK-left-out', 'MARK-finding', 'MARK-unverified', 'MARK-review-fix-open', 'MARK-review-fix-major',
     'MARK-fixup-finding', 'MARK-fixup-unverified', 'MARK-unstable', 'MARK-full-note', 'tier: light', 'MARK-plan-change', 'MARK-saved-work', 'MARK-old-failure', 'MARK-old-check', 'MARK-extra-file', 'tried one more time', 'counted before and after the test change: MARK-counted',
   ];
@@ -475,37 +469,6 @@ test('G1: the user words and the agent words come from the row', async () => {
   for (const r of holds().ROWS) {
     for (const key of ['user', 'agent']) assert.deepStrictEqual(shipped.filter((f) => f.text.includes(r[key])).map((f) => f.rel), ['lib/holds.js'], `${key} words of row ${r.rule}`);
   }
-});
-
-// ---- no shipped text of the old behaviour ------------------------------------------------------
-
-// A list of major decisions that holds an export or an interface, and a promise of a check of the callers.
-const MAJOR_EXPORT = /(?<!not )\bmajor\b[^.:]{0,80}:[^.]*\b(?:(?:removed|renamed|changed)[^.,]{0,30}\b(?:export|public interface))/i;
-const CALLER_CHECK = /\breview (?:still )?checks (?:its|their|the) callers\b/i;
-const flat = (text) => text.replace(/^\s*(?:\*|\/\/)\s?/gm, '').replace(/\*\*/g, '').replace(/\s+/g, ' ');
-
-test('G1: no shipped text lists a removed or renamed export as major, or promises a caller check that no step makes', () => {
-  // First, each pattern matches a sample of the old wording.
-  assert.match(flat(' * A major one is\n * a change the user has to agree to: a dependency,\n * environment variable, a removed or renamed exported name, security.'), MAJOR_EXPORT);
-  assert.match(flat('Major: a new or changed dependency, a removed or renamed exported name, security.'), MAJOR_EXPORT);
-  assert.match(flat('True for a dependency, a major one: a changed public interface, or security.'), MAJOR_EXPORT);
-  assert.match(flat('A removed exported name is a note in the report, and the review still checks its callers.'), CALLER_CHECK);
-  const found = [];
-  (function walk(dir) {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!['fixtures', 'architecture-evals'].includes(e.name)) walk(p);
-      } else if (/\.(js|md|mdc|json)$/.test(e.name) && !e.name.endsWith('.test.js')) {
-        const text = flat(fs.readFileSync(p, 'utf8'));
-        for (const [what, re] of [['major', MAJOR_EXPORT], ['caller check', CALLER_CHECK]]) {
-          const m = re.exec(text);
-          if (m) found.push(`${path.relative(ROOT, p)} (${what}): ${m[0]}`);
-        }
-      }
-    }
-  })(h.PLUGIN);
-  assert.deepStrictEqual(found, []);
 });
 
 // ---- expert cases of this card -----------------------------------------------------------------

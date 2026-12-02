@@ -66,16 +66,17 @@ test('noExperts is an explicit, visible choice: the core lenses run and the resu
   assert.match(result.expertLane.skipped, /not considered/);
 });
 
-test('noExperts together with experts or expertsOnly is contradictory and refused', async () => {
-  for (const args of [{ noExperts: true, experts: ['security'], available: AVAILABLE }, { noExperts: true, expertsOnly: true }]) {
-    const { result, calls } = await loadWorkflow(REVIEW)(args, clean);
-    assert.strictEqual(result.ok, false, JSON.stringify(args));
-    assert.match(result.error, /noExperts/);
-    assert.strictEqual(calls.length, 0);
-  }
+test('noExperts with expertsOnly is contradictory and refused; with prepare\'s experts merged in, no expert runs', async () => {
+  const refused = await loadWorkflow(REVIEW)({ noExperts: true, expertsOnly: true }, clean);
+  assert.strictEqual(refused.result.ok, false);
+  assert.match(refused.result.error, /noExperts/);
+  assert.strictEqual(refused.calls.length, 0);
+  const { result, calls } = await loadWorkflow(REVIEW)({ noExperts: true, experts: ['security'], available: AVAILABLE }, clean);
+  assert.strictEqual(result.ok, true);
+  assert.ok(!calls.some((c) => c.label === 'security'), 'the expert is left out by request');
 });
 
-test('an empty list of experts is valid: nothing is installed, so only the core lenses run and no recheck is asked', async () => {
+test('an empty list of experts is valid: nothing is installed, so only the core lenses run', async () => {
   const { result, calls } = await loadWorkflow(REVIEW)({ available: [] }, clean);
   assert.strictEqual(result.ok, true);
   assert.deepStrictEqual(lensCalls(calls).map((c) => c.label), CORE);
@@ -83,7 +84,7 @@ test('an empty list of experts is valid: nothing is installed, so only the core 
   assert.deepStrictEqual(result.expertLane.available, []);
 });
 
-test('a plan that names an expert that is not installed stops the run, naming it', async () => {
+test('an experts list that names an expert that is not installed stops the run, naming it', async () => {
   const { result, calls } = await loadWorkflow(REVIEW)(base({ experts: ['security', 'frobnicator'] }), clean);
   assert.strictEqual(result.ok, false);
   assert.match(result.error, /frobnicator/);
@@ -100,57 +101,14 @@ test('experts need a diff file and a references directory, so the run stops befo
   }
 });
 
-// ---- the recheck: ask again, add only ---------------------------------------
+// ---- no recheck: the experts given are the ones that review ---------------
 
-test('the recheck is asked once, of the real diff, with every available expert and its description in front of the model', async () => {
-  const { calls } = await loadWorkflow(REVIEW)(base({ available: [...AVAILABLE, devops] }), rechecking());
-  const [ask] = recheckCalls(calls);
-  assert.strictEqual(recheckCalls(calls).length, 1);
-  assert.strictEqual(ask.phase, 'Recheck');
-  assert.ok(ask.prompt.includes('.ultimate-workflow/review.diff'), 'it reads the saved diff');
-  for (const e of [...AVAILABLE, devops]) {
-    assert.ok(ask.prompt.includes(`- ${e.name}: ${e.description}`), `${e.name} and its description are listed`);
-  }
-});
-
-test('the recheck can add an expert the plan did not name, and the expert then runs as its own agent type', async () => {
-  const { result, calls } = await loadWorkflow(REVIEW)(base(), rechecking('security'));
-  assert.deepStrictEqual(result.expertLane.added, ['security']);
-  assert.deepStrictEqual(result.expertLane.selected, ['security']);
-  assert.strictEqual(result.expertLane.recheck, true);
-  assert.deepStrictEqual(lensCalls(calls).map((c) => c.label), [...CORE, 'security']);
-  assert.strictEqual(lensCalls(calls).find((c) => c.label === 'security').agentType, 'uw-expert-security');
-});
-
-test('the recheck can never remove a planned expert, whatever it answers', async () => {
-  for (const respond of [rechecking(), rechecking('devops'), (c) => (c.label === 'recheck' ? { experts: [] } : clean(c))]) {
-    const { result, calls } = await loadWorkflow(REVIEW)(base({ available: [...AVAILABLE, devops], experts: ['security'] }), respond);
-    assert.ok(result.expertLane.selected.includes('security'), 'security stays selected');
-    assert.ok(lensCalls(calls).some((c) => c.label === 'security'), 'and still reviews');
-  }
-});
-
-test('a name the model invents is ignored and reported, never applied', async () => {
-  const { result, calls } = await loadWorkflow(REVIEW)(base(), rechecking('security', 'ghost'));
-  assert.deepStrictEqual(result.expertLane.selected, ['security']);
-  assert.deepStrictEqual(result.expertLane.ignoredUnknown, ['ghost']);
-  assert.ok(!lensCalls(calls).some((c) => c.label === 'ghost'));
-});
-
-test('a failed recheck is visible, runs the planned experts only, and does not refuse the commit', async () => {
-  const respond = (c) => (c.label === 'recheck' ? null : clean(c));
-  const { result } = await loadWorkflow(REVIEW)(base({ experts: ['security'] }), respond);
-  assert.strictEqual(result.ok, true);
-  assert.strictEqual(result.expertLane.recheck, true, 'the commit is not refused for it (owner decision, 2026-11-13)');
-  assert.strictEqual(result.expertLane.recheckFailed, true);
-  assert.deepStrictEqual(result.expertLane.selected, ['security']);
-});
-
-test('recheck: false skips the question and says so', async () => {
-  const { result, calls } = await loadWorkflow(REVIEW)(base({ experts: ['security'], recheck: false }), clean);
+test('no recheck agent is started: the experts prepare chose review, and no agent is asked who else applies', async () => {
+  const { result, calls } = await loadWorkflow(REVIEW)(base({ available: [...AVAILABLE, devops], experts: ['security'] }), rechecking('devops'));
+  assert.deepStrictEqual(calls.filter((c) => c.phase !== 'Lenses').map((c) => c.label), []);
   assert.strictEqual(recheckCalls(calls).length, 0);
-  assert.strictEqual(result.expertLane.recheck, false);
-  assert.ok(!result.expertLane.recheckFailed);
+  assert.deepStrictEqual(lensCalls(calls).map((c) => c.label), [...CORE, 'security']);
+  assert.deepStrictEqual(result.expertLane.selected, ['security']);
 });
 
 // ---- fan-out -----------------------------------------------------------------
@@ -221,14 +179,13 @@ test('a comma-separated plan list is read the same way as an array', async () =>
 });
 
 test('expertsOnly runs just the experts: no core lens, and a clean "nothing applies" when none are selected', async () => {
-  const only = await loadWorkflow(REVIEW)(base({ expertsOnly: true }), rechecking('security'));
+  const only = await loadWorkflow(REVIEW)(base({ expertsOnly: true, experts: ['security'] }), clean);
   assert.deepStrictEqual(lensCalls(only.calls).map((c) => c.label), ['security']);
 
   const none = await loadWorkflow(REVIEW)(base({ expertsOnly: true }), rechecking());
   assert.strictEqual(none.result.ok, true, 'no expert applying is a result, not "every lens failed"');
   assert.strictEqual(none.calls.filter((c) => c.phase === 'Lenses').length, 0);
   assert.match(none.result.summary, /no expert applies/i);
-  assert.strictEqual(none.result.expertLane.recheck, true);
 });
 
 // ---- findings and failures -------------------------------------------------
@@ -282,7 +239,7 @@ test('asking for the lens and the expert of the same name runs only the expert',
 
 test('the result carries everything `experts.js record` needs, and nothing the model wrote', async () => {
   const { result } = await loadWorkflow(REVIEW)(base({ experts: ['security'] }), rechecking());
-  assert.deepStrictEqual(Object.keys(result.expertLane).sort(), ['added', 'available', 'concerns', 'concernsDropped', 'failed', 'findings', 'generalRan', 'planned', 'ran', 'recheck', 'selected', 'skillsDropped', 'skillsLoaded', 'stage'].sort());
+  assert.deepStrictEqual(Object.keys(result.expertLane).sort(), ['available', 'concerns', 'concernsDropped', 'failed', 'findings', 'generalRan', 'ran', 'selected', 'skillsDropped', 'skillsLoaded', 'stage'].sort());
   assert.strictEqual(result.expertLane.stage, 'review');
   assert.deepStrictEqual(result.experts, result.expertLane.selected);
 });

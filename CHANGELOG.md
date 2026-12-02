@@ -4,6 +4,47 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.0] - 2026-12-01
+
+A simpler plugin on Claude Code's own defaults, after real Run 2a on 5.6.0. By the user's decision, rule 9 and the run-folder limit of `memory/holds.md` changed, and the function rule's row names exported or public names only.
+
+### Changed
+
+- **The plan dialog is the confirmation.** The user approves the plan in Claude Code's plan dialog, and the hook of `ExitPlanMode` writes it, with `plan_confirmed: true`, to `PLAN-<kebab-case of its first # title>.md`, from the dialog's own plan file (or the plan in its answer). A `PLAN-` file of that name that holds another plan is left alone, and the hook says so. Where there is no plan dialog (Cursor), the plan is shown in chat and the user runs the confirm command.
+- **A run always works in its own worktree** under `.claude/worktrees/` of the session folder. `run-worktree` makes it; there is no folder question.
+- **Old failures (R2-a, rule 9):** every test that fails on the base tree when the run starts is old. Code records it with no question, shows it at the top of the report, and it does not block. No plan line decides this, so the old test that Run 2a's plan named in its own words is recorded as old. By hand, the first full run records them as before.
+- **Review and experts check are one step (the user's decision 2).** A review of the working changes (`/ultimate-workflow:review`) records the evidence the commit gate (G6) reads, so a commit by hand follows it with no experts check. A change after the review needs a new review. `/ultimate-workflow:experts` stays as the cheap re-review after a small fix: it reviews only the files changed since the review, with only the experts that had findings in it, and the review of each other expert carries to the new changes (`record` names them in `carriedReviews`). The Full list of `feature.md`, the tier tables and the G6 message no longer name a second experts pass. Rule 29 is unchanged.
+- **Notices on the host's defaults (the user's decision 7).** The plugin sends no notice of its own: no desktop notice, no `notifications.md` or `.jsonl`, no `notify` command, no runner step per notice (`stopped:notify`, the park, blocked and warning notices), no finished notice from `run-finish`, and no PushNotification at the end. Claude Code says when a session waits. Everything a notice said is in `report.md`: a stop, each held card with its command, the cards blocked behind one, and the warnings of the context packs (kept in `run.json`). The context-size reminder and its `UserPromptSubmit` hook are gone (`hooks/lib/context.js`, `ULTIMATE_WORKFLOW_CONTEXT_REMINDER`); the host's auto-compact handles a long conversation. `/handoff` stays.
+
+- **Skills at review (value review, decision 1).** The developer's three `always` skills (`surgical-change`, `simplification`, `engineering-principles`) and its language craft skills (`python-craft`, `typescript-craft`, `react-craft`, `go-craft`, `rust-craft`, `java-craft`) load at build only, by its `skills.md`. At review they loaded 133 times and were cited once. `test-craft`, `failure-handling` and the other review skills stay.
+- **Only the quality expert adds cases at the tests stage (decision 2).** The tests stage takes the experts marked `always: [tests]`, and no other; the plan's expert list no longer reaches it. The critics, the draft, the merge, `tests-check` and `code-confirm` stay. All 11 tests-stage catches on record came from quality and the critics.
+- **Security reviews every final review (the user, 2026-12-02).** A prepare with no `--delta` (the run's review, `/ultimate-workflow:review`) adds security; the check before a commit keeps the selectors. Security's selector also names agent instruction files, action files, log calls with request or user data, IAM and network words, and unsafe deserialization. A commit of documents alone is skipped only when no selector names them. Rule 29: a commit by hand needs a review only when a selector names its changes.
+- **Review experts come from the diff alone (decision 4).** Each expert's agent file has a `review-when:` selector (the `skills.md` syntax, with `!<glob>` to leave a file out): code → developer, tests → quality, auth, secrets, input, dependencies, CI or hooks → security, IaC, Docker or CI → devops, model calls and prompts → genai, schemas, migrations and queries → data, UI files → frontend, contracts and imports → softarch, queues and cloud services → architect. `prepare` picks the set (`experts`), the review runs it, and the commit gate (G6) asks for the same set, computed the same way, for the exact changes. Gone: the recheck agent at review (and its "can only add" rule), the plan's `experts:` line as an input to the review or the gate, `record` writing that line, `select --add`, `read --plan`, `card-add --experts` and the per-card narrowing of G6 (`effectiveExperts`), the kept experts of the last check (`keep`), and `review-when-skills`. The plan phase still asks a model which experts give input to the plan.
+
+### Changed: one plan for several repositories, on worktrees (the user's decision, 2026-12-01)
+
+By the user's decision, rules 6, 7 and 9 of `memory/holds.md` changed (design: `internal/design/multi-repo-design.md`).
+
+- **The session folder is the root.** One repository, a repository with nested repositories, or a folder (git or not) that holds several. Card paths are plain paths from it (`api/src/**`), and a path's repository is the nearest folder with `.git` at or above it. Gone: the `repos:` header, the `name:` path prefixes, the main-repository question of `commands/plan.md` (rule 6), and the name parsing of `lib/repos.js`, `cards.js` (`splitPath`) and `phases/plan.js`.
+- **A card path in no git repository** is a plan check that the agent repairs before the user sees the plan: `present` prints `noRepository`. `run-worktree` and `run-start` refuse such a plan (rule 7).
+- **The run folder mirrors the root.** `run-worktree` makes `<root>/.claude/worktrees/uw-<feature>` with one worktree on `uw/run/<feature>` for each repository the cards use, at the same relative place. It checks every repository before it makes any. A start that stops halfway keeps what it made and names it (`needs: "worktree"`, `made`); `run-start` in the run folder makes the rest. The root repository's `info/exclude` names the nested repository folders. The user's own checkouts are never switched: the in-place checkout, the `.gitignore` commit in the other repositories and the sibling folder `<repo>-uw-<feature>` are gone. Uncommitted files in the user's checkouts no longer stop a run (rule 7).
+- **Per repository.** `test_command` is the root repository's; `test_command@<folder>`, `setup@<folder>`, `check_command@<folder>`, `test_related_command@<folder>` and `volatile_paths@<folder>` are the others'. Records and baselines are per repository, and failures on each repository's base at run start are old (rule 9). A resume saves the work of each repository of the run folder on one side branch name; parks stay per repository, keyed by folder. A park with no record of its repositories is refused: the 5.2.x fallback is gone.
+- **Commit gate.** A commit in a repository inside the active run folder is judged by the run's plan; one in any other repository with no plan of its own has none (`gate.js`, no `declaredBy`).
+- **Review.** Each repository's diff is `git -C <run>/<folder> diff --src-prefix=a/<folder>/ --dst-prefix=b/<folder>/`: paths come out as plan paths, with no regex tagging and no banner. The run script, the context pack, `run-paths` and the handoff translate no path.
+- **A run folder that is no repository** (a workspace) has no commit of its own: its plan is not committed, a card commits only in its repositories, and the harvest proposals stay in the report.
+
+### Fixed: the Cursor rules shipped this repository's orders (F7)
+
+- The always-on Cursor rule (`rules/the-ultimate-workflow-guidelines.mdc`) no longer carries this repository's hard constraints ("no `package.json`", its test command), gotchas or memory topicals into every user's project. `mirrors.test.js` now forbids them there instead of forcing them.
+- The six on-demand rules (`rules/uw-*.mdc`) are gone: each pointed at one of this repository's own `memory/` topicals and fired on paths such as `hooks/**` in a user's project. This repository reaches the topicals through `AGENTS.md`. `mirrors.test.js` forbids a shipped rule that names one.
+
+### Fixed: report noise (R2-c)
+
+- A test that the plan pins for a card (a `pinned:` line, or every entry of the test in the card's tests marked pinned) is not reported as "Test not proven, it passed before the code".
+- Each not-proven test is said once, in the notes.
+- A test change with no reason from the agent takes the card's planned tests in that file as its reason, so the report no longer says "reason: missing" for a planned row added to a table.
+- No "Function or exported name change" note for a private name: a Python function with a leading underscore, or a JavaScript function that is not exported.
+
 ## [5.6.1] - 2026-12-01
 
 A fix from a real Full-tier run on Claude Code. No rule of `memory/holds.md` changed.

@@ -43,7 +43,7 @@ const fwd = (p) => String(p).replace(/\\/g, '/');
 /**
  * The one environment of everything a harness test starts (the plan's "Rules for all cards"). The inherited plugin and git
  * variables go, and so do NODE_TEST_CONTEXT (with it a child `node --test` is not a normal run and can exit 0) and
- * NODE_OPTIONS. `extra` is put on top; a key set to undefined is removed (the notice delivery tests remove NOTIFY).
+ * NODE_OPTIONS. `extra` is put on top; a key set to undefined is removed.
  */
 function environment({ home, tmp = home, extra = {}, base = process.env }) {
   const env = {};
@@ -51,7 +51,7 @@ function environment({ home, tmp = home, extra = {}, base = process.env }) {
     if (/^(ULTIMATE_WORKFLOW_|GIT_)/i.test(k) || /^(EMAIL|NODE_TEST_CONTEXT|NODE_OPTIONS)$/i.test(k)) continue;
     env[k] = v;
   }
-  Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, TMPDIR: tmp, TEMP: tmp, TMP: tmp, GIT_CONFIG_NOSYSTEM: '1', ULTIMATE_WORKFLOW_NOTIFY: 'off' }, extra);
+  Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, TMPDIR: tmp, TEMP: tmp, TMP: tmp, GIT_CONFIG_NOSYSTEM: '1' }, extra);
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
   return env;
 }
@@ -83,14 +83,14 @@ process.on('exit', () => {
   for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** One git repository of a world. */
+/** One git repository of a world. Its `dir` can move: the run folder of another repository takes its place. */
 function repository(world, dir) {
-  const at = (rel) => path.join(dir, rel);
+  const at = (rel) => path.join(repo.dir, rel);
   const repo = {
     dir,
     git(...args) {
-      const r = spawnSync('git', args, { cwd: dir, env: world.env, encoding: 'utf8' });
-      assert.strictEqual(r.status, 0, `git ${args.join(' ')} in ${dir}: ${r.stderr}`);
+      const r = spawnSync('git', args, { cwd: repo.dir, env: world.env, encoding: 'utf8' });
+      assert.strictEqual(r.status, 0, `git ${args.join(' ')} in ${repo.dir}: ${r.stderr}`);
       return r.stdout.replace(/\s+$/, '');
     },
     write(rel, text) {
@@ -113,7 +113,7 @@ function repository(world, dir) {
     filesOf: (ref) => repo.git('show', '--name-only', '--format=', ref).split('\n').filter(Boolean).sort(),
     /** A file as a commit or branch holds it, whole; null when it does not hold it. */
     show(ref, rel) {
-      const r = spawnSync('git', ['show', `${ref}:${rel}`], { cwd: dir, env: world.env, encoding: 'utf8' });
+      const r = spawnSync('git', ['show', `${ref}:${rel}`], { cwd: repo.dir, env: world.env, encoding: 'utf8' });
       return r.status === 0 ? r.stdout : null;
     },
   };
@@ -155,10 +155,30 @@ function createWorld({ feature = 'f', files = {}, plan = '', env = {} } = {}) {
   const world = { root, home, feature, planFile: `PLAN-${feature}.md`, env: environment({ home, tmp, extra: env }), repos: {} };
   world.main = initRepository(world, path.join(root, 'main'), files);
 
-  /** Another repository beside the main one; the plan names it with `repos: <name>=../<name>`. */
+  /**
+   * Another repository, nested in the main one at the folder `name`: card paths under `<name>/` are its files. The main
+   * repository's `info/exclude` names it, so that a commit there never takes it in. `world.start` runs in the run folder.
+   */
   world.addRepo = (name, repoFiles = {}) => {
-    world.repos[name] = initRepository(world, path.join(root, name), repoFiles);
+    world.repos[name] = initRepository(world, path.join(world.main.dir, name), repoFiles);
+    fs.mkdirSync(path.join(world.main.dir, '.git', 'info'), { recursive: true });
+    fs.appendFileSync(path.join(world.main.dir, '.git', 'info', 'exclude'), `/${name}/\n`);
     return world.repos[name];
+  };
+
+  /**
+   * The run folder of a world with other repositories: the real run-worktree, run in the user's checkout, and the
+   * session moves there. `world.user` keeps the user's own checkouts, which the run never switches.
+   */
+  world.enterRunFolder = () => {
+    if (world.user) return world.main;
+    const r = world.cli(['run-worktree', '--plan', world.planFile, '--feature', feature]);
+    assert.ok(r.json && r.json.ok === true, `run-worktree did not succeed:\n${r.stdout}${r.stderr}`);
+    world.user = { main: repository(world, world.main.dir), repos: Object.fromEntries(Object.entries(world.repos).map(([name, repo]) => [name, repository(world, repo.dir)])) };
+    // A repository object a test holds now names its worktree in the run folder.
+    for (const name of Object.keys(world.repos)) world.repos[name].dir = path.join(r.json.folder, name);
+    world.main.dir = r.json.folder;
+    return world.main;
   };
 
   /** The session moves into another checkout: it is `world.main` from now on, for every command and model role. */
@@ -196,6 +216,7 @@ function createWorld({ feature = 'f', files = {}, plan = '', env = {} } = {}) {
   world.start = ({ resume = false, resumeCard = '', accept = false, flags = [], refused = false } = {}) => {
     // The main session ran run-finish on the session before, as phases/run.md says.
     if (world.last && world.last.result && world.last.result.ok === true && world.last.result.finish) world.finishLast();
+    if (Object.keys(world.repos).length > 0) world.enterRunFolder();
     const args = ['run-start', '--plan', world.planFile, '--feature', feature, ...(resume ? ['--resume'] : []), ...(resumeCard ? ['--resume-card', resumeCard] : []), ...(accept ? ['--accept'] : []), ...flags];
     const r = world.cli(args);
     if (!refused) assert.ok(r.status === 0 && r.json && r.json.ok === true, `run-start did not succeed (exit ${r.status}):\n${r.stdout}${r.stderr}`);
@@ -210,8 +231,8 @@ function createWorld({ feature = 'f', files = {}, plan = '', env = {} } = {}) {
   };
 
   /**
-   * What the main session does right after the Workflow: run-finish on the result (the harvest branch, the record, the finished
-   * notice, the report). Once for each result, however often a test asks. Returns its answer.
+   * What the main session does right after the Workflow: run-finish on the result (the harvest branch, the record and
+   * the report). Once for each result, however often a test asks. Returns its answer.
    */
   const finished = new WeakMap();
   world.finish = (result, extra = []) => {
@@ -422,12 +443,11 @@ function modelAgent(world, call, commands) {
     writesDisputes(round, list) {
       list.forEach((d, i) => agent.saveCardFile(`dispute-${round}-${i + 1}.txt`, `${d.test}: ${d.why}`));
     },
-    /** Where a file name of the plan is: `name:path` is in another repository, any other name in the main one. */
+    /** Where a file name of the plan is: `<folder>/path` is in the repository at that folder, any other name in the main one. */
     place(name) {
-      const at = /^([A-Za-z0-9][A-Za-z0-9._-]*):(.*)$/.exec(name);
-      const repo = at ? world.repos[at[1]] : world.main;
-      assert.ok(repo, `no repository for ${name}`);
-      return { repo, dir: repo.dir, rel: at ? at[2] : name };
+      const at = Object.keys(world.repos).filter((r) => name.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+      const repo = at ? world.repos[at] : world.main;
+      return { repo, dir: repo.dir, rel: at ? name.slice(at.length + 1) : name };
     },
     /** Write each file of `files`; a value of null deletes the file. */
     edit(files) {
@@ -479,7 +499,7 @@ function echoedMarker(prompt) {
 /**
  * The model roles of a run. Each part is given by the test; a role with no part is unknown, and the harness fails on it.
  *   cards     { name: { tests: files, code: files | fn(agent, round), answer: {} extra fields of the build answer } }
- *   reviewers true: the recheck adds nobody, each review lens answers, the skeptic confirms every finding
+ *   reviewers true: each review lens answers, the skeptic confirms every finding
  *   findings  { lens: [finding] } for the first review (labels `review:<lens>`); a later review finds nothing
  *   fix       fn(agent) that edits for `review-fix:<n>` and `full-suite:fix-<n>` and returns the names it changed
  *   override  fn(agent), asked first; undefined goes on to the parts above
@@ -523,7 +543,6 @@ function standardModels({ cards = {}, reviewers = true, findings = {}, fix = nul
     // The root-cause step of a final repair (rule 11). It reads and reports; it changes nothing.
     if (/^root-cause-\d+$/.test(role)) return { cause: 'the fake found a cause', evidence: 'the fake read the output', whyNotFixed: 'the fake says why', plan: 'the fake plans another fix' };
     if (reviewers && /^review(-fixups(-\d+)?)?$/.test(who)) {
-      if (role === 'recheck') return { experts: [] };
       if (role === 'refute') {
         const indexes = [...prompt.matchAll(/^\s*"index": (\d+),?$/gm)].map((m) => Number(m[1]));
         assert.ok(indexes.length > 0, `the prompt of "${label}" holds no finding`);

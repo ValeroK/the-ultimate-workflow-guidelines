@@ -268,8 +268,8 @@ const EXPERT_NOTE =
 const FAILED_FIRST =
   "After a full run that fails, do not run the full suite again at once: correct the cause, run only the tests that failed (with the project's runner, by file or by name) until they pass, and then make the full run one more time."
 
-const TESTS_COMMIT_RULE ='Never stage or commit: the user commits the whole change after the experts check.'
-const IMPLEMENT_COMMIT_RULE = 'Never stage or commit, not even part of the work: the user commits the whole change after the experts check, and a partial commit is refused by the gates.'
+const TESTS_COMMIT_RULE ='Never stage or commit: the user commits the whole change after the review.'
+const IMPLEMENT_COMMIT_RULE = 'Never stage or commit, not even part of the work: the user commits the whole change after the review, and a partial commit is refused by the gates.'
 
 // The commands of a card's loop. Code decides the outcome (experts.js loop-step); an answer that cannot be used ends
 // as `decision`, with the step that failed named, and is never read as `continue` or `resolved`.
@@ -875,21 +875,6 @@ const readFirst = (dir, name, stage) =>
   : `Read ${dir}/protocol.md first (the rules every expert follows), then ${dir}/${name}/references/${stage}.md.`
 // @@end read-first
 
-// @@section recheck
-// The check of a diff for experts nobody selected (review, and every card of the run). The experts are chosen once,
-// at plan; this does not ask that question again. It asks which experts' areas the diff touches, and code adds
-// them (addOnly), so an answer can add and never remove.
-const recheckPrompt = (diffFile, available, selected) =>
-  `Report which domain experts' areas this change touches. The diff is saved at ${diffFile}; read it, and read the surrounding code where a hunk is not clear on its own.
-
-Available experts (the only names you may answer with):
-${available.map((e) => `- ${e.name}: ${e.description}`).join(String.fromCharCode(10))}
-
-Already selected: ${selected.length ? selected.join(', ') : 'none'}.
-
-List every available expert that is not already selected and whose area this diff touches, each with one sentence tying it to something in the diff. You are reporting what the diff touches; you are not choosing who reviews, and you cannot remove anyone. If none, return an empty list.`
-// @@end recheck
-
 // @@section core-lenses
 // The four lenses every review runs, by hand and at the end of a run.
 const CORE_LENSES = ['correctness', 'simplicity', 'surgical-scope', 'test-coverage']
@@ -983,8 +968,7 @@ const skillBlock = (mine) => {
 
 
 // @@section selection
-// The shape of an answer to "which experts": a name and one sentence each. Used by the plan question and by the
-// recheck of a diff.
+// The shape of an answer to "which experts": a name and one sentence each. Used by the plan question.
 const SELECTION = {
   type: 'object',
   required: ['experts'],
@@ -1003,20 +987,8 @@ const SELECTION = {
 
 // @@section experts-check
 // The steps of an experts check that the by-hand review and the run's one review take the same way (reviewRange calls them):
-// the recheck that can only add, an expert's finding as the lane records it, and the concerns an expert raised. Uses addOnly
-// from lane-helpers.
+// an expert's finding as the lane records it, and the concerns an expert raised.
 const CONCERN_CAP = 3
-
-// Ask which more experts apply: `ask(label)` returns the answer or null. With `retry`, a null is asked once more
-// under the same label with a retry mark. Code adds a name from the list and nothing else, so an answer can add and never remove.
-// Two nulls (or one without a retry) come back as `failed`, never as "no areas touched".
-async function recheckAdd(ask, label, selected, available, retry) {
-  let answer = await ask(label)
-  if (!answer && retry) answer = await ask(`${label}:retry`)
-  if (!answer) return { failed: true, selected, added: [], rejected: [] }
-  const merged = addOnly(selected, answer.experts, available)
-  return { failed: false, selected: merged.experts, added: merged.added, rejected: merged.rejected }
-}
 
 // One finding of an expert, in the form the lane records and the commit check reads.
 const laneFinding = (f, expert, status) => ({ expert, file: f.file, line: f.line, what: f.what, confidence: f.confidence, ...(f.severity ? { severity: f.severity } : {}), ...(typeof f.basis === 'string' ? { basis: f.basis } : {}), ...(typeof f.basisQuote === 'string' ? { basisQuote: f.basisQuote } : {}), status })
@@ -1050,13 +1022,13 @@ function collectConcerns(pairs) {
 
 // @@section review-range
 // One review of a range, the same code for the by-hand review (phases/review.js) and the unattended run (phases/run.js):
-// the recheck that can only add, the four core lenses and the experts in parallel, and one verify pass. The caller
-// passes what differs: the range, the experts and their skills, the labels and phase names, whether an agent that
-// returns nothing is asked once more (`retry`), and, for a changed-only review, `delta`. It returns the result the
-// by-hand review always returned. Uses review-core, selection, lane-helpers, experts-check, recheck, core-lenses and
-// read-first, and the caller's agentName.
+// the four core lenses and the experts in parallel, and one verify pass. The caller passes what differs: the range, the
+// experts (chosen by experts.js prepare from the diff alone) and their skills, the labels and phase names, whether an
+// agent that returns nothing is asked once more (`retry`), and, for a changed-only review, `delta`. It returns the result
+// the by-hand review always returned. Uses review-core, lane-helpers, experts-check, core-lenses and read-first, and the
+// caller's agentName.
 async function reviewRange(o) {
-  const { range, rigor = 'normal', available = [], planned = [], noExperts = false, expertsOnly = false, retry = false } = o
+  const { range, rigor = 'normal', available = [], noExperts = false, expertsOnly = false, retry = false } = o
   const label = (s) => `${o.labelPrefix || ''}${s}`
   const ph = o.phases || {}
   const announce = (p) => {
@@ -1072,49 +1044,13 @@ async function reviewRange(o) {
   const CORE = CORE_LENSES
   const extraLenses = o.extraLenses || []
 
-  // The experts of the last check stay selected while the changes are the same work in progress (`keep`, and the
-  // experts a changed-only review narrows): a recheck that answers "nobody" must not drop them, as it cannot drop the
-  // plan's. The recheck can still add.
-  const keptNames = [...(o.keep && Array.isArray(o.keep.experts) ? o.keep.experts : []), ...(o.deltaFile && o.delta && Array.isArray(o.delta.experts) ? o.delta.experts : [])]
-  const kept = keptNames.filter((n, i) => keptNames.indexOf(n) === i && available.some((e) => e.name === n) && !planned.includes(n))
-  let experts = [...planned, ...kept]
-  let added = []
-  let recheck = false
-  let recheckFailed = false
-  const notInstalled = []
-  if (!noExperts && available.length > 0 && o.recheck !== false) {
-    announce(ph.recheck)
-    const asked = await recheckAdd(
-      (l) => ask(recheckPrompt(o.diffFile, available, experts), { agentType: agentName('uw-explorer'), label: l, phase: ph.recheck, schema: SELECTION }),
-      label('recheck'), experts, available, retry
-    )
-    recheck = true
-    if (asked.failed) {
-      // A recheck that answers nothing does not refuse the commit. The planned experts review, and the
-      // lane says the recheck failed, so it is named in the report and never read as "no areas touched".
-      recheckFailed = true
-      log('recheck failed; continuing with the planned experts only, and the report names the failed recheck')
-    } else {
-      experts = asked.selected
-      added = asked.added
-      notInstalled.push(...asked.rejected)
-      log(`recheck: ${added.length ? 'added ' + added.join(', ') : 'nothing to add'}${asked.rejected.length ? '; ignored unknown ' + asked.rejected.join(', ') : ''}`)
-    }
-  }
-  // An expert with `review-when-skills` joins whenever the diff selected one of those review skills, whether or not the
-  // plan or the recheck named it: quality reviews every change that touches tests.
-  if (!noExperts) {
-    for (const e of available) {
-      const selected = o.skillNames ? o.skillNames(e.name) : []
-      const triggers = Array.isArray(e.reviewWhenSkills) ? e.reviewWhenSkills : []
-      if (triggers.some((t) => selected.includes(t)) && !experts.includes(e.name)) {
-        experts = [...experts, e.name]
-        added = [...added, e.name]
-        log(`${e.name} joins: its review skills matched this diff`)
-      }
-    }
-  }
-  const reviewing = takingPart(available, experts, 'review')
+  const chosen = noExperts ? [] : o.experts || []
+  const experts = chosen.filter((n, i) => chosen.indexOf(n) === i)
+  // A changed-only review: an expert with no finding in the review it builds on does not look again (record carries its review).
+  const quietArgs = o.deltaFile && o.delta && Array.isArray(o.delta.quiet) ? o.delta.quiet : []
+  const quiet = experts.filter((n) => quietArgs.includes(n))
+  if (quiet.length) log(`not asked again, no finding in the review this builds on: ${quiet.join(', ')}`)
+  const reviewing = takingPart(available, experts.filter((n) => !quiet.includes(n)), 'review')
   const reviewingNames = reviewing.map((e) => e.name)
   const agentFor = Object.fromEntries(reviewing.map((e) => [e.name, e.agent]))
   const lenses = [
@@ -1127,7 +1063,7 @@ async function reviewRange(o) {
   const skillsFor = o.skillsFor || (() => [])
   const droppedFor = o.droppedFor || (() => [])
   // A changed-only review: an expert whose last review covers the previous changes reads only what changed since, and
-  // what uses it. An expert the recheck added, and the recheck itself, read the full diff.
+  // what uses it. Any other expert reads the full diff.
   const deltaArgs = o.delta && o.deltaFile && Array.isArray(o.delta.experts) ? o.delta : null
   const narrowed = (lens) => Boolean(deltaArgs) && reviewingNames.includes(lens) && deltaArgs.experts.includes(lens)
   const usedDelta = reviewingNames.filter(narrowed)
@@ -1205,20 +1141,15 @@ ${NO_QUOTA}${o.runRecord || ''}`,
     ...(generalRan.length ? { generalRan } : {}),
     stage: 'review',
     available: available.map((e) => e.name),
-    planned,
     selected: experts,
-    added,
     ran: reviewingNames.filter((n) => !failedLenses.includes(n)),
     skillsLoaded: Object.fromEntries(reviewingNames.map((n) => [n, skillsFor(n).map((x) => x.name)])),
     skillsDropped: Object.fromEntries(reviewingNames.map((n) => [n, droppedFor(n)])),
     failed: reviewingNames.filter((n) => failedLenses.includes(n)),
-    recheck,
     findings: found,
     concerns: gathered.list,
     concernsDropped: gathered.dropped,
-    ...(usedDelta.length ? { delta: { base: deltaArgs.base, files: deltaArgs.files, removed: deltaArgs.removed || [], chain: deltaArgs.chain, experts: usedDelta } } : {}),
-    ...(recheckFailed ? { recheckFailed: true } : {}),
-    ...(notInstalled.length ? { ignoredUnknown: notInstalled } : {}),
+    ...(usedDelta.length || quiet.length ? { delta: { base: o.delta.base, files: o.delta.files, removed: o.delta.removed || [], chain: o.delta.chain, experts: usedDelta, ...(quiet.length ? { quiet } : {}) } } : {}),
     ...(noExperts ? { skipped: 'noExperts was passed, so domain experts were not considered' } : {}),
   })
   if (lenses.length === 0) {
@@ -1386,20 +1317,10 @@ const PROPOSALS = {
 // Which files a card may change: its paths (globs, `dir/**`, `dir/`), and for a finding the test files its build wrote.
 // experts/cards.js `covers` is the same rule for code that can import; a test holds the two to the same answers.
 function covers(paths, file) {
-  // `demo:src/a.js` is a file of the repository `demo` (lib/repos.js). A path of another repository, or of the
-  // main one, never covers it, whatever its glob. The name is taken off both before the glob is tried.
-  const split = (x) => {
-    const v = String(x || '').replace(/\\/g, '/').replace(/^\.\//, '')
-    if (/^[A-Za-z]:\//.test(v)) return { repo: '', path: v }
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*):(.*)$/.exec(v)
-    return m ? { repo: m[1], path: m[2].replace(/^\.\//, '') } : { repo: '', path: v }
-  }
-  const target = split(file)
-  const f = target.path
+  const clean = (x) => String(x || '').replace(/\\/g, '/').replace(/^\.\//, '')
+  const f = clean(file)
   return (paths || []).some((g) => {
-    const own = split(g)
-    if (own.repo !== target.repo) return false
-    const p = own.path
+    const p = clean(g)
     if (p.endsWith('/**')) return f === p.slice(0, -3) || f.startsWith(p.slice(0, -2))
     if (p.endsWith('/')) return f.startsWith(p)
     const re = new RegExp(`^${p.split('**/').map((s) => s.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('(?:.*/)?')}$`)

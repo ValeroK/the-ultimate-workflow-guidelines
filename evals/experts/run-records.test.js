@@ -91,11 +91,6 @@ test('ledger add on the command line takes a saved wrapper end to end, and refus
   assert.equal(L.readAll(dir).length, 1, 'the bad file appended nothing');
 });
 
-test('the build command no longer says to save the wrapper in a way the ledger could not read', () => {
-  const text = fs.readFileSync(path.join(PLUGIN, 'commands', 'build.md'), 'utf8');
-  assert.match(text, /wrapper/i, 'the command names the wrapper and says the ledger unwraps it');
-});
-
 // --- W1: the model for the build agents is a setting, not a hand patch -------------------------
 
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');

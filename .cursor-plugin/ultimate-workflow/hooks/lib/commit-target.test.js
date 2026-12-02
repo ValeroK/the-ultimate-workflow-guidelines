@@ -257,11 +257,21 @@ test('a session path that goes through a symlink is the same folder as its real 
   assert.equal(text, answer('git commit -am x'));
 });
 
-test('a repository that the session plan declares, with no plan of its own, keeps the check of that plan', () => {
-  const other = repo({ dirty: true });
+test('a repository inside the active run folder, with no plan of its own, keeps the check of the run plan; one outside has no plan', () => {
   const session = repo({ plan: UNCONFIRMED, dirty: true });
-  fs.writeFileSync(path.join(session, 'PLAN-x.md'), `---\nplan_confirmed: false\nrepos: lib=${fwd(path.relative(session, other))}\n---\n`);
-  assert.match(refused(hook(session, `git -C ${fwd(other)} commit -am x`)), /plan_confirmed/);
+  const inner = path.join(session, 'inner');
+  fs.mkdirSync(inner);
+  git(inner, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(inner, 'a.js'), 'one\n');
+  git(inner, 'add', '-A');
+  git(inner, 'commit', '-q', '-m', 'base');
+  fs.writeFileSync(path.join(inner, 'a.js'), 'two\n');
+  // No active run: the inner repository is a folder of its own.
+  allowed(hook(session, `git -C ${fwd(inner)} commit -am x`));
+  fs.mkdirSync(path.join(session, '.ultimate-workflow', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(session, '.ultimate-workflow', 'run', 'active.json'), JSON.stringify({ feature: 'x', plan: 'PLAN-x.md' }));
+  assert.match(refused(hook(session, `git -C ${fwd(inner)} commit -am x`)), /plan_confirmed/);
+  allowed(hook(session, `git -C ${fwd(repo({ dirty: true }))} commit -am x`));
 });
 
 test('when the folder cannot be read from the command, the session check stays, and an allow says it did not check', () => {

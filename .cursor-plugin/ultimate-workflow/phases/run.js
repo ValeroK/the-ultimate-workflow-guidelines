@@ -46,14 +46,10 @@ const VERIFY = (args && typeof args.verify === 'string' && args.verify.trim()) |
 const TARGETED_ONLY = Boolean(VERIFY) && Boolean(args) && args.related === false
 // The guard on a test the run corrects (lib/test-guard.js), next to the CLI: `node "<plugin>/lib/test-guard.js"`.
 const GUARD = /experts[\\/]experts\.js/.test(CLI) ? CLI.replace(/experts[\\/]experts\.js/, 'lib/test-guard.js') : ''
-// The other repositories of the plan (run-start writes them): `demo:path` is a file of the repository `demo`.
+// The other repositories of the run (run-start writes them), each by its folder in the run folder: `api/src/a.js` is a
+// file of the repository `api`, at that same path.
 const REPOS = Array.isArray(args && args.repos) ? args.repos.filter((x) => x && typeof x.name === 'string' && typeof x.dir === 'string') : []
-const repoOf = (p) => {
-  const m = /^([A-Za-z0-9][A-Za-z0-9._-]*):(?![\\/])(.*)$/.exec(String(p))
-  return m ? REPOS.find((x) => x.name === m[1]) || null : null
-}
-/** A file as a command can open it: one of another repository becomes its place on disk. */
-const onDisk = (p) => (repoOf(p) ? `${repoOf(p).dir}/${String(p).slice(repoOf(p).name.length + 1)}` : p)
+const repoOf = (p) => REPOS.filter((x) => String(p).startsWith(`${x.name}/`)).sort((a, b) => b.name.length - a.name.length)[0] || null
 const reposOfCard = (card) => REPOS.filter((x) => (card.paths || []).some((p) => repoOf(p) === x))
 // Each repository has its own command for related tests, or none. `place`: one of REPOS, or null for the main one.
 const targetedIn = (place) => (place ? Boolean(VERIFY) && place.related === false : TARGETED_ONLY)
@@ -61,13 +57,13 @@ const verifyIn = (place) => (place ? `${VERIFY} --repo ${place.name}` : VERIFY)
 /** What a card with a path in another repository is told to run. */
 function testsOfRepos(card) {
   const own = reposOfCard(card)
-  if (!TARGETED_ONLY && !own.some(targetedIn)) return `Each repository has its own tests: after a change there, run \`${VERIFY} --repo <its name>\`; for the files with no name, which are in this repository, run \`${VERIFY}\` with no --repo (the main repository has no name to give); and the card is green only when the tests of every repository it changed pass.`
+  if (!TARGETED_ONLY && !own.some(targetedIn)) return `Each repository has its own tests: after a change there, run \`${VERIFY} --repo <its folder>\`; for the files of this folder's own repository, run \`${VERIFY}\` with no --repo; and the card is green only when the tests of every repository it changed pass.`
   // One of the plain commands would run a whole suite: each repository of the card is given its own.
   const places = [...own, ...((card.paths || []).some((p) => !repoOf(p)) ? [null] : [])]
   const step = (place) => (targetedIn(place)
     ? `the plan names no command for related tests there, so write one command line that runs only the tests of your change, as it runs in the folder of that repository, into the file \`.ultimate-workflow/run/targeted.txt\` of this folder, and run \`${verifyIn(place)} --targeted-file .ultimate-workflow/run/targeted.txt\`; never run \`${verifyIn(place)}\` without that file, which would run the whole suite there`
     : `after a change run \`${verifyIn(place)}\``)
-  return `Each repository has its own tests and its own command: ${places.map((p) => `for the files ${p ? `of \`${p.name}:\`` : 'with no name, which are in this repository (it has no name to give)'}, ${step(p)}`).join('. And ')}. The card is green only when the tests of every repository it changed pass.`
+  return `Each repository has its own tests and its own command: ${places.map((p) => `for the files ${p ? `under \`${p.name}/\`` : "of this folder's own repository"}, ${step(p)}`).join('. And ')}. The card is green only when the tests of every repository it changed pass.`
 }
 const testCorrections = []
 // Rules 10, 12 and 13: each flag of a card, and each changed test that a commit found. The report and the final review
@@ -85,7 +81,7 @@ function testRunAgain(owner, { repo, command }) {
   const place = REPOS.find((x) => x.name === repo) || null
   // With no command for related tests, the plain command would run the whole suite: the same named tests run again.
   if (!targetedIn(place) || !command) return { command: `${verifyIn(place)} --json` }
-  const path = `${cardDir(owner)}/targeted${repo ? `-${repo}` : ''}.txt`
+  const path = `${cardDir(owner)}/targeted${repo ? `-${repo.replace(/\//g, '-')}` : ''}.txt`
   return { command: `${verifyIn(place)} --targeted-file ${q(path)} --json`, file: { path, text: String(command) } }
 }
 
@@ -155,7 +151,6 @@ async function ask(prompt, opts) {
 }
 const CARDS = Array.isArray(args && args.cards) ? args.cards.filter((c) => c && typeof c.name === 'string') : []
 const AVAILABLE = Array.isArray(args && args.available) ? args.available.filter((e) => e && typeof e.name === 'string' && typeof e.agent === 'string' && Array.isArray(e.stages)) : []
-const PLAN_EXPERTS = Array.isArray(args && args.planExperts) ? args.planExperts.filter((n) => typeof n === 'string') : []
 const PROTOCOL = String((args && args.protocol) || '').trim()
 const EXPERTS_DIR = String((args && args.expertsDir) || '')
 // A resume names one card, or is `{ all: true }` (bare --resume): every card not committed runs again.
@@ -167,8 +162,8 @@ const missing = [['plan', PLAN], ['feature', FEATURE], ['cli', CLI], ['base', BA
 if (missing.length > 0) return { ok: false, error: `args ${missing.join(', ')} missing: run experts.js script --phase run, which writes them in. Nothing was started.` }
 if (CARDS.length === 0) return { ok: false, error: `The plan ${PLAN} has no cards. Nothing was started.` }
 // These names go into the commands with no quotes, and into branch and folder names.
-const badName = [FEATURE, ...CARDS.map((c) => c.name), ...REPOS.map((x) => x.name)].find((n) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n))
-if (badName !== undefined) return { ok: false, error: `The name ${JSON.stringify(badName)} (of the feature, a card or a repository) must be letters, digits, dot, dash or underscore, and begin with a letter or a digit. Nothing was started.` }
+const badName = [FEATURE, ...CARDS.map((c) => c.name)].find((n) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n)) || REPOS.map((x) => x.name).find((n) => !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(n) || n.split('/').includes('..'))
+if (badName !== undefined) return { ok: false, error: `The name ${JSON.stringify(badName)} (of the feature, a card or a repository folder) must be letters, digits, dot, dash or underscore (and slash in a folder), and begin with a letter or a digit. Nothing was started.` }
 
 // Every agent that runs a command is told who asked for it. Without this the S0 agents refused to
 // commit ("the workflow text carries no user authority").
@@ -278,9 +273,7 @@ const unreadAfter = (fix) => `what ${fix} changed could not be read (fix-after g
 
 // ---- the one review (the same code as the by-hand review, phases/review.js) ----
 
-// @shared recheck
 // @shared lane-helpers
-// @shared selection
 // @shared experts-check
 // @shared review-core
 // @shared core-lenses
@@ -304,28 +297,9 @@ const reviewSkillsFor = (name) => skillsOf(CARDS.flatMap((c) => (c.reviewSkills 
 const status = {}
 const report = []
 const packs = {}
-// run-start sent the warnings of the packs it built, once each.
-const warned = new Set(CARDS.flatMap((c) => (c.preflight && c.preflight.warnings) || []))
 const lanes = []
 let lastParkKey = ''
 let stoppedBecause = ''
-// The card at which the run stopped, when a card stopped it; and whether the user was told.
-let stoppedCard = ''
-let stopTold = false
-
-/** The one notice of a stop, sent as soon as the run has stopped. It never changes what the run does or reports. */
-async function tellStop() {
-  if (!stoppedBecause || stopTold) return
-  stopTold = true
-  // The stop text can hold a park reason that an agent wrote: it goes in a file, whole, never on the command line.
-  const file = `${RUN_DIR}/stop-reason.txt`
-  try {
-    await runSteps('stopped:notify', [cliCmd('notify', '--feature', FEATURE, '--kind', 'stopped', ...(stoppedCard ? ['--card', stoppedCard] : []), '--reason-file', q(file), '--action', q('read the report, then /ultimate-workflow:feature --resume'))], [{ path: file, text: stoppedBecause }])
-  } catch (err) {
-    log(`the notice of the stop was not sent: ${err.message}`)
-  }
-}
-
 // Rule 22: what two parks are compared by. A card whose loop stopped on red tests has its list of failing test names, as
 // loop-step reads it; with names nobody can read it matches no card (an empty key). Any other park has its whole reason,
 // never its start only: numbers stay, because a port or an asserted value tells two causes apart. Only a hash of a commit
@@ -334,7 +308,7 @@ const parkKey = (reason, redTests, failureHash) => (redTests
   ? (failureHash ? `failing tests ${failureHash}` : '')
   : String(reason || '').toLowerCase().replace(/\b(?=\d*[a-f])[0-9a-f]{7,}\b/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim())
 
-// The command that acts on a held card, for the notice and the report.
+// The command that acts on a held card, for the report.
 const resumeCmd = (name, needsDecision) => (needsDecision ? `/ultimate-workflow:feature --resume ${name} --accept (take the decision into the plan), or --resume ${name} (run it again within the plan)` : `/ultimate-workflow:feature --resume ${name}`)
 
 async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureHash = '' } = {}) {
@@ -346,14 +320,12 @@ async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureH
   const avoided = String(RESUME && RESUME.avoid || '').replace(/^needs a decision the plan does not state:\s*/i, '').replace(/\s*\r?\n\s*/g, ' ').trim()
   const reason = rerunFailed ? `cannot be done within the plan: needs decision ${avoided}; run --resume ${card.name} --accept to allow it, or change the plan.\n- detail, from the run within the plan: ${String(reasonIn).replace(/\s*\r?\n\s*/g, ' ')}` : reasonIn
   const reasonFile = `${cardDir(card.name)}/park-reason.txt`
-  // The user hears about it now, from the same step: the notice names the card, why and what to run.
   const unproven = unprovenByCard[card.name]
   const journalFile = `${cardDir(card.name)}/journal.txt`
-  const [parked, , journaled] = await runSteps(
+  const [parked, journaled] = await runSteps(
     `${card.name}:park`,
     [
       cliCmd('park', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE, '--reason-file', q(reasonFile), ...(needsDecision ? ['--needs-decision'] : [])),
-      cliCmd('notify', '--feature', FEATURE, '--kind', needsDecision ? 'needs-decision' : 'parked', '--card', card.name, '--reason-file', q(reasonFile), '--action', q(resumeCmd(card.name, needsDecision))),
       cliCmd('journal add', '--feature', FEATURE, '--card', card.name, '--status', 'parked', '--from', q(journalFile), '--lessons-file', q(lessonsFileOf(card.name)), '--compact'),
     ],
     [{ path: reasonFile, text: reason }, { path: journalFile, text: parkJournal(card, reason, extra.build) }, ...(unproven ? [{ path: `${cardDir(card.name)}/verify-first.json`, text: JSON.stringify(unproven) }] : [])]
@@ -365,7 +337,6 @@ async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureH
   if (key && key === lastParkKey) stoppedBecause = `two cards in a row were parked for the same reason: ${entry.reason}`
   lastParkKey = key
   if (!parked || !parked.ok) stoppedBecause = stoppedBecause || `card ${card.name} could not be parked (${entry.parkError}), so the tree may still hold its work`
-  if (stoppedBecause) stoppedCard = stoppedCard || card.name
   if (!journaled || journaled.ok !== true) log(`The journal entry of card ${card.name} was not written (${(journaled && journaled.reason) || 'journal add gave no usable answer'})`)
   return entry
 }
@@ -404,17 +375,6 @@ async function repairInput(card, pre) {
   return { pre: made, ...(made.ok === true ? { repair: `${pre.reason}. The repair: ${fixed.summary}`, account: { file: accountFile, text: `${pre.reason}. The repair: the agent wrote no file for its account` } } : {}) }
 }
 
-/** The notices of a pack made again after a repair (run-start sent those of the first pack). A warning goes once, however many cards carry it. */
-async function noticesOf(card, pre) {
-  for (const w of (pre.warnings || []).filter((x) => !warned.has(x))) {
-    warned.add(w)
-    // The warning can hold text from the plan (a cited name), so it goes through a file and never onto the command line.
-    const warningFile = `${RUN_DIR}/warning-${warned.size}.txt`
-    await runSteps(`${card.name}:warning`, [cliCmd('notify', '--feature', FEATURE, '--kind', 'warning', '--card', card.name, '--reason-file', q(warningFile))], [{ path: warningFile, text: w }])
-  }
-  if (pre.overBudget) await runSteps(`${card.name}:budget`, [cliCmd('notify', '--feature', FEATURE, '--kind', 'over-budget', '--card', card.name, '--reason', q(`the context pack is about ${pre.tokens} tokens, over its budget of ${pre.budget}: the required entries alone are too large`))])
-}
-
 // The rules of each fix the run asks for, also of the repair of a broken manifest.
 const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${TARGETED_ONLY ? targetedRule(VERIFY) : VERIFY ? `After each change run \`${VERIFY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} A major one is not committed without the user. When a finding asks only for a test, change no source code. If its test fails, so that the source must change, make the smallest change and list it in decisions with major true. List each test file you change in testEdits with the reason: the user and the review get every changed test. When not green, include the failure output verbatim.${VERIFY ? ` ${RED_RUN_RULE}` : ''}`
 
@@ -428,9 +388,10 @@ async function runCard(card) {
     if (!pre.ok) return parkCard(card, pre.reason || 'missing input')
     flags.push({ kind: 'input', text: repaired.repair })
     queueNote({ card: card.name, round: 1, kind: 'input', text: repaired.account.text, textFile: repaired.account.file })
-    await noticesOf(card, pre)
   }
-  if (pre.tokens !== undefined) packs[card.name] = { tokens: pre.tokens, budget: pre.budget }
+  // The warnings of a pack made again after a repair go to the report with the card (run-start kept those of the first pack).
+  const repacked = flags.length > 0
+  if (pre.tokens !== undefined) packs[card.name] = { tokens: pre.tokens, budget: pre.budget, ...(repacked && (pre.warnings || []).length > 0 ? { warnings: pre.warnings } : {}), ...(repacked && pre.overBudget ? { overBudget: true } : {}) }
   // The plan shows the card as running before any code, so a run that dies inside it leaves it there. The command goes
   // with the first step of the card after its tests are written.
   let starting = cliCmd('card-status', '--plan', q(PLAN), '--card', card.name, '--status', q(RESUME && RESUME.card === card.name ? 'running (resumed)' : 'running'))
@@ -458,7 +419,7 @@ async function runCard(card) {
   const codeBrief = briefFor('code')
   const skills = [...testsBrief.skills, ...codeBrief.skills]
   const carriedText = [...(rerun ? [`The last attempt at this card was stopped for a decision the plan does not state, and the user did not accept it: ${rerun.avoid}. Stay within the plan: do not take that decision again. If the card cannot be done without it, say so and stop.`] : []), ...(RESUME && RESUME.card === card.name && RESUME.accepted ? [`The user accepted this decision, which is now in the plan's Decisions: ${RESUME.accepted}`] : []), ...(card.carried || [])]
-  const locate = `This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. Change only files under this card's paths (${(card.paths || []).join(', ')}) and the tests for it.${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. A path of this card that begins with a name and a colon is in another repository: ${reposOfCard(card).map((x) => `\`${x.name}:\` is the folder ${x.dir}`).join('; ')}. Work in that folder for those files. ${testsOfRepos(card)} Report a file of another repository with its name in front (\`${reposOfCard(card)[0].name}:path/in/that/repository\`).` : ''}`
+  const locate = `This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. Change only files under this card's paths (${(card.paths || []).join(', ')}) and the tests for it.${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. The paths of this card under ${reposOfCard(card).map((x) => `\`${x.name}/\``).join(', ')} are in another repository, at the same path in this folder. ${testsOfRepos(card)}` : ''}`
   // A card whose paths are all in one repository is tested there, with that repository's command; `only` is that
   // repository when it is not the main one. A card of several is given each command in `locate`.
   const only = reposOfCard(card).length === 1 && (card.paths || []).every((p) => repoOf(p)) ? reposOfCard(card)[0] : null
@@ -515,7 +476,7 @@ async function runCard(card) {
             // later change of a test (rule 12). A card with no record lists every test it adds.
             snapshot: async (files, asWritten, confirm = '') => {
               const run = confirm ? confirmRun(confirm) : null
-              const got = await cardSteps(`${card.name}:tests-before`, [`${GUARD} snapshot ${q(`${cardDir(card.name)}/tests-before.json`)} ${files.map(onDisk).map(q).join(' ')}`, ...(asWritten ? [cliCmd('test-snapshot', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE)] : []), ...(run ? [run.command] : [])], run ? [run.file] : [])
+              const got = await cardSteps(`${card.name}:tests-before`, [`${GUARD} snapshot ${q(`${cardDir(card.name)}/tests-before.json`)} ${files.map(q).join(' ')}`, ...(asWritten ? [cliCmd('test-snapshot', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE)] : []), ...(run ? [run.command] : [])], run ? [run.file] : [])
               const [s, written] = got
               if (run) confirmed = { command: confirm, ok: Boolean(got[got.length - 1] && got[got.length - 1].ok === true) }
               if (asWritten && !(written && written.ok === true)) {
@@ -584,7 +545,6 @@ async function runCard(card) {
     // Every other card would meet the same machine: the run stops here, with the one thing to fix.
     if (build.environment) {
       stoppedBecause = stoppedBecause || String(build.environment).replace(/\s*\r?\n\s*/g, ' ')
-      stoppedCard = stoppedCard || card.name
     }
     return held
   }
@@ -698,24 +658,16 @@ function nextReady() {
 }
 
 for (let card = nextReady(); card && !stoppedBecause; card = nextReady()) await runCard(card)
-await tellStop()
 for (const c of CARDS) {
   if (status[c.name] !== undefined) continue
   status[c.name] = stoppedBecause ? 'not started' : 'blocked'
   report.push({ card: c.name, title: c.title, status: status[c.name], reason: stoppedBecause ? `the run stopped: ${stoppedBecause}` : 'its dependencies never became ready (a cycle)' })
 }
 // Each card blocked behind a parked one says which in the plan; a card not started stays pending.
-// The user gets one notice for all of them.
 const blockedCards = report
   .filter((e) => e.status === 'blocked' && /^depends on (\S+), which is/.test(e.reason || ''))
   .map((e) => ({ card: e.card, by: /^depends on (\S+),/.exec(e.reason)[1] }))
 const blockedSteps = blockedCards.map((b) => cliCmd('card-status', '--plan', q(PLAN), '--card', b.card, '--status', q(`blocked by ${b.by}`)))
-if (blockedCards.length) {
-  const behind = [...new Set(blockedCards.map((b) => b.by))]
-  const roots = behind.filter((by) => status[by] === 'parked' || status[by] === 'needs-decision')
-  const why = `${blockedCards.length} ${blockedCards.length === 1 ? 'card is' : 'cards are'} blocked: ${behind.map((by) => `${blockedCards.filter((b) => b.by === by).map((b) => b.card).join(', ')} behind ${by}`).join('; ')}`
-  blockedSteps.push(cliCmd('notify', '--feature', FEATURE, '--kind', 'blocked', '--reason', q(why), ...(roots.length ? ['--action', q(roots.map((by) => `settle ${by} first: ${resumeCmd(by, status[by] === 'needs-decision')}`).join('; '))] : [])))
-}
 if (blockedSteps.length) await runSteps('blocked:status', blockedSteps)
 
 // ---- a fix in the loop ----
@@ -1065,7 +1017,7 @@ let waiting = waitingFor()
 const anyCommitted = Object.values(status).includes('committed')
 const RANGE = `${BASE}..HEAD`
 // The saved answer of prepare holds every skill text, too long for the command runner to copy: only these parts are printed (the files, the line count, the diff marker and its absolute path).
-const PREPARE_LINE = "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({ok:true,changedLines:p.changedLines,files:p.files,marker:p.marker,diffFile:p.diffFile}))"
+const PREPARE_LINE = "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({ok:true,changedLines:p.changedLines,files:p.files,marker:p.marker,diffFile:p.diffFile,experts:p.experts}))"
 // With one repository, a first run that nothing stopped reads the state and prepares the review in one step; the prepare is
 // not used when the state says there is nothing to review.
 const earlyPrepare = anyCommitted && REPOS.length === 0 && !RESUME && !stoppedBecause && waiting.length === 0
@@ -1092,9 +1044,9 @@ setPhase('Review')
 // `reviewCurrent`: only the plan was committed after the review (run-finish does that), so the review stands.
 const nothingNew = Boolean(state.reviewedHead) && (state.reviewedHead === state.head || state.reviewCurrent === true) && state.reposMoved !== true
 const covered = (head) => Boolean(head) && head === state.head && state.reposMoved !== true
-const planned = PLAN_EXPERTS.filter((n) => AVAILABLE.some((e) => e.name === n))
 // What differs from the by-hand review: the labels, an agent that returns nothing is asked once more, the skills come
-// from the cards' planned files, and the agents run under the run's model setting.
+// from the cards' planned files, and the agents run under the run's model setting. The experts are prepare's, from the diff.
+const prepExperts = (prep) => (prep && Array.isArray(prep.experts) ? prep.experts.filter((n) => AVAILABLE.some((e) => e.name === n)) : [])
 const abs = (p) => (ROOT && p && !/^([A-Za-z]:)?[\\/]/.test(p) ? `${ROOT.replace(/[\\/]$/, '')}/${p}` : p)
 const reviewOpts = {
   available: AVAILABLE,
@@ -1107,7 +1059,6 @@ const reviewOpts = {
   agentOpts: { phase: 'Review', ...modelOpt(IMPLEMENTER_MODEL) },
   skillsFor: reviewSkillsFor,
   droppedFor: () => [],
-  skillNames: (n) => reviewSkillsFor(n).map((s) => s.name),
 }
 /** Prepare a range (saves the diff the experts read, fingerprints the range), review it, and record the lane. */
 const SMALL_DIFF_LINES = 600
@@ -1120,10 +1071,11 @@ async function reviewAndRecord(range, tag, over, pre = {}) {
   const [prep] = pre.prep !== undefined ? [pre.prep] : await runSteps(`${tag}:prepare`, [prepareCmd(range, prepared, PREPARE_LINE, prepared)])
   if (!prep || prep.ok !== true) return { ran: false, reason: 'the review could not start: experts.js prepare did not report success' }
   const small = !over.expertsOnly && Number.isFinite(prep.changedLines) && prep.changedLines <= SMALL_DIFF_LINES
+  const experts = over.experts || prepExperts(prep)
   // The security lens stays when no security expert reads the change.
-  const lensCut = small ? { coreLenses: ['correctness', ...((over.planned || planned || []).includes('security') ? [] : ['security'])] } : {}
+  const lensCut = small ? { coreLenses: ['correctness', ...(experts.includes('security') ? [] : ['security'])] } : {}
   if (small) log(`a small change (${prep.changedLines} changed lines): the general review is the ${lensCut.coreLenses.join(' and ')} lens, beside the experts`)
-  const rv = await reviewRange({ ...reviewOpts, ...(prep.diffFile ? { diffFile: prep.diffFile } : {}), marker: prep.marker, ...over, ...lensCut, range, runRecord: reviewRecord(), ...(over.labelPrefix ? {} : { labelPrefix: `${tag}:` }) })
+  const rv = await reviewRange({ ...reviewOpts, ...(prep.diffFile ? { diffFile: prep.diffFile } : {}), marker: prep.marker, ...over, experts, ...lensCut, range, runRecord: reviewRecord(), ...(over.labelPrefix ? {} : { labelPrefix: `${tag}:` }) })
   if (!rv.ok) return { ran: false, reason: rv.error || 'the review returned no result', failedLenses: rv.failedLenses || [] }
   const laneFile = `${RUN_DIR}/${tag}-lane.json`
   const readsBefore = pre.fixes === true && (rv.findings || []).some((f) => f.confidence === 'high' || f.confidence === 'medium')
@@ -1213,15 +1165,14 @@ const withEarlier = (earlier, latest) => {
 
 /** After the fixes, ONE experts-only check of what they changed. Whatever it finds goes in the report: nothing is fixed from it. */
 // `raised`: after fixes of review findings, only the experts who raised them look again; with none named, all of them.
-// With experts named, none joins on its review skills: those come from the cards' planned files, not from the fix.
 // `testsChanged`: with no expert to look, the test-coverage lens does, because a changed test is never left unread.
 async function checkFixes(raised = [], testsChanged = false, prep) {
   checks += 1
-  const experts = raised.length > 0 ? raised : review.experts || planned
+  const experts = raised.length > 0 ? raised : review.experts || []
   // With no expert to look, a lens does: a check that nobody makes is no check.
   const who = experts.length === 0 && (testsChanged || fullFixCommitted) ? { expertsOnly: false, coreLenses: [...(fullFixCommitted ? ['correctness'] : []), ...(testsChanged ? ['test-coverage'] : [])] } : { expertsOnly: true }
   const latest = reviewedHead
-    ? await reviewAndRecord(`${reviewedHead}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, { ...who, recheck: false, planned: experts, ...(raised.length > 0 ? { skillNames: undefined } : {}) }, { prep })
+    ? await reviewAndRecord(`${reviewedHead}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, { ...who, experts }, { prep })
     : { ran: false, reason: 'the head the review covered could not be read, so the fixes were not checked' }
   fixupReview = withEarlier(fixupReview, latest)
 }
@@ -1238,7 +1189,7 @@ if (saved) {
   log('the committed work is what the saved review read, so the reviewers are not asked again')
   review = { ran: true, replayed: true, range: saved.range || RANGE, runFiles: [], lane: saved.lane, failedLenses: [], findings, refuted: [], unverified, experts: saved.experts, recorded, ...(recorded ? {} : { recordProblem: 'the saved review was not recorded as evidence (experts.js record printed nothing usable)' }), fixed: [], decisions: [], leftInReport: findings.length }
 } else if (mayReview) {
-  review = await reviewAndRecord(RANGE, 'review', { planned }, { prep: readPrep, fixes: true })
+  review = await reviewAndRecord(RANGE, 'review', {}, { prep: readPrep, fixes: true })
   if (review.ran) {
     const confirmed = review.findings
     // A confirmed finding of high or medium confidence in a file of this run is fixed in the loop, one agent for each, and
@@ -1342,14 +1293,12 @@ if (saved) {
     if (toCheck) await checkFixes([...new Set(taken.map((f) => f.lens).filter((l) => (review.experts || []).includes(l)))], testsChanged, checkPrep)
   }
 }
-await tellStop()
 
 // The one full run, after the review and its fixes: when this run did not stop, and it committed a card, or an earlier
 // session did and no passing full run covers the work as it is (a stop came after the cards).
 if ((committedNow() > 0 || state.fullOwed === true) && !stoppedBecause) {
   setPhase('Full suite')
   await fullSuiteCheck('full-suite')
-  await tellStop()
 }
 
 // One record for the whole branch, so `experts.js check --range <base>..<head>` is one command: the review's findings that no
@@ -1389,12 +1338,12 @@ setPhase('Harvest')
 const harvested = covered(state.harvestedHead) && !fixesCommitted
 // Branch names from run.json, shown to an agent: only names of the right shape are passed on.
 const openHarvests = (state.openHarvests || []).filter((b) => /^uw\/harvest\/[A-Za-z0-9._-]+$/.test(b))
-// What run-finish does after the script, in code: the harvest branch, the run-state record, the finished notice (and the notes still queued).
+// What run-finish does after the script, in code: the harvest branch and the run-state record (and the notes still queued).
 let proposalsToBranch = null
 let harvest = { ran: false, reason: agentCommitted ? `nothing more is committed: ${agentCommitted}` : stateError ? stateError : waiting.length > 0 ? waitingReason(waiting) : !anyCommitted ? 'nothing was committed' : harvested ? 'no card was committed since the last harvest' : '' }
 if (anyCommitted && !agentCommitted && !stateError && waiting.length === 0 && !harvested) {
   const routed = await ask(
-    `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`${x.name}\` in ${x.dir}, \`git -C ${q(x.dir)} log --oneline -20\``).join('; ')}). The lessons are written in this repository only.` : ''}${openHarvests.length > 0 ? ` Earlier harvests of this feature are still open on ${openHarvests.join(', ')}: read what each holds (\`git log ${BASE}..<branch>\` and \`git show\`) and drop what they already hold.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of ${GOTCHAS_FILE}, memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
+    `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`git -C ${q(x.name)} log --oneline -20\``).join('; ')}). The lessons are written in this folder only.` : ''}${openHarvests.length > 0 ? ` Earlier harvests of this feature are still open on ${openHarvests.join(', ')}: read what each holds (\`git log ${BASE}..<branch>\` and \`git show\`) and drop what they already hold.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of ${GOTCHAS_FILE}, memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
 
 Route each lesson worth keeping: "Beware / Don't / Note that" is a Gotcha (path ${GOTCHAS_FILE}); "how X works / why we picked Y" extends or starts a memory/<topic>.md (a new topical needs description, paths and keywords, its header; never propose an edit to memory.md, its index is generated); one dated summary of the whole run is a progress.md entry. Discard what is already recorded, obvious from the code, a one-off slip, or not durable, and say why. For each kept one write the exact text to add, in the voice of the target file. ${NO_QUOTA}`,
     { agentType: agentName('uw-harvester'), label: 'harvest', phase: 'Harvest', schema: PROPOSALS }
@@ -1434,7 +1383,6 @@ if (uncommittedEdits.size > 0) {
   stoppedBecause = stoppedBecause ? `${stoppedBecause}. ${text}` : text
 }
 // Edits that stay uncommitted can be the only stop.
-await tellStop()
 
 // The full suite, said plainly: the report and the summary use these words.
 const unstable = [...new Set(fullSuite.runs.flatMap((x) => x.unstable || []))]
@@ -1454,7 +1402,7 @@ const passedFirstText = passedFirst.length > 0 ? ` VERIFY TESTS PASSED ON FIRST 
 const correctedText = testCorrections.length > 0 ? ` TESTS CORRECTED BY THE RUN: ${testCorrections.map((c) => `card ${c.card} (${c.citedPlan ? 'corrected by the code round, each with a plan line: ' : c.byCodeRound ? 'changed by the code round: ' : ''}${c.corrected.map((t) => `${t.verdict === 'removed' ? 'removed ' : t.verdict === 'agrees with the plan' ? 'kept ' : ''}${t.test}${t.planReference ? `, plan: ${t.planReference}` : ''}`).join('; ') || 'see its decisions'}${(c.counted || []).length > 0 ? `; counted: ${c.counted.join(', ')}` : ''})`).join('; ')}. Read them before you merge.` : ''
 const leftOutText = leftOut.length > 0 ? ` LEFT OUT BY A CARD: ${leftOut.map((c) => `card ${c.card}: ${c.items.join(' | ')}`).join('; ')}. Decide on each before you merge.` : ''
 const counts = report.reduce((n, r) => ({ ...n, [r.status]: (n[r.status] || 0) + 1 }), {})
-// Whether the branch was reviewed by the experts, said plainly: the report, the notice and the summary use these words.
+// Whether the branch was reviewed by the experts, said plainly: the report and the summary use these words.
 // A run that waited, stopped or could not review never reads as ready to merge.
 // A saved review does not cover a fix of this session whose check did not finish.
 const savedReview = nothingNew && !checkIncomplete && state.reviewed && state.reviewed.head ? state.reviewed : null
@@ -1484,26 +1432,12 @@ const notReadyWhy = [
 ]
 const notReady = notReadyWhy.length > 0 ? `. NOT READY TO MERGE: ${notReadyWhy.join('; ')}` : ''
 const reviewedText = `${reviewed ? `Reviewed by the experts at ${reviewed.head || 'the run head'}: ${reviewed.open} finding${reviewed.open === 1 ? '' : 's'} open` : `NOT REVIEWED: ${notReviewedWhy}`}${notReady}`
-// One notice when the run ends, with the counts, whatever the outcome.
-const held = report.filter((e) => e.status === 'parked' || e.status === 'needs-decision').map((e) => e.card)
-// It is the notice of the whole run, so it names every blocker: each card held and each card blocked.
-const namesOf = (...kinds) => report.filter((e) => kinds.includes(e.status) && !gone.has(e.card)).map((e) => e.card)
-const blockers = [['parked', namesOf('parked')], ['needs a decision', namesOf('needs-decision')], ['blocked', namesOf('blocked')]].filter(([, list]) => list.length > 0).map(([what, list]) => `${what}: ${list.join(', ')}`)
-const finishedText = [Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ') || 'no cards', ...blockers, ...(stoppedBecause ? ['stopped'] : []), reviewedText].join('; ')
-const finishedAction = held.length
-  ? `${notReady ? `do not merge yet${notReady}. ` : ''}settle ${held.join(', ')}: the report lists the command for each`
-  : notReady
-    ? `do not merge yet${notReady}. ${uncommittedEdits.size > 0 ? 'Commit or discard those edits, then run' : 'Read the report, then run'} /ultimate-workflow:feature --resume`
-    : reviewed
-    ? `read the report (${reviewed.open} finding${reviewed.open === 1 ? '' : 's'} open), then merge uw/run/${FEATURE}${(reviewed.ranges || []).length ? `; before merging: ${reviewed.ranges.map((r) => `${CLI} check --range ${r}`).join(' and ')}` : ''}`
-    : `do not merge yet: ${reviewedText}. Run /ultimate-workflow:feature --resume, or /ultimate-workflow:review`
-// The one finished notice is sent by run-finish, with these texts. It also writes the notes still queued, then the report.
+// run-finish writes the notes still queued, then the report.
 const finish = {
   notes: noteQueue.splice(0),
   proposals: proposalsToBranch,
   holdReview,
   record: { review: recordReview, open: openCount },
-  notice: { reason: finishedText, action: finishedAction },
 }
 return {
   ok: true,

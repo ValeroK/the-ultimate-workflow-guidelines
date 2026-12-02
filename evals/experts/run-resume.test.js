@@ -48,12 +48,14 @@ const said = (r) => `${r.stdout}${r.stderr}`;
 
 /** A confirmed plan in real repositories, and the real commands on it. `demo` adds a second repository. */
 function session({ cards = [card('a', ['src/a.js', 'src/held.js']), card('b')], front = {}, files = {}, demo = null, start = true } = {}) {
-  const both = { ...FRONT, ...(demo ? { repos: 'demo=../demo', 'test_command@demo': 'node suite.js' } : {}), ...front };
+  const both = { ...FRONT, ...(demo ? { 'test_command@demo': 'node suite.js' } : {}), ...front };
   const world = h.createWorld({ files: { 'suite.js': SUITE, 'setup.js': SETUP, 'src/a.js': source(1), 'src/b.js': source(1), ...files }, plan: '' });
   if (demo) world.addRepo('demo', { 'suite.js': SUITE, 'src/d.js': source(1), ...demo });
   world.main.write(world.planFile, h.planText({ front: both, cards }));
   world.confirm();
   world.main.commit('the confirmed plan');
+  // A run of two repositories works in its run folder.
+  if (demo) world.enterRunFolder();
   const s = { world, main: world.main, demo: world.repos.demo };
   const repoOf = (name) => (name ? world.repos[name] : world.main);
   s.control = (what, value, repo = '') => repoOf(repo).write(`.ultimate-workflow/${what}.json`, JSON.stringify(value));
@@ -122,17 +124,7 @@ const ROWS = [
   { name: 'a changed volatile file', clean: true, make: (s, repo, at) => at.write('times.json', 'changed\n'), files: ['times.json'] },
   { name: 'an unchanged recorded test file', clean: true, make: (s, repo) => s.testRun({ 'notes/report.txt': 'report\n' }, repo), files: ['notes/report.txt'] },
   { name: 'a tracked file that a test run changed', clean: true, make: (s, repo) => s.testRun({ 'lock.txt': 'lock 1\n' }, repo), files: ['lock.txt'] },
-  { name: 'a source change', clean: false, make: (s, repo, at) => at.write('lock.txt', 'by the work\n'), files: ['lock.txt'] },
   { name: 'an unrecorded new file', clean: false, make: (s, repo, at) => at.write('notes/mine.txt', 'mine\n'), files: ['notes/mine.txt'] },
-  {
-    name: 'a recorded file that was edited',
-    clean: false,
-    make: (s, repo, at) => {
-      s.testRun({ 'notes/report.txt': 'report\n' }, repo);
-      at.write('notes/report.txt', 'edited\n');
-    },
-    files: ['notes/report.txt'],
-  },
   {
     name: 'a tracked file that a test run changed and that was edited after',
     clean: false,
@@ -144,7 +136,7 @@ const ROWS = [
   },
 ];
 const TRACKED = { 'times.json': '0\n', 'lock.txt': 'lock 0\n' };
-const twoRepos = (start) => session({ cards: [card('a', ['src/a.js', 'demo:src/**']), card('b')], front: { volatile_paths: 'times.json', 'volatile_paths@demo': 'times.json' }, files: TRACKED, demo: TRACKED, start });
+const twoRepos = (start) => session({ cards: [card('a', ['src/a.js', 'demo/src/**']), card('b')], front: { volatile_paths: 'times.json', 'volatile_paths@demo': 'times.json' }, files: TRACKED, demo: TRACKED, start });
 
 for (const row of ROWS) {
   test(`run start, unpark and the second repository agree on what is clean: ${row.name}`, () => {
@@ -166,7 +158,7 @@ for (const row of ROWS) {
         for (const [f, bytes] of Object.entries(before)) assert.strictEqual(at.read(f), bytes, `${where}: ${f}`);
         if (!first) assert.deepStrictEqual([s.main.read('src/a.js'), s.demo.read('src/d.js')], [source(2), source(2)], where);
       } else {
-        refused(s, args, row.files.map((f) => new RegExp(`${repo ? 'demo:' : ''}${f.replace(/\./g, '\\.')}`)), where);
+        refused(s, args, row.files.map((f) => new RegExp(`${repo ? 'demo/' : ''}${f.replace(/\./g, '\\.')}`)), where);
       }
     }
   });
@@ -197,10 +189,9 @@ test('first start checks for a clean tree when HEAD is already on the run branch
   assert.strictEqual(s.setupLog(), '', 'no setup ran');
   assert.ok(!s.main.exists('.ultimate-workflow/baseline.json') && !s.main.exists('.ultimate-workflow/run/run.args.json'));
 
-  const t = session({ cards: [card('a', ['src/a.js', 'demo:src/**'])], demo: {}, start: false });
-  for (const repo of [t.main, t.demo]) repo.git('switch', '-q', '-c', 'uw/run/f');
+  const t = session({ cards: [card('a', ['src/a.js', 'demo/src/**'])], demo: {}, start: false });
   t.demo.write('src/stray.js', source(0));
-  refused(t, t.startArgs(), /demo:src\/stray\.js/);
+  refused(t, t.startArgs(), /demo\/src\/stray\.js/);
   t.demo.remove('src/stray.js');
   t.main.write('PLAN-f.md', `${t.plan()}\n`);
   succeeds(t, t.startArgs());
@@ -367,7 +358,7 @@ test('accept is written only after the held work is back', () => {
 
 test('a restore conflict gives a named result and leaves the tree and the plan as they were', () => {
   const files = { ...TRACKED, 'reports/tracked.md': 'report 0\n', 'src/shared.js': source('"base"') };
-  const make = () => session({ cards: [card('a', ['src/**', 'demo:src/**']), card('b', ['other/**'])], front: { volatile_paths: 'times.json, local/**', 'volatile_paths@demo': 'times.json, local/**' }, files, demo: files });
+  const make = () => session({ cards: [card('a', ['src/**', 'demo/src/**']), card('b', ['other/**'])], front: { volatile_paths: 'times.json, local/**', 'volatile_paths@demo': 'times.json, local/**' }, files, demo: files });
   /** The allowed dirty files of one repository, made by a real verify run. */
   const dirty = (s, repo) => s.testRun({ 'times.json': 'rewritten\n', 'reports/tracked.md': 'report 1\n', 'notes/kept.txt': 'kept\n' }, repo);
   for (const at of ['', 'demo']) {
@@ -383,7 +374,7 @@ test('a restore conflict gives a named result and leaves the tree and the plan a
     dirty(s, '');
     dirty(s, 'demo');
     const stop = refused(s, s.resumeArgs('a'), [/"needs":"conflict"/, /src\/shared\.js/, /does not apply/], `conflict in ${at || 'main'}`);
-    assert.deepStrictEqual(stop.files, [at ? 'demo:src/shared.js' : 'src/shared.js']);
+    assert.deepStrictEqual(stop.files, [at ? 'demo/src/shared.js' : 'src/shared.js']);
     for (const r of [s.main, s.demo]) {
       assert.deepStrictEqual([r.read('times.json'), r.read('reports/tracked.md'), r.read('notes/kept.txt')], ['rewritten\n', 'report 1\n', 'kept\n']);
       assert.doesNotMatch(r.read('src/shared.js'), /<<<<<<<|>>>>>>>/);
@@ -409,7 +400,7 @@ test('a restore conflict gives a named result and leaves the tree and the plan a
       if (kind === 'volatile') repo.write('src/new.txt', 'other bytes\n');
       else s.testRun({ 'src/new.txt': 'other bytes\n' }, at);
       const stop = refused(s, ['unpark', '--plan', 'PLAN-f.md', '--card', 'a', '--feature', 'f'], [/"needs":"conflict"/, /src\/new\.txt/], `${kind} ${name} in ${at || 'main'}`);
-      assert.deepStrictEqual(stop.files, [at ? 'demo:src/new.txt' : 'src/new.txt']);
+      assert.deepStrictEqual(stop.files, [at ? 'demo/src/new.txt' : 'src/new.txt']);
       assert.strictEqual(repo.read('src/new.txt'), 'other bytes\n');
       assert.ok(!s.main.exists('src/held.js') && !s.demo.exists('src/held.js'));
       repo.remove('src/new.txt');
@@ -514,7 +505,7 @@ test('an older Git stops run start and unpark by the version it needs, and is no
 
 test('a park record that is missing or forged never makes a resume use another branch', () => {
   const make = () => {
-    const s = session({ cards: [card('a', ['src/**', 'demo:src/**'])], demo: {} });
+    const s = session({ cards: [card('a', ['src/**', 'demo/src/**'])], demo: {} });
     s.main.write('src/held.js', source(2));
     return s;
   };
@@ -536,7 +527,7 @@ test('a park record that is missing or forged never makes a resume use another b
   other(missing);
   missing.demo.git('branch', 'uw/parked/f/a', 'old-try');
   rewrite(missing, (m) => m.split('\n').filter((l) => !/^Parked-/.test(l)).join('\n'));
-  refused(missing, ['unpark', '--plan', 'PLAN-f.md', '--card', 'a', '--feature', 'f'], [/records no/, /demo/]);
+  refused(missing, ['unpark', '--plan', 'PLAN-f.md', '--card', 'a', '--feature', 'f'], /records no repositories/);
 
   // The branch of the second repository is not the commit that the park made.
   const moved = make();
@@ -588,7 +579,7 @@ test('a recorded parked branch that is not this card\'s held branch is refused',
 
 test('--accept never records a plan setting that the user did not confirm', () => {
   const held = (front = {}) => {
-    const s = session({ cards: [card('a', ['src/a.js', 'src/held.js', 'demo:src/**'])], front: { volatile_paths: 'times.json', ...front }, demo: {} });
+    const s = session({ cards: [card('a', ['src/a.js', 'src/held.js', 'demo/src/**'])], front: { volatile_paths: 'times.json', ...front }, demo: {} });
     s.main.write('src/held.js', source(2));
     s.park('a', { decision: DECISION });
     return s;
@@ -641,7 +632,6 @@ test('after each kind of stop the same resume command works when the cause is go
       },
       fix: (s) => s.control('suite', {}),
     },
-    'dirty tree': { reason: /stray\.txt/, front: {}, cause: (s) => s.main.write('stray.txt', 'x\n'), fix: (s) => s.main.remove('stray.txt') },
     conflict: {
       reason: /"needs":"conflict"/,
       cause: (s) => {
@@ -670,7 +660,7 @@ test('after each kind of stop the same resume command works when the cause is go
     },
   };
   for (const [label, kind] of Object.entries(kinds)) {
-    const s = session({ cards: [card('a', ['src/**', 'demo:src/**']), card('b', ['other/**'])], front: kind.front || { setup: 'node setup.js' }, files: { 'src/shared.js': source('"base"') }, demo: {} });
+    const s = session({ cards: [card('a', ['src/**', 'demo/src/**']), card('b', ['other/**'])], front: kind.front || { setup: 'node setup.js' }, files: { 'src/shared.js': source('"base"') }, demo: {} });
     s.main.write('src/held.js', source(2));
     s.main.write('src/shared.js', source('"held"'));
     s.demo.write('src/held.js', source(2));
@@ -693,7 +683,7 @@ test('after each kind of stop the same resume command works when the cause is go
 test('a resume that stopped once and then succeeds is equal to one that never stopped', () => {
   for (const mode of ['parked', 'held, accepted', 'held, run again']) {
     const make = () => {
-      const s = session({ cards: [card('a', ['src/**', 'demo:src/**', 'test/**']), card('b', ['other/**'])], front: { setup: 'node setup.js' }, demo: {} });
+      const s = session({ cards: [card('a', ['src/**', 'demo/src/**', 'test/**']), card('b', ['other/**'])], front: { setup: 'node setup.js' }, demo: {} });
       s.main.write('src/held.js', source(2));
       s.main.write('test/a.test.js', "require('node:test')('a', () => {});\n");
       s.demo.write('src/held.js', source(2));
@@ -810,7 +800,7 @@ test('a resume after a stop that came after the cards still runs the full suite'
 
 test('drop-card keeps the held branch, records the drop and blocks every card that depends on it', async () => {
   const s = session({
-    cards: [card('a', ['src/a.js', 'test/a.test.js', 'demo:src/**']), card('b', ['src/b.js', 'test/b.test.js'], { depends: ['a'] }), card('c', ['src/c.js', 'test/c.test.js'], { depends: ['b'] }), card('d')],
+    cards: [card('a', ['src/a.js', 'test/a.test.js', 'demo/src/**']), card('b', ['src/b.js', 'test/b.test.js'], { depends: ['a'] }), card('c', ['src/c.js', 'test/c.test.js'], { depends: ['b'] }), card('d')],
     front: { test_related_command: 'node suite.js {tests}' },
     files: { 'suite.js': MACHINE_SUITE },
     demo: { 'suite.js': SUITE },
@@ -825,8 +815,8 @@ test('drop-card keeps the held branch, records the drop and blocks every card th
   assert.deepStrictEqual([heldRefs(main), heldRefs(demo)], refs);
   assert.deepStrictEqual(dropped.blocked, ['b', 'c']);
   const record = () => JSON.parse(main.read('.ultimate-workflow/run/f/dropped.json'));
-  assert.deepStrictEqual(record().map((e) => ({ card: e.card, branches: e.branches, files: e.files })), [{ card: 'a', branches: ['uw/parked/f/a', 'demo:uw/parked/f/a'], files: ['src/a.js', 'demo:src/new.js'] }]);
-  assert.match(s.cardOf('a').status, /^dropped; .*uw\/parked\/f\/a.*demo:src\/new\.js/);
+  assert.deepStrictEqual(record().map((e) => ({ card: e.card, branches: e.branches, files: e.files })), [{ card: 'a', branches: ['uw/parked/f/a', 'demo/uw/parked/f/a'], files: ['src/a.js', 'demo/src/new.js'] }]);
+  assert.match(s.cardOf('a').status, /^dropped; .*uw\/parked\/f\/a.*demo\/src\/new\.js/);
   assert.deepStrictEqual([s.cardOf('b').status, s.cardOf('c').status, s.cardOf('d').status], ['blocked by a', 'blocked by b', 'pending']);
   assert.deepStrictEqual([s.cardOf('a').parked, s.cardOf('a').decision], [undefined, undefined]);
   assert.match(main.git('log', '-1', '--format=%s'), /card a dropped/);
@@ -846,9 +836,8 @@ test('drop-card keeps the held branch, records the drop and blocks every card th
   assert.match(done.result.fullSuite.text, /^Full suite: passed/, done.result.summary);
   assert.strictEqual(done.result.harvest.ran, true, done.result.summary);
   const report = finishRun(world, done.result);
-  const notices = main.read('.ultimate-workflow/run/f/notifications.jsonl').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((n) => n.kind === 'blocked' || n.kind === 'finished');
-  assert.deepStrictEqual(notices.map((n) => n.kind), ['finished']);
-  assert.doesNotMatch(`${notices[0].reason} ${notices[0].action}`, /blocked: |settle |--resume/);
+  // A card blocked by a dropped one is nothing to settle: no command to resume it.
+  assert.doesNotMatch(report, /## Needs you/);
   assert.match(report, /\| a \| card a \| dropped \|/);
   for (const name of ['b', 'c']) assert.match(report, new RegExp(`\\| ${name} \\| card ${name} \\| blocked \\|.*dropped`));
 

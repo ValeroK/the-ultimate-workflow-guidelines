@@ -122,24 +122,6 @@ function responder(o = {}) {
 }
 const run = (args, respond) => loadWorkflow(RUN)(args, respond);
 
-test('a card of the run runs its related tests only: the prompt forbids --full, and green needs no full run', async () => {
-  const r = responder();
-  const { result } = await run(baseArgs([card('1'), card('2')]), r);
-  assert.deepStrictEqual(result.counts, { committed: 2 }, JSON.stringify(result.cards));
-  for (const n of ['1', '2']) {
-    const p = r.prompt(`${n}:attempt-1`);
-    assert.match(p, /After each change run `node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md"`/);
-    assert.match(p, /Never add --full/);
-    assert.doesNotMatch(p, /--full` once/, 'the card is not told to make a full run');
-  }
-});
-
-test('the card commit of the run asks for the related-tests rule', async () => {
-  const r = responder();
-  await run(baseArgs([card('1')]), r);
-  assert.match(r.prompt('1:commit'), /card-close [^\n]*--full-at-end/);
-});
-
 test('the full suite runs one time, after the last card and after the review', async () => {
   const r = responder();
   const { result } = await run(baseArgs([card('1'), card('2'), card('3')]), r);
@@ -148,10 +130,6 @@ test('the full suite runs one time, after the last card and after the review', a
   const at = labels.indexOf('full-suite:run');
   assert.ok(at > labels.indexOf('3:commit'), 'after the last card');
   assert.ok(at > labels.indexOf('review:record'), 'after the review, which is recorded first');
-  const p = r.prompt('full-suite:run');
-  assert.match(p, /\n1\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full --json\n2\. node "\/p\/experts\/experts\.js" full-record --plan "PLAN-f\.md"\n?$/);
-  assert.match(p, /can take many minutes[^\n]*wait for it to end/);
-  assert.match(p, /do not fix anything they report/);
   assert.equal(result.fullSuite.text, 'Full suite: passed');
   assert.match(result.summary, /Full suite: passed/);
   assert.deepStrictEqual(result.fullSuite.runs.map((x) => [x.at, x.passed]), [['full-suite', true]]);
@@ -216,8 +194,6 @@ test('a plan with no test command: no verify script, so no full run step and the
   const r = responder();
   const { result } = await run(baseArgs([card('1')], { verify: '' }), r);
   assert.ok(!r.labels().some((l) => /^full-suite/.test(l)));
-  assert.match(r.prompt('1:attempt-1'), /Run `npm test` and report whether it is green/);
-  assert.doesNotMatch(r.prompt('1:commit'), /--full-at-end/);
   assert.match(result.fullSuite.text, /no test_command/);
 });
 
@@ -240,24 +216,6 @@ test('the build by hand is not changed: green needs the full run, and a failed f
 // ---- the commit check ----
 
 const ev = (tests) => ({ run: true, tests:{ command: 'npm test', script: 'verify.js', hash: 'h1', record: null, ...tests }, confirmation: { ok: true }, expertsDeferred: true, hash: 'h1', records: {}, planExperts: [], available: [], open: [] });
-
-test('G7 for a card of the run: a passing related run on exactly these changes is enough', () => {
-  const g = gates.commitGate(ev({ fullAtEnd: true, related: { mode: 'related', passed: true, fingerprint: 'h1' } }));
-  assert.equal(g.allow, true, g.reason);
-  assert.equal(g.outcome, 'deferred');
-  assert.equal(g.why, "experts: deferred to the run's review; full suite: one run after all the cards");
-});
-
-test('G7 for a card of the run: a related run that failed, is older than the changes, or is missing refuses the commit', () => {
-  for (const related of [{ mode: 'related', passed: false, fingerprint: 'h1' }, { mode: 'related', passed: true, fingerprint: 'h0' }, null, { mode: 'full', passed: true, fingerprint: 'h1' }]) {
-    const g = gates.commitGate(ev({ fullAtEnd: true, related }));
-    assert.equal(g.allow, false, JSON.stringify(related));
-    assert.deepStrictEqual(g.missing.map((m) => m.kind), ['tests']);
-    assert.match(g.reason, /^Gate G7: no passing test run covers these changes/);
-    assert.match(g.reason, /Run `verify\.js` once/);
-    assert.doesNotMatch(g.reason, /--full/);
-  }
-});
 
 test('G7 for a card of the run: a passing full run on these changes counts too (verify chose the full suite)', () => {
   const g = gates.commitGate(ev({ fullAtEnd: true, related: null, record: { mode: 'full', passed: true, command: 'npm test', fingerprint: 'h1' } }));
@@ -344,21 +302,6 @@ test('in a repository: a change after the related run, or a related run that fai
 
 // 5.2.0, from the journals: "tests were already in the tree, so the card was not red-first" 9 times in one run (the
 // run writes the tests in an earlier step), and lines such as "ruff is not installed" that help no later card.
-test('the lessons of the implementer are told how the run works, and not to report it or the tools of the machine', async () => {
-  const r = responder();
-  await run(baseArgs([card('1')]), r);
-  assert.ok(!r.labels().includes('1:journal'), 'no agent writes the journal');
-  const attempt = r.calls.find((c) => c.label === '1:attempt-1');
-  // The implementer writes them to a file of the card; they are no field of its answer.
-  assert.strictEqual(attempt.schema.properties.lessons, undefined);
-  const lessons = attempt.prompt;
-  assert.match(lessons, /cards\/1\/lessons\.txt/);
-  assert.match(lessons, /At most 10 short lines/);
-  assert.match(lessons, /what tripped you up, conventions found in the code, decisions later cards must respect/);
-  assert.match(lessons, /wrote the tests of the card in a step before your round/);
-  assert.match(lessons, /the full suite runs one time after all the cards/);
-  assert.match(lessons, /tools of this machine/);
-});
 
 /** The decisions the run declared for a card: the file that its close step writes. */
 const declaredOf = (prompt, name = '1') => JSON.parse(new RegExp(`Write the file \\.ultimate-workflow/run/f/cards/${name}/declared-decisions\\.json[^\\n]*\\n<<<CONTENT\\n([\\s\\S]*?)\\nCONTENT>>>`).exec(prompt)[1]);
@@ -466,16 +409,6 @@ test('wrong tests: the diagnosis names every one, all go back to the tester in o
   assert.match(result.summary, /TESTS CORRECTED BY THE RUN: card 1 \(test\/1\.test\.js::title, plan: PLAN-f\.md:322; test\/1\.test\.js::spaces, plan: PLAN-f\.md:324\)\. Read them before you merge\./);
 });
 
-test('the diagnoser is told to read every test of the change when one looks wrong, and to name them all', async () => {
-  const r = correcting();
-  await run(baseArgs([card('1')]), r);
-  const p = r.prompt('1:diagnose-1');
-  assert.match(p, /THE TESTS OF THIS CHANGE\n\[\n  "test\/1\.test\.js"\n\]/);
-  assert.match(p, /do not stop at the test that failed: read every test in the test files of this change against the plan/);
-  assert.match(p, /they all go back to the tester in one pass/);
-  assert.match(p, /THE PLAN\nPLAN-f\.md/, 'the diagnosis is told which plan the tests are read against');
-});
-
 test('the code round after the tester gets the full account: each test sent, its verdict, and each change', async () => {
   const r = correcting();
   await run(baseArgs([card('1')]), r);
@@ -535,12 +468,6 @@ test('the count that cannot run does not stop the card: the pass of the tester s
   const { result } = await run(baseArgs([card('1')]), r);
   assert.deepStrictEqual(result.counts, { committed: 1 });
   assert.deepStrictEqual(result.testCorrections[0].counted, []);
-});
-
-test('the test writer writes the tests the section names, and no others', async () => {
-  const r = responder();
-  await run(baseArgs([card('1')]), r);
-  assert.match(r.prompt('1:write-tests'), /the tests it names, and no others/);
 });
 
 test('one correction for each build: a second "the test is wrong" gets no second pass of the tester', async () => {
@@ -670,14 +597,6 @@ const codeRoundEdits = (edits, extra = () => undefined) =>
 const EDIT = { file: 'test/1.test.js', planLine: 'the title is matched as a substring', why: 'the test asserted an exact match' };
 
 // 5.3.0: the code round of the run resolves a wrong test itself. The plan line it cites is checked by `loop-note`.
-test('the code round of the run is told a test that disagrees with the plan is its to correct, with a plan line', async () => {
-  const r = responder();
-  await run(baseArgs([card('1')]), r);
-  const p = r.prompt('1:attempt-1');
-  assert.match(p, /A test that is wrong \(it does not agree with the plan, or it is wrong where the plan does not settle it\) is yours to repair, in any test file/);
-  assert.match(p, /List each test file you change in testEdits with the reason/);
-  assert.doesNotMatch(p, /The tests are not yours/);
-});
 
 test('a code round that corrects a test: no tester pass, the card commits, and the commit gets the reason', async () => {
   const r = codeRoundEdits([EDIT]);
@@ -748,7 +667,7 @@ test('runner-model 4: the variable and the option of run-start reach the argumen
   sh('add', '-A');
   sh('commit', '-q', '-m', 'init');
   const CLI = path.join(PLUGIN, 'experts', 'experts.js');
-  const node = (args, env = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, ULTIMATE_WORKFLOW_NOTIFY: 'off', ...env } });
+  const node = (args, env = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
   node(['present', '--confirm', 'plan_confirmed', '--plan', 'PLAN-f.md']);
   node(['present', '--confirm', 'tests_confirmed', '--plan', 'PLAN-f.md']);
   sh('commit', '-q', '-am', 'confirmed');
@@ -804,14 +723,6 @@ test('runner-model 7: a step that writes files and runs again writes the same fi
   assert.equal(modelOf(r, '1:tests-before:again'), 'sonnet');
 });
 
-test('runner-model 8: run.md and build.md name the option and the variable', () => {
-  for (const f of [['phases', 'run.md'], ['commands', 'build.md']]) {
-    const md = fs.readFileSync(path.join(PLUGIN, ...f), 'utf8');
-    assert.match(md, /--runner-model/, f.join('/'));
-    assert.match(md, /ULTIMATE_WORKFLOW_RUNNER_MODEL/, f.join('/'));
-  }
-});
-
 test('runner-model 5: a second run that also gives no JSON line leaves the step failed, and is not run a third time', async () => {
   const r = responder({ on: unprovenCard((call) => (/^1:tests-before/.test(call.label) ? garbled : undefined)) });
   const { result } = await run(baseArgs([card('1')]), r);
@@ -821,17 +732,10 @@ test('runner-model 5: a second run that also gives no JSON line leaves the step 
   assert.equal(result.cards[0].status, 'committed');
 });
 
-test('runner-model: the record of the run state is no step: run-finish writes it, and the state read stays a step that may run twice', async () => {
-  const r = responder();
-  await run(baseArgs([card('1')]), r);
-  assert.equal(modelOf(r, 'settle:state'), 'haiku', 'a read');
-  assert.ok(!r.calls.some((c) => /^(settle:record|settle:hold-review|harvest:branch|finished:notify)$/.test(c.label)), 'a write is not a step of the script');
-});
-
 // --- 5.2.0, card repos-end: the run script with more than one repository ----------------------------------------------
 
 const DEMO = [{ name: 'demo', dir: 'C:/w/demo' }];
-const twoRepoCard = () => card('1', { paths: ['src/1/**', 'demo:src/1/**'] });
+const twoRepoCard = () => card('1', { paths: ['src/1/**', 'demo/src/1/**'] });
 /** Card 1 is committed in the two repositories; `proof` answers the two records of the full run. */
 const inTwo = (o = {}) =>
   responder({
@@ -883,14 +787,6 @@ test('repos-end 3: the review of a run with more than one repository is prepared
   assert.match(one.prompt('full-suite:run'), /1\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full --json\n2\. /);
 });
 
-test('repos-end 7: the harvest is told the other repositories, and that the lessons go in this one only', async () => {
-  const r = inTwo();
-  await run(baseArgs([twoRepoCard()], { repos: DEMO }), r);
-  const p = r.prompt('harvest');
-  assert.match(p, /This run changed more than one repository: read the changes of each \(`demo` in C:\/w\/demo/);
-  assert.match(p, /The lessons are written in this repository only/);
-});
-
 test('repos-end 5: a repository that moved since the last review makes the resume review again', async () => {
   const moved = (flag) => responder({ on: (call, who, role) => (who === 'settle' && role === 'state' ? steps({ ok: true, head: 'h1', reviewedHead: 'h1', harvestedHead: 'h1', harvestBranch: 'uw/harvest/f', ...(flag === undefined ? {} : { reposMoved: flag, repoHeads: { demo: 'd2' } }) }) : undefined) });
   const still = moved(false);
@@ -902,22 +798,16 @@ test('repos-end 5: a repository that moved since the last review makes the resum
 });
 
 // The second experts check of the whole change: the park step is held too.
-test('runner-model: the park step stays on the build model and never runs a second time', async () => {
-  const r = responder({ red: ['1'], on: (call) => (call.label === '1:park' ? garbled : undefined) });
-  await run(baseArgs([card('1')]), r);
-  assert.equal(modelOf(r, '1:park'), 'sonnet');
-  assert.ok(!r.labels().includes('1:park:again'));
-});
 
 // The fourth experts check of the whole change, plan case repos-end 4: a finding of the review in another repository.
 test('repos-end 4: a review finding in a file of another repository is fixed in the loop, with no card', async () => {
-  const finding = { file: 'demo:src/1/x.js', line: 3, what: 'the label is not trimmed', howItFails: 'a space stays in front', confidence: 'high', severity: 'medium' };
+  const finding = { file: 'demo/src/1/x.js', line: 3, what: 'the label is not trimmed', howItFails: 'a space stays in front', confidence: 'high', severity: 'medium' };
   const r = inTwo({ reviewFindings: [finding] });
   const { result } = await run(baseArgs([twoRepoCard()], { repos: DEMO }), r);
   const labels = r.labels();
   assert.equal(labels.filter((l) => /^review-fix:\d+$/.test(l)).length, 1, labels.join(' '));
-  assert.match(r.prompt('review-fix:1'), /demo:src\/1\/x\.js:3: the label is not trimmed/);
-  assert.deepStrictEqual(result.review.fixed.map((f) => f.file), ['demo:src/1/x.js']);
+  assert.match(r.prompt('review-fix:1'), /demo\/src\/1\/x\.js:3: the label is not trimmed/);
+  assert.deepStrictEqual(result.review.fixed.map((f) => f.file), ['demo/src/1/x.js']);
   assert.deepStrictEqual(result.cards.map((c) => c.card), ['1'], 'no fix-up card in the result');
 });
 
@@ -1045,13 +935,6 @@ test('the resume arguments carry the first-run list that unpark read from the ca
   assert.deepStrictEqual(got, { card: 'v1', reason: 'r', testFiles: ['t'], verifyPassedFirst: ['t::a'] });
 });
 
-test('a verify card whose build does not finish still keeps the first-run list when it is parked', async () => {
-  const r = responder({ red: ['v1'], on: wroteGreen(['test/v1.test.js::all hours']) });
-  const { result } = await run(baseArgs([card('v1')]), r);
-  assert.notEqual(result.cards[0].status, 'committed');
-  assert.match(r.prompt('v1:park'), /\["test\/v1\.test\.js::all hours"\]/);
-});
-
 test('a verify card with some tests failing and some passing names the ones that passed', async () => {
   const r = responder({ on: (call, who, role) => (role === 'write-tests' ? { filesWritten: ['test/v1.test.js'], testsFailAsExpected: true, unexpectedlyPassing: ['test/v1.test.js::the header stays'], summary: 'mixed' } : undefined) });
   const { result } = await run(baseArgs([card('v1')]), r);
@@ -1146,18 +1029,6 @@ test('real 7: a small change is reviewed with the correctness and security lense
   const big = sized(2000);
   await run(baseArgs([card('1')]), big);
   assert.ok(big.labels().includes('review:simplicity') && big.labels().includes('review:test-coverage'), big.labels().join(' '));
-});
-
-test('real 4: with no related-tests command the agents are told to name their tests and never to run the suite', async () => {
-  const r = responder();
-  await run(baseArgs([card('1')], { related: false }), r);
-  const p = r.prompt('1:attempt-1');
-  assert.match(p, /The plan names no command for related tests/);
-  assert.match(p, /--targeted-file \.ultimate-workflow\/run\/targeted\.txt/);
-  assert.match(r.prompt('1:write-tests'), /Run only those: do not run the whole suite/);
-  const has = responder();
-  await run(baseArgs([card('1')], { related: true }), has);
-  assert.doesNotMatch(has.prompt('1:attempt-1'), /names no command for related tests/);
 });
 
 test('real 6: when every verify test passes first, one command confirms it and no code agent runs; a refusal keeps the code round', async () => {

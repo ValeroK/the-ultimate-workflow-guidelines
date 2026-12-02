@@ -85,7 +85,7 @@ const CHECKS = [
   ['G3', 'hooks/lib/gates.js', /Gate G3:/],
   ['G4/G5', 'hooks/lib/gates.js', /function roundCap/],
   ['G7', 'hooks/lib/gates.js', /Gate G7:/],
-  ['G6 at commit', 'hooks/lib/gates.js', /re-checked against these changes/],
+  ['G6 at commit', 'hooks/lib/gates.js', /re-checked against these changes|Gate G6: no review from/],
   ['memory at commit', 'hooks/lib/gates.js', /Memory check: this commit leaves memory broken/],
   ['detect-only stop', 'hooks/lib/dispatch.js', /gate_violation[\s\S]*stopBlock/],
 ['confirmation at commit', 'hooks/lib/gates.js', /Confirmation: /],

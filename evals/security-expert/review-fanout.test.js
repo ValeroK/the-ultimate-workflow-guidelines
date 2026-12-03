@@ -297,3 +297,41 @@ test('a review with no findings carries an empty list, which is a recordable "no
   const { result } = await loadWorkflow(REVIEW)(base({ experts: ['security'] }), rechecking());
   assert.deepStrictEqual(result.expertLane.findings, []);
 });
+
+// ---- which changes call the security expert at review (its review-when) ------------------
+
+const ex = require(path.join(PLUGIN, 'experts', 'experts.js'));
+const diffAdding = (file, ...lines) => `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
+const picked = (file, ...lines) => ex.reviewExperts(list(PLUGIN).experts, ex.parseDiff(diffAdding(file, ...lines)));
+
+test('review-when picks security for a changed Dockerfile or GitLab CI file, one case per glob', () => {
+  for (const file of ['Dockerfile', 'docker/Dockerfile', 'Dockerfile.prod', 'api.dockerfile', '.gitlab-ci.yml', '.gitlab-ci.yaml']) {
+    assert.ok(picked(file, 'FROM node:22').includes('security'), file);
+  }
+});
+
+test('review-when picks security for an added IAM resource of AWS, Google or Azure, one case each', () => {
+  for (const line of ['resource "aws_iam_role" "r" {', 'resource "google_project_iam_member" "m" {', 'resource "azurerm_role_assignment" "a" {']) {
+    assert.ok(picked('infra/main.tf', line).includes('security'), line);
+  }
+});
+
+test('review-when picks security for every alternative in the IAM group, Google iam_binding included', () => {
+  for (const line of ['resource "aws_iam_policy" "p" {', 'resource "aws_iam_user" "u" {', 'resource "aws_iam_group" "g" {', 'resource "aws_iam_instance_profile" "i" {', 'resource "google_storage_bucket_iam_binding" "b" {']) {
+    assert.ok(picked('infra/main.tf', line).includes('security'), line);
+  }
+});
+
+test('review-when picks no security for a non-IAM .tf resource, or for documents about IAM or Docker', () => {
+  assert.ok(!picked('infra/main.tf', 'resource "aws_s3_bucket" "b" {').includes('security'));
+  assert.ok(!picked('docs/notes.md', 'resource "aws_iam_role" "r" {').includes('security'));
+  assert.ok(!picked('docs/Dockerfile.md', 'How to build the image.').includes('security'));
+});
+
+test('Docker files that are not a Dockerfile still pick no security, but still pick devops', () => {
+  for (const [file, line] of [['.dockerignore', 'node_modules'], ['docker-compose.yml', 'services:']]) {
+    const got = picked(file, line);
+    assert.ok(!got.includes('security'), file);
+    assert.ok(got.includes('devops'), file);
+  }
+});

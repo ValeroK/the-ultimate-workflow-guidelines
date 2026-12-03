@@ -320,17 +320,17 @@ test("contract G6 run: card-commit with the required experts recorded commits th
   assert.strictEqual(r.ok, true, JSON.stringify(r));
 });
 
-test('contract G6 hand: the required experts come from the diff (a test file and a Dockerfile: devops and quality), and the commit waits for exactly them', () => {
+test('contract G6 hand: the required experts come from the diff (a test file and a Dockerfile: devops, quality and security), and the commit waits for exactly them', () => {
   const dir = project();
   write(dir, 'test/add.test.js', `${PASSING}// more\n`);
   write(dir, 'Dockerfile', 'FROM node:22\n');
   const ev = expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md'));
-  assert.deepStrictEqual(ev.required, ['devops', 'quality']);
+  assert.deepStrictEqual(ev.required, ['devops', 'quality', 'security']);
   const gates = require(path.join(PLUGIN, 'hooks', 'lib', 'gates.js'));
-  assert.match(gates.commitGate(ev).reason, /no review from devops, quality covers these changes/);
+  assert.match(gates.commitGate(ev).reason, /no review from devops, quality, security covers these changes/);
   reviewRecord(dir, LANE({ selected: ['quality'], ran: ['quality'] }), { required: false });
-  assert.match(gates.commitGate(expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md'))).reason, /no review from devops covers/);
-  reviewRecord(dir, LANE({ selected: ['devops', 'quality'], ran: ['devops', 'quality'] }), { required: false });
+  assert.match(gates.commitGate(expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md'))).reason, /no review from devops, security covers/);
+  reviewRecord(dir, LANE({ selected: ['devops', 'quality', 'security'], ran: ['devops', 'quality', 'security'] }), { required: false });
   assert.strictEqual(gates.commitGate(expertsLib.commitEvidence(dir, path.join(dir, 'PLAN-calc.md'))).allow, true);
 });
 

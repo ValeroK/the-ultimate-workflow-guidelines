@@ -81,8 +81,8 @@ test('selection: prepare on agent instruction files picks security', () => {
   assert.ok(!prepared({ 'docs/guide.md': '# a guide\n' }).experts.includes('security'), 'a plain document does not');
 });
 
-test('selection: prepare on a Dockerfile picks devops', () => {
-  assert.deepStrictEqual(prepared({ Dockerfile: 'FROM node:22\n' }).experts, ['devops']);
+test('selection: prepare on a Dockerfile picks devops and security', () => {
+  assert.deepStrictEqual(prepared({ Dockerfile: 'FROM node:22\n' }).experts, ['devops', 'security']);
 });
 
 test('selection: prepare on auth code picks security, beside developer', () => {
@@ -92,9 +92,9 @@ test('selection: prepare on auth code picks security, beside developer', () => {
 });
 
 test('selection: a final review always has security; the check before a commit uses the selectors alone', () => {
-  const files = { Dockerfile: 'FROM node:22\n' };
-  assert.deepStrictEqual(prepared(files).experts, ['devops']);
-  assert.deepStrictEqual(prepared(files, { delta: false }).experts, ['devops', 'security']);
+  const files = { 'infra/main.tf': 'resource "aws_s3_bucket" "b" {}\n' };
+  assert.deepStrictEqual(prepared(files).experts, ['architect', 'devops']);
+  assert.deepStrictEqual(prepared(files, { delta: false }).experts, ['architect', 'devops', 'security']);
 });
 
 test('selection: security is picked for personal data in logs, action files, IAM and unsafe deserialization', () => {

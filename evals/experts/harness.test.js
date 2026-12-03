@@ -176,14 +176,14 @@ test('a changed test file brings quality into review; a source-only change does 
   assert.ok(out.result.expertLane.skillsLoaded.quality.includes('test-craft'));
 });
 
-test('a Dockerfile picks devops from the diff alone, and the commit then waits for devops', async () => {
+test('a Dockerfile picks devops and security from the diff alone, and the commit then waits for exactly them', async () => {
   const { payload } = pluginCopy();
   const { dir, plan } = project('plan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]');
   write(path.join(dir, 'Dockerfile'), 'FROM node:22\n');
   const out = await review(payload, dir, plan, { delta: true }); // the experts check before a commit: the selectors alone
   assert.strictEqual(out.rec.status, 0, out.rec.stderr);
-  assert.deepStrictEqual(out.prep.experts, ['devops'], 'the plan line names security; the diff decides');
-  assert.deepStrictEqual(out.result.expertLane.ran, ['devops']);
+  assert.deepStrictEqual(out.prep.experts, ['devops', 'security'], 'the diff decides');
+  assert.deepStrictEqual(out.result.expertLane.ran, ['devops', 'security']);
   assert.strictEqual(decision(gate(payload, dir, bash('git commit -am x'))), 'allow');
 
   // Now suppose devops's review never happened (its record is gone): the commit is refused, naming it.

@@ -248,7 +248,7 @@ Taken from each expert's `.cursor-plugin/ultimate-workflow/experts/<name>/skills
 | security | plan | `personal-data-exposure` | offered | the plan collects, logs or shares personal data |
 | data | review | `erasure-and-retention` | `added:` deletes, soft deletes, retention and expiry settings, lifecycle and TTL rules, tombstones, new personal-named columns | copies the delete path misses, retention nothing enforces |
 | data | plan | `erasure-and-retention` | offered | the plan adds or deletes personal data |
-| security | review | `ci-workflow-security` | `files: .github/workflows/*.yml, .github/workflows/*.yaml, .github/workflows/actions.lock, **/action.yml, **/action.yaml` | fork-code triggers, event text in steps, token and secrets, caches, pinning, OIDC |
+| security | review | `ci-workflow-security` | `files: .github/workflows/*.yml, .github/workflows/*.yaml, .github/workflows/actions.lock, .gitlab-ci.yml, .gitlab-ci.yaml, **/action.yml, **/action.yaml` | fork-code triggers, event text in steps, token and secrets, caches, pinning, OIDC |
 
 | softarch | review | `protobuf-compat` | `files: *.proto, buf.yaml, buf.gen.yaml, buf.lock` | wire, ProtoJSON and generated-code compatibility |
 | softarch | review | `schema-evolution` | API description and GraphQL files; `added:` an `openapi:` line, `type Query {`, a JSON Schema `$schema` | what breaks callers or readers; versions |

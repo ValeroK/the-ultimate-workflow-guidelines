@@ -114,3 +114,24 @@ test('plan name: a first word longer than 40 characters is cut at 40', () => {
   const name = planNameOf(`${'a'.repeat(45)} b`);
   assert.strictEqual(name, `PLAN-${'a'.repeat(40)}.md`);
 });
+
+test('docs: plan.md and the plan-confirm.js header name planNameOf, not the "PLAN-<kebab-case" rule', () => {
+  const lib = fs.readFileSync(path.join(h.PLUGIN, 'hooks', 'lib', 'plan-confirm.js'), 'utf8');
+  const header = lib.split('\n').slice(0, 5).join('\n');
+  const planMd = fs.readFileSync(path.join(h.PLUGIN, 'commands', 'plan.md'), 'utf8');
+  for (const [what, text] of [['plan.md', planMd], ['the plan-confirm.js header', header]]) {
+    assert.ok(!/PLAN-<kebab-case/.test(text), `${what} still spells the name rule as PLAN-<kebab-case`);
+    assert.ok(/planNameOf/.test(text), `${what} does not name planNameOf`);
+  }
+  assert.ok(/hooks\/lib\/plan-confirm\.js/.test(planMd), 'plan.md does not name hooks/lib/plan-confirm.js');
+});
+
+test('docs: the verify.js baseline comment names the run folder and a branch with commits the default branch lacks', () => {
+  const src = fs.readFileSync(path.join(h.PLUGIN, 'hooks', 'verify.js'), 'utf8');
+  const start = src.indexOf('// ---- failures that were there before the change (the baseline) ----');
+  const end = src.indexOf('const BASELINE =', start);
+  assert.ok(start >= 0 && end > start, 'the baseline comment block was not found');
+  const block = src.slice(start, end).replace(/\n\/\/ ?/g, ' ');
+  assert.match(block, /folder of the unattended run/);
+  assert.match(block, /branch[^.]*commits[^.]*default branch/);
+});

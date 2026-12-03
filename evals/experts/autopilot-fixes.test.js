@@ -717,3 +717,44 @@ test('one review: run.json files of 4.8.0 and 5.0.0 are read as they are: pendin
   assert.equal(r.reviewed, null, 'no reviewed record in an old file');
   assert.equal(r.pendingFindings, undefined, 'the field is not carried to the run any more');
 });
+
+const FIRST = (t) => `the verify test ${t} passed on its first run`;
+const firstRunReport = (notes, verifyPassedFirst) => {
+  const g = gateRepo();
+  const minor = (...tests) => ({ minor: tests.map((t) => ({ kind: 'declared', what: FIRST(t) })) });
+  g.put('.ultimate-workflow/run/f/decision-notes.json', JSON.stringify(Object.fromEntries(Object.entries(notes).map(([card, tests]) => [card, minor(...tests)]))));
+  g.put('.ultimate-workflow/run/f/result.json', JSON.stringify({ ok: true, feature: 'f', branch: 'uw/run/f', base: 'abc', plan: 'PLAN-gate.md', cards: Object.keys(notes).map((c) => done(c)), verifyPassedFirst, counts: {}, review: { ran: false, reason: 'x' }, harvest: { ran: false, reason: 'x' } }));
+  const r = lastJson(gateCli(g, 'run-report', '--result', '.ultimate-workflow/run/f/result.json'));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return fs.readFileSync(path.join(g.dir, '.ultimate-workflow', 'run', 'f', 'report.md'), 'utf8').split(/\r?\n/).filter((l) => /^- card .*declared: the verify test/.test(l));
+};
+const linesFor = (lines, card) => lines.filter((l) => l.startsWith(`- card ${card}: `));
+
+test('notes-key N3: a first-run test listed by card a hides only the note of card a, not the same-named test of card b', () => {
+  const lines = firstRunReport({ a: ['X'], b: ['X'] }, [{ card: 'a', tests: ['X'] }]);
+  assert.equal(linesFor(lines, 'b').length, 1, lines.join('\n'));
+  assert.equal(linesFor(lines, 'a').length, 0, lines.join('\n'));
+});
+
+test('notes-key G7: the skip follows the card that listed X, not the order of the cards in decision-notes.json', () => {
+  const lines = firstRunReport({ a: ['X'], b: ['X'] }, [{ card: 'b', tests: ['X'] }]);
+  assert.equal(linesFor(lines, 'a').length, 1, lines.join('\n'));
+  assert.equal(linesFor(lines, 'b').length, 0, lines.join('\n'));
+});
+
+test('notes-key: a card that lists test X keeps its other first-run note Y', () => {
+  const lines = firstRunReport({ a: ['X', 'Y'] }, [{ card: 'a', tests: ['X'] }]);
+  assert.equal(lines.filter((l) => /card a: .*declared: the verify test Y passed on its first run/.test(l)).length, 1, lines.join('\n'));
+  assert.equal(lines.filter((l) => l.includes(FIRST('X'))).length, 0, lines.join('\n'));
+});
+
+test('notes-key: card v with test 2T does not hide the note of card v2 for test T', () => {
+  const lines = firstRunReport({ v2: ['T'] }, [{ card: 'v', tests: ['2T'] }]);
+  assert.equal(lines.filter((l) => /card v2: .*declared: the verify test T passed on its first run/.test(l)).length, 1, lines.join('\n'));
+});
+
+test('notes-key L197: the autopilot.js header no longer names the unattended run as the Full tier only', () => {
+  const head = fs.readFileSync(path.join(PLUGIN, 'experts', 'autopilot.js'), 'utf8').split(/\r?\n/).slice(0, 6).join(' ');
+  assert.ok(!/the Full tier of/.test(head), head);
+  assert.match(head, /unattended run/);
+});

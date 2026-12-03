@@ -188,10 +188,10 @@ test('--json reports the experts state for a feature, and null where there is no
   writePlan(dir, ['plan_confirmed: true', 'tests_confirmed: true']);
   fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM node\n');
   const e = runJson(dir).json.experts;
-  assert.deepEqual(e.required, ['devops'], 'the experts the changed files call for');
+  assert.deepEqual(e.required, ['devops', 'security'], 'the experts the changed files call for');
   assert.ok(e.available.includes('security'));
   assert.equal(e.commit.allowed, false);
-  assert.match(runStatus(dir).stdout, /these changes call for: \[devops\]/);
+  assert.match(runStatus(dir).stdout, /these changes call for: \[devops, security\]/);
 });
 
 test('T23 --json reports the last full test run: n/a, never, fresh, stale', () => {

@@ -2,7 +2,7 @@ export const meta = {
   name: 'run',
   description: 'Build every card of a confirmed plan unattended: test, implement, verify and commit each, park what cannot be finished, then review the whole branch once with the experts, fix what is confirmed, run the full suite one time, and harvest',
   whenToUse:
-    'After the plan and the test plan are confirmed, from the Full tier of /ultimate-workflow:feature. Commits each finished card to uw/run/<feature>; never pushes.',
+    'After the plan and the test plan are confirmed, from the Full tier, or a Light plan with cards, of /ultimate-workflow:feature. Commits each finished card to uw/run/<feature>; never pushes.',
   phases: [
     { title: 'Cards', detail: 'per card: context pack, tests, implementation, commit or park' },
     { title: 'Review', detail: 'the whole run diff once, through the lenses and the experts; confirmed findings are fixed in the same loop, then one experts check of the fixes' },

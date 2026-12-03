@@ -5,7 +5,7 @@ argument-hint: "<what you want built, or a PRD to start from> | --plan <confirme
 
 # Feature: the whole workflow in one command
 
-`$ARGUMENTS` is what the user wants. `--plan <file>` naming a plan whose front matter has `tests_confirmed: true` and either `plan_confirmed: true` or `tier: light`, or `--resume [<card> [--accept]]`, is the Full tier's unattended run: on Claude Code go straight to `${CLAUDE_PLUGIN_ROOT}/phases/run.md` and follow it. Otherwise run the workflow for it from start to finish, and stop only where this file says. Each phase is run by reading its command file under `${CLAUDE_PLUGIN_ROOT}/commands/` and following it exactly, as if the user had typed it. Nothing here replaces a phase's own steps, including its ledger step.
+`$ARGUMENTS` is what the user wants. `--plan <file>` naming a plan whose front matter has `tests_confirmed: true` and either `plan_confirmed: true` or `tier: light`, or `--resume [<card> [--accept]]`, is the unattended run (the Full tier, or a Light plan with cards): on Claude Code go straight to `${CLAUDE_PLUGIN_ROOT}/phases/run.md` and follow it. Otherwise run the workflow for it from start to finish, and stop only where this file says. Each phase is run by reading its command file under `${CLAUDE_PLUGIN_ROOT}/commands/` and following it exactly, as if the user had typed it. Nothing here replaces a phase's own steps, including its ledger step.
 
 ## 1. Choose the tier, and say which
 
@@ -14,8 +14,8 @@ Decide from the request and the code it touches, then tell the user the tier in 
 | Tier | When | Flow |
 |---|---|---|
 | **Skip** | A typo, formatting, a one-line fix with an obvious cause, a pure doc edit, a rename with no behaviour change | Make the change directly. No plan, no phases. Stop here. |
-| **Light** | A small feature or fix: a few files, a clear scope, no new module, contract, schema or external service. Its plan says `tier: light` | plan (no experts, no wait), tests, build, experts check |
-| **Full** | A new feature with real scope, anything that changes a contract, schema, security or infrastructure, anything split into cards, a PRD or a new project | plan (with experts), tests, build per card, review, harvest |
+| **Light** | A small feature or fix: a few files, a clear scope, no new module, contract, schema or external service. Its plan says `tier: light` | plan (no experts, no wait), tests, then build and experts check; a plan with cards goes to the unattended run instead |
+| **Full** | A new feature with real scope, anything that changes a contract, schema, security or infrastructure, a PRD or a new project | plan (with experts), tests, build per card, review, harvest |
 
 When unsure between light and full, choose full.
 
@@ -36,6 +36,9 @@ At each stop for the user, follow what `plan.md` and `tests.md` say: the documen
 **Light**
 1. `plan.md`, with `"light": true` in its arguments and an empty expert list: pass `available` as `[]`, so no expert is consulted at plan. Do not wait for a confirmation (`plan.md`, "Light work does not wait"). **Stop only for a big question, or for a setup command, which the user confirms.**
 2. `tests.md`. The critics and the quality expert still run: on real cards this stage caught most of the defects. Code confirms the tests ("tests confirmed by code"). **Stop only for a big question.**
+
+After step 2, when the plan has a `## Cards` section and the host has the Workflow tool, follow `${CLAUDE_PLUGIN_ROOT}/phases/run.md` with `--plan <plan file>` and skip steps 3-4. Before it starts, tell the user in one line each the commands the run will execute (`test_command`, and `check_command` when the plan has one). Its section 0 may ask once to switch the permission mode; answer it as it says, with no other route for this plan. With no `## Cards` section or a host with no Workflow tool, go on with steps 3-4 in place.
+
 3. `build.md`.
 4. `experts.md`: the one review before a commit, by the experts only.
 
@@ -71,11 +74,11 @@ For a roadmap milestone, mark it done in `ROADMAP.md` and add a dated entry to `
 Run `${CLAUDE_PLUGIN_ROOT}/commands/value.md` for this feature's runs, and give the user:
 
 - what was built and where;
-- the review result (the experts check, for Light);
+- the review result (the experts check, for a Light plan with no cards);
 - what it cost: the ledger's tokens and time;
 - the catches it recorded;
 - any workarounds you needed.
 
-Commit only if the user asks. The review (for Light, the experts check) has already made the commit possible. The one exception is the Full tier through `phases/run.md`: it commits each card to its own `uw/run/<feature>` branch, never to the user's, and the user merges that branch.
+Commit only if the user asks. The review (for a Light plan with no cards, the experts check) has already made the commit possible. The exceptions are the Full tier and a Light plan with cards: the unattended run commits each card to its own `uw/run/<feature>` branch (it is reached through `phases/run.md`), never to the user's, and the user merges that branch.
 
 After the commit has landed, set `phase: done` in the plan's front matter, so the gates stop reading it and the next feature's plan is the active one. Never before the commit: the gates ignore a finished plan, so its commit would skip the experts and full-test checks.

@@ -218,7 +218,8 @@ const FAILURE_LINE = /\b(fail(ed|ure|ing)?|error|not ok|assert\w*)\b/i;
 // naming the ones that are not.
 //
 // A name is recorded only when nothing of the work can be the cause: not on a tree with changed
-// source, and not on one that holds work of the unattended run. A test that the plan names is never
+// source, not on one that holds work of the unattended run, not in a folder of the unattended run, where only
+// its start records, and not on a branch with commits the default branch lacks. A test that the plan names is never
 // recorded: the work has to make it pass. When the tests cannot run, or the failures have no names,
 // no record is written.
 

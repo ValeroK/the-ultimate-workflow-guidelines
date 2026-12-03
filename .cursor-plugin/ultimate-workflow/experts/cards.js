@@ -329,7 +329,7 @@ const cleanPath = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '
  * end when there is none. Throws, changing nothing, on a bad name, no paths, a path outside the
  * project, or a name already taken.
  */
-function addCard(planText, { name, title, paths = [], carried = [], experts = null, depends = [] }) {
+function addCard(planText, { name, title, paths = [], carried = [], depends = [] }) {
   if (!NAME.test(String(name || ''))) throw new Error(`card name "${name}" must be letters, digits, dot, dash or underscore, with no spaces or colon`);
   const t = String(title || '').replace(/\s+/g, ' ').trim();
   if (!t) throw new Error('a card needs a --title');
@@ -343,7 +343,6 @@ function addCard(planText, { name, title, paths = [], carried = [], experts = nu
   const item = [`- ${name}: ${t}`, `  paths: ${ps.join(', ')}`];
   const c = carried.map((x) => String(x).replace(/\s+/g, ' ').trim()).filter(Boolean);
   if (c.length) item.push(`  carried: ${c.join('; ')}`);
-  if (Array.isArray(experts)) item.push(`  experts: [${experts.join(', ')}]`);
   const d = depends.map((x) => String(x).trim()).filter(Boolean);
   const badDep = d.find((x) => !NAME.test(x) || x.toLowerCase() === String(name).toLowerCase());
   if (badDep) throw new Error(`card ${name} cannot depend on "${badDep}": a dependency is another card's name`);

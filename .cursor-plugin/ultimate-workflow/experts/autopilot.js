@@ -1,6 +1,6 @@
 'use strict';
 
-// The autopilot run: everything a card of the unattended run (the Full tier of `/ultimate-workflow:feature`) needs
+// The autopilot run: everything a card of the unattended run (a Full plan, or a Light plan with cards, of `/ultimate-workflow:feature`) needs
 // that has to touch files or git, as one command each, so a workflow agent runs one command and no ad-hoc git. A
 // workflow script cannot read a file or run a command; what these print (one JSON line, always with a boolean `ok`,
 // because the agents that run them do not see exit codes) is what the script gets back.
@@ -2310,7 +2310,7 @@ function oldFailures(cwd, feature) {
 
 /** The section of the notes, warnings and flags, from the records of the run folder and from the result of the run. */
 function notesPart(cwd, r, cards) {
-  const saidFirst = new Set((r.verifyPassedFirst || []).flatMap((v) => v.tests || []));
+  const saidFirst = new Set((r.verifyPassedFirst || []).flatMap((v) => (v.tests || []).map((t) => JSON.stringify([v.card, t]))));
   const { KIND_RULES } = require('../lib/holds.js');
   const out = [];
   let recorded = {};
@@ -2332,7 +2332,7 @@ function notesPart(cwd, r, cards) {
         // A verify test that passed on its first run in this session is said in the summary and as not proven, not a
         // third time here; one of an earlier session is said here, the only place left.
         const first = d.kind === 'declared' && /^the verify test (.+) passed on its first run$/.exec(d.what);
-        if (seen.has(key) || (first && saidFirst.has(first[1]))) continue;
+        if (seen.has(key) || (first && saidFirst.has(JSON.stringify([name, first[1]])))) continue;
         seen.add(key);
         const words = Object.hasOwn(KIND_RULES, d.kind) ? `${wordsOf(KIND_RULES[d.kind])}: ` : '';
         const into = level === 'minor' && d.kind === 'env' ? release : out;

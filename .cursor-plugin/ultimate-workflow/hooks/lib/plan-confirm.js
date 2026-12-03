@@ -2,7 +2,7 @@
 
 // The confirmation of a plan by the user's approval in Claude Code's plan dialog (PostToolUse of ExitPlanMode). The
 // approved plan, from the dialog's own plan file (`tool_response.filePath`, else `tool_response.plan`), is written with
-// `plan_confirmed: true` to PLAN-<kebab-case of its first `# ` title>.md. A command that a session types never confirms.
+// `plan_confirmed: true` to the file name that `planNameOf` below gives its first `# ` title. A command that a session types never confirms.
 
 const fs = require('node:fs');
 const path = require('node:path');

@@ -139,6 +139,26 @@ function testSection(planText, card, cardCount) {
 
 const DOC_EXT = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
 
+/**
+ * The documents a plan cites, as paths from the folder: the run's own files (the report the Run status block names, a
+ * journal) and plan files are not documents the user cited (a report missing on a fresh checkout parked the next card).
+ */
+function citedDocs(planText) {
+  return [...new Set(require('./experts.js').planPaths(planText).map((p) => fwd(p).replace(/^\.\//, '')).filter((p) => DOC_EXT.test(p) && !/(^|\/)PLAN-[^/]*\.md$/.test(p) && !/^\.ultimate-workflow\//.test(p)))];
+}
+
+/**
+ * The cited documents with a folder that do not exist and that no card's paths cover (so no card writes them): each one
+ * parks every card of the run as missing input. `present` names them before the user sees the plan, so the plan's own
+ * repair fixes them then and not after the confirmation (a real plan cited `commands/feature.md` for
+ * `.cursor-plugin/ultimate-workflow/commands/feature.md`, and its goals had to be confirmed again).
+ */
+function unresolvedCitations(cwd, planText) {
+  const cards = cardsLib.parseCards(planText);
+  const globRe = require('./experts.js').globToRegExp;
+  return citedDocs(planText).filter((doc) => doc.includes('/') && !fs.existsSync(path.join(cwd, doc)) && !cards.some((c) => c.paths.length > 0 && cardsLib.covers(c.paths, doc, globRe)));
+}
+
 /** First heading, or first non-empty line, of a file: the one-line summary a pack shows. */
 function summaryOf(file) {
   let text = '';
@@ -214,9 +234,7 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
 
   // Documents the plan cites. One that a card's paths cover is to be written by the run, not read.
   const expertsLib = require('./experts.js');
-  // The run's own files (the report the Run status block names, a journal) are not documents the
-  // user cited: a report missing on a fresh checkout parked the next card as "missing input".
-  const cited = expertsLib.planPaths(planText).map((p) => fwd(p).replace(/^\.\//, '')).filter((p) => DOC_EXT.test(p) && !/(^|\/)PLAN-[^/]*\.md$/.test(p) && !/^\.ultimate-workflow\//.test(p));
+  const cited = citedDocs(planText);
   const globRe = expertsLib.globToRegExp;
   const namedByText = [own, t].filter(Boolean).map(ofRange).join('\n');
   // Where the plan says to read in a document: the first parenthesis with a number after its name, e.g. `CHANGELOG.md` (~1765-1785).
@@ -225,14 +243,12 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
     const m = planLines.map((l) => re.exec(l)).find(Boolean);
     return m ? m[1].trim() : '';
   };
-  const budget = packLib.budgetOf(require('../hooks/lib/state.js').parseFrontMatter(planText).data.pack_budget);
   for (const doc of [...new Set(cited)]) {
     const byCard = all.some((c) => c.paths.length > 0 && cardsLib.covers(c.paths, doc, globRe));
     if (fs.existsSync(at(doc))) {
       const role = packLib.citedRole(doc, { namedByText, namedByPaths: cardsLib.covers(card.paths, doc, globRe) });
-      // A required file that is larger than the budget by itself is read in part: its first part is in the pack.
-      const part = role === 'required' ? packLib.firstPart(fs.readFileSync(at(doc), 'utf8'), budget.budget) : null;
-      add(doc, `${summaryOf(at(doc)) || 'cited by the plan'}${hintOf(doc) ? ` (the plan points at ${hintOf(doc)})` : ''}`, { role, ...(part ? { chars: part.text.length, part: { ...part, hint: hintOf(doc) } } : {}) });
+      // A large file is not pasted: the line hint of the plan says where to read, and the agent reads that part.
+      add(doc, `${summaryOf(at(doc)) || 'cited by the plan'}${hintOf(doc) ? ` (the plan points at ${hintOf(doc)}: read that part)` : ''}`, { role });
     }
     // A name with no folder is often a word in backticks, not a path: it is a warning, and a path with a folder still has to exist.
     else if (!byCard) (doc.includes('/') ? problems : packWarnings).push(`the plan cites ${doc}, which does not exist`);
@@ -267,7 +283,7 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
   }
 
   const intro = 'Read these before you write anything. Paths are relative to the project root; "lines a-b" is the part of the file that matters. An entry marked "if present" may not exist yet: skip it then.';
-  const built = packLib.assemble({ title: `# Context pack: card ${card.name} (${card.title})`, intro, entries, mayChange: card.paths.join(', ') || '(none listed)', budget: budget.budget, warnings: [...packWarnings, ...(budget.warning ? [budget.warning] : [])] });
+  const built = packLib.assemble({ title: `# Context pack: card ${card.name} (${card.title})`, intro, entries, mayChange: card.paths.join(', ') || '(none listed)', warnings: packWarnings });
   const file = path.join(dir, 'context.md');
   // A dry pack (the plan-time check) measures and writes nothing.
   if (!dry) {
@@ -276,7 +292,7 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
   }
   const contextFile = rel(cwd, file);
   if (problems.length > 0) return { ok: false, card: card.name, reason: `missing input: ${problems.join('; ')}`, contextFile };
-  return { ok: true, card: card.name, contextFile, entries: entries.length, tokens: built.tokens, budget: built.budget, dropped: built.dropped, overBudget: built.overBudget, warnings: built.warnings };
+  return { ok: true, card: card.name, contextFile, entries: entries.length, tokens: built.tokens, warnings: built.warnings };
 }
 
 /**
@@ -2218,10 +2234,22 @@ const codeSpan = (value) => `\`${oneLine(value).replace(/`/g, "'")}\``;
 /** The words the user reads for a rule, from its row in lib/holds.js. */
 const wordsOf = (rule) => require('../lib/holds.js').rowOf(rule).user;
 
-/** The over-budget warning of a context pack. */
-const overBudgetText = (pre) => `the context pack is about ${pre.tokens} tokens, over its budget of ${pre.budget}: the required entries alone are too large`;
+/** Tokens of a Workflow run by phase and by lane, from the host's progress entries: `{ tokensByPhase, tokensByLane }`. */
+function laneTokens(agents) {
+  const byPhase = {};
+  const byLane = {};
+  for (const a of agents) {
+    if (!a || typeof a.tokens !== 'number') continue;
+    const phase = String(a.phaseTitle || 'other');
+    const label = String(a.label || 'agent').replace(/:retry$/, '');
+    const lane = phase === 'Cards' ? `card:${label.split(':')[0]}` : label;
+    byPhase[phase] = (byPhase[phase] || 0) + a.tokens;
+    byLane[lane] = (byLane[lane] || 0) + a.tokens;
+  }
+  return Object.keys(byPhase).length ? { tokensByPhase: byPhase, tokensByLane: byLane } : {};
+}
 
-/** The warnings of the context packs (a pack over its budget, a mistyped setting), one entry each: run-start keeps those
+/** The warnings of the context packs, one entry each: run-start keeps those
  * of the packs it built in run.json, and the result holds those of a pack made again after a repair. */
 function packWarningLines(cwd, r) {
   const line = (card, kind, reason) => `- ${card ? `card ${inert(card)}: ` : ''}${kind}: ${inert(reason)}`;
@@ -2229,7 +2257,6 @@ function packWarningLines(cwd, r) {
   for (const c of r.cards || []) {
     const p = c.pack || {};
     for (const w of p.warnings || []) out.push(line(c.card, 'warning', w));
-    if (p.overBudget) out.push(line(c.card, 'over-budget', overBudgetText(p)));
   }
   return [...new Set(out)];
 }
@@ -3200,8 +3227,8 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   writeJson(activeFile(cwd), { feature, plan: fwd(plan), started: new Date().toISOString() });
   const s = require('./experts.js').stageScript(pluginRoot, cwd, 'run', { argsFile });
   const embedded = JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(s.scriptPath, 'utf8'))[1]);
-  // The warnings of the packs just built, for the report: a warning once, however many cards carry it, and each pack over
-  // its budget. They are kept in run.json with those of earlier starts.
+  // The warnings of the packs just built, for the report: a warning once, however many cards carry it. They are kept in
+  // run.json with those of earlier starts.
   const kept = runRecord(cwd, feature) || {};
   const packWarnings = Array.isArray(kept.packWarnings) ? kept.packWarnings : [];
   const said = new Set(packWarnings.map((w) => w.reason));
@@ -3211,7 +3238,6 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
       said.add(w);
       packWarnings.push({ card: c.name, kind: 'warning', reason: w });
     }
-    if (pre.overBudget) packWarnings.push({ card: c.name, kind: 'over-budget', reason: overBudgetText(pre) });
   }
   if (packWarnings.length > 0) writeJson(path.join(runDir(cwd, feature), 'run.json'), { ...kept, packWarnings }, 2);
   const failed = embedded.cards.filter((c) => c.preflight && c.preflight.ok === false).map((c) => ({ card: c.name, reason: c.preflight.reason }));
@@ -3336,6 +3362,8 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
     ...(typeof wrapper.agentCount === 'number' ? { agents: wrapper.agentCount } : {}),
     ...(starts.length ? { durationMs: Math.max(...ends) - Math.min(...starts) } : {}),
     ...(plan || result.plan ? { plan: plan || result.plan } : {}),
+    // Tokens per phase and per lane, from the host's own count of each agent (a card's agents under `card:<name>`).
+    ...laneTokens(agents),
   };
   // The end of the run, which the script leaves to code.
   const parts = {};
@@ -3971,4 +3999,4 @@ function cli(argv, cwd, out, fail) {
   });
 }
 
-module.exports = { saveRunWork, functionNotes, testChangesOf, runReport, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, cardStatus, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };
+module.exports = { laneTokens, unresolvedCitations, saveRunWork, functionNotes, testChangesOf, runReport, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, cardStatus, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

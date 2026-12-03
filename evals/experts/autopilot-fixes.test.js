@@ -44,7 +44,7 @@ const review = {
   expertLane: { stage: 'review', selected: ['security'], ran: ['security'], findings: [{ expert: 'security', file: 'src/b.ts', line: 9, what: 'token written to the log line', confidence: 'high', status: 'confirmed' }] },
 };
 
-test('bug 1: a review run records its confirmed and unverified findings as catches, by lens or expert, once', () => {
+test('bug 1: a review run records its confirmed, unverified and refuted findings as catches, by lens or expert, once', () => {
   const dir = tmp();
   L.addRun(dir, 'review', { runId: 'wf_r', tokens: 10 }, review);
   const got = catches(dir).map((c) => [c.by, c.stage, c.verdict, c.status]);
@@ -52,12 +52,15 @@ test('bug 1: a review run records its confirmed and unverified findings as catch
     ['expert:security', 'review', 'confirmed', 'open'],
     ['lens:correctness', 'review', 'confirmed', 'open'],
     ['lens:simplicity', 'review', 'unverified', 'open'],
+    // The value review asked for refuted findings in the ledger: they count against their lane.
+    ['lens:correctness', 'review', 'refuted', 'refuted'],
   ]);
   assert.match(catches(dir)[1].what, /^src\/a\.ts:4 returns the stale value/);
   L.addRun(dir, 'experts', { runId: 'wf_e', tokens: 5 }, { ok: true, expertLane: review.expertLane });
-  assert.equal(catches(dir).length, 3, 'the experts check repeating a finding adds no second catch');
+  assert.equal(catches(dir).length, 4, 'the experts check repeating a finding adds no second catch');
   const rep = L.report(dir);
-  assert.equal(rep.catches.byStage.review.total, 3);
+  assert.equal(rep.catches.byStage.review.total, 4);
+  assert.equal(rep.catches.byStage.review.refuted, 1);
   assert.equal(rep.catches.byOrigin['expert:security'], 1);
 });
 

@@ -1,8 +1,8 @@
 'use strict';
 
-// Card budget of PLAN-memory-index: a context pack states its size, stays within a budget, lists a
-// cited document as a pointer unless the card names it, and ends with what not to load. The pack is
-// built by lib/pack.js through `pack` in autopilot.js; these tests drive the real command in a
+// The context pack of a card: a list of the files to read, each with its reason. It estimates its size, lists a
+// cited document as a pointer unless the card names it, never pastes a large file, and ends with what not to load.
+// The pack is built by lib/pack.js through `pack` in autopilot.js; these tests drive the real command in a
 // scratch git repo, and the run (phases/run.js) against a stub agent.
 
 const test = require('node:test');
@@ -24,7 +24,7 @@ process.on('exit', () => {
   for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
 });
 const tmp = () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-budget-')));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-pack-')));
   made.push(dir);
   return dir;
 };
@@ -161,7 +161,8 @@ test('the size counts characters divided by 4 over the listed line ranges only',
   // A newline or rounding convention may move each entry by a token; a whole-file count could not.
   assert.ok(Math.abs(r.tokens - chars / 4) <= 8, `tokens ${r.tokens}, listed ranges and documents hold ${chars / 4}`);
   assert.ok(r.tokens < read(dir, 'PLAN-calc.md').length / 4 + read(dir, 'docs/design.md').length / 4, 'the part of the plan outside the ranges is not counted');
-  assert.match(text, new RegExp(`Pack size: about ${r.tokens} tokens \\(budget 15000\\)`));
+  assert.doesNotMatch(text, /Pack size|budget/i, 'the pack body states no size and no budget');
+  assert.equal('budget' in r || 'overBudget' in r || 'dropped' in r, false, JSON.stringify(r));
 });
 
 test('a card\'s own section lies inside the Cards range: no plan line is listed twice, so none is counted twice', () => {
@@ -176,13 +177,10 @@ test('a card\'s own section lies inside the Cards range: no plan line is listed 
   for (const [i, [a, b]] of ranges.entries()) for (const [c, d] of ranges.slice(i + 1)) assert.ok(b < c || d < a, `ranges ${a}-${b} and ${c}-${d} overlap`);
 });
 
-test('under the budget nothing is dropped, and the result says so', () => {
+test('every listed topical is kept, however many and however large', () => {
   const dir = project({ topicals: true });
-  const { r, text } = pack(dir, '1');
-  assert.equal(r.budget, 15000);
-  assert.equal(r.overBudget, false);
-  assert.deepStrictEqual(r.dropped, []);
-  assert.doesNotMatch(text, /not loaded \(budget\)/);
+  const { text } = pack(dir, '1');
+  assert.doesNotMatch(text, /not loaded/);
   for (const f of Object.keys(TOPICALS)) assert.ok(entry(text, f), `${f} is listed`);
 });
 
@@ -247,75 +245,27 @@ test('a plan with no per-card section: a card whose tests section names the docu
   assert.match(entry(pack(dir, '2').text, 'docs/design.md'), POINTER);
 });
 
-// ---- the budget and the drop order -----------------------------------------------------------------
+// ---- a large file is not pasted ---------------------------------------------------------------------
 
-test('over budget only topicals are dropped: keyword-only first, then the path match with the fewest matches', () => {
-  const required = pack(project(), '1').r.tokens; // no topicals
-  const withBudget = (extra) => {
-    const dir = project({ plan: planText({ front: `pack_budget: ${required + extra}\n` }), topicals: true });
-    return pack(dir, '1');
-  };
-  // Each topical is about 1,000 tokens; a2 matches both of the card's paths, m1 one, zk only a keyword.
-  const room2 = withBudget(2100);
-  assert.deepStrictEqual(room2.r.dropped, ['memory/zk.md']);
-  assert.match(room2.text, /not loaded \(budget\).*memory\/zk\.md|memory\/zk\.md.*not loaded \(budget\)/);
-  assert.ok(entry(room2.text, 'memory/m1.md') && entry(room2.text, 'memory/a2.md'));
-  const room1 = withBudget(1100);
-  assert.deepStrictEqual(room1.r.dropped, ['memory/zk.md', 'memory/m1.md']);
-  assert.ok(entry(room1.text, 'memory/a2.md'));
-  const room0 = withBudget(300);
-  assert.deepStrictEqual(room0.r.dropped, ['memory/zk.md', 'memory/m1.md', 'memory/a2.md']);
-  assert.equal(room0.r.overBudget, false, 'the required entries fit');
-  assert.ok(room0.r.tokens <= required + 300);
-  assert.equal(room0.r.budget, required + 300);
-});
-
-test('required entries alone over budget: ok, overBudget, and nothing but topicals is dropped', () => {
-  const dir = project({ plan: planText({ front: 'pack_budget: 10\n' }), design: BIG, topicals: true });
-  write(dir, '.ultimate-workflow/run/calc/cards/1/handoff.md', '# Handoff\n');
-  write(dir, '.ultimate-workflow/run/calc/journal.md', '# Journal\n');
-  const { r, text } = pack(dir, '2');
-  assert.equal(r.overBudget, true);
-  assert.equal(r.budget, 10);
-  assert.ok(r.dropped.length > 0 && r.dropped.every((f) => f.startsWith('memory/')), JSON.stringify(r.dropped));
-  for (const kept of ['PLAN-calc.md lines', '.ultimate-workflow/run/calc/cards/1/handoff.md', '.ultimate-workflow/run/calc/journal.md', 'docs/design.md']) assert.ok(entry(text, kept), `${kept} stays`);
-  assert.match(text, /this card's tests/);
-  assert.match(entry(text, 'docs/design.md'), POINTER, 'a pointer is never dropped');
-});
-
-test('a required file larger than the budget by itself: its first part and a pointer to the rest, and the pack is within budget', () => {
+test('a large required cited file is not pasted into the pack: its entry carries the plan\'s line hint and says to read that part', () => {
   const lines = Array.from({ length: 3000 }, (_, i) => `line ${i + 1} ${'w'.repeat(40)}`).join('\n');
   const design = `# Design\n\n${lines}\n`;
   assert.ok(design.length > 150000);
   const dir = project({ design, plan: planText({ goal: 'See `docs/design.md` (lines 2900-2950).' }) });
-  const { r, text } = pack(dir, '3');
-  assert.equal(r.overBudget, false, JSON.stringify(r));
-  assert.ok(r.tokens <= r.budget, `${r.tokens} tokens`);
-  assert.ok(text.length < 60000, `the pack text is ${text.length} chars`);
-  assert.match(text, /line 1 w/, 'the first part is in the pack');
-  assert.doesNotMatch(text, /line 3000 w/, 'the end of the file is not');
-  const cut = /First part of docs\/design\.md[^\n]*\n/.exec(text);
-  assert.ok(cut, 'the part is introduced');
-  assert.match(text, /the rest is in docs\/design\.md/);
-  assert.match(text, /lines 2900-2950/, 'the pointer says where the plan points');
-  const part = text.slice(cut.index + cut[0].length);
-  assert.match(part.split('```')[1], /\nline \d+ w{40}\n$/, 'the part ends at a line boundary');
-});
-
-test('pack_budget in the front matter sets the budget; a non-number is ignored with a warning', () => {
-  const set = pack(project({ plan: planText({ front: 'pack_budget: 4000\n' }) }), '1');
-  assert.equal(set.r.budget, 4000);
-  assert.match(set.text, /\(budget 4000\)/);
-  const bad = pack(project({ plan: planText({ front: 'pack_budget: plenty\n' }) }), '1');
-  assert.equal(bad.r.budget, 15000);
-  assert.ok((bad.r.warnings || []).some((w) => /pack_budget/.test(w)), JSON.stringify(bad.r.warnings));
+  const { text } = pack(dir, '3');
+  assert.doesNotMatch(text, /line 1 w/, 'no part of the file is in the pack');
+  assert.doesNotMatch(text, /line 3000 w/);
+  assert.ok(text.length < 10000, `the pack text is ${text.length} chars`);
+  const line = entry(text, 'docs/design.md');
+  assert.doesNotMatch(line, POINTER, 'the card names it: required');
+  assert.match(line, /\(the plan points at lines 2900-2950: read that part\)$/);
 });
 
 // ---- the do-not-load list ----------------------------------------------------------------------------
 
 // ---- this plan, measured ---------------------------------------------------------------------------
 
-test('on this plan no card but docs carries the workflow skill as required, and every pack is under the plan pack_budget (25,000) and under the 22,500 measured before, docs excepted from the second', () => {
+test('on this plan no card but docs carries the workflow skill as required, and every other pack is under the 22,500 tokens measured before', () => {
   const feature = 'pack-budget-measure';
   const planFile = 'internal/plans/PLAN-memory-index.md';
   const names = ['index', 'links', 'match', 'budget', 'harvest', 'gate', 'docs'];
@@ -325,13 +275,11 @@ test('on this plan no card but docs carries the workflow skill as required, and 
     for (const name of names) {
       const r = json(cli(REPO, 'pack', '--plan', planFile, '--card', name, '--feature', feature));
       assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`);
-      assert.equal(r.budget, 25000, `${name}: the plan sets pack_budget`);
+      assert.equal('budget' in r, false, `${name}: the result has no budget`);
       // The docs card names the workflow skill itself as a required file, and that file is live: it grows
-      // when the skill grows (it did on 2026-11-14), so an old plan's budget is no bound on it. Its pack
-      // only has to say truthfully whether it is over.
-      if (name === 'docs') { assert.equal(r.overBudget, r.tokens > r.budget, `docs: ${r.tokens}`); continue; }
+      // when the skill grows (it did on 2026-11-14), so no old measure bounds it.
+      if (name === 'docs') continue;
       assert.ok(r.tokens < 22500, `${name}: ${r.tokens}`);
-      assert.equal(r.overBudget, false, `${name}`);
       const skill = entry(read(REPO, r.contextFile), '.cursor-plugin/ultimate-workflow/skills/the-ultimate-workflow-guidelines/SKILL.md');
       assert.match(skill, POINTER, `${name}: the workflow skill is a pointer`);
     }
@@ -376,23 +324,14 @@ function agent(calls) {
   };
 }
 const run = (a, respond) => loadWorkflow(RUN)(a, respond);
-const budgetNotices = (calls) => calls.filter((c) => /--kind over-budget/.test(c.prompt));
 
-test('a card whose required entries alone are over budget is no step of the run: run-start sent the notice, and the card goes on', async () => {
+test('each card entry of the run carries its pack size, and nothing of a budget', async () => {
   const calls = [];
-  const over = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 16000, budget: 15000, overBudget: true };
-  const { result } = await run(args([card('1', { preflight: over }), card('2')]), agent(calls));
-  assert.deepStrictEqual(budgetNotices(calls).map((c) => c.label), []);
+  const fine = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 16000 };
+  const { result } = await run(args([card('1', { preflight: fine }), card('2')]), agent(calls));
   const by = Object.fromEntries(result.cards.map((c) => [c.card, c]));
   assert.equal(by['1'].status, 'committed', 'no park for the size');
   assert.equal(by['2'].status, 'committed');
-  assert.deepStrictEqual(by['1'].pack, { tokens: 16000, budget: 15000 });
-});
-
-test('a card within budget sends no notice, and each card entry carries its pack size', async () => {
-  const calls = [];
-  const fine = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 9000, budget: 15000, overBudget: false };
-  const { result } = await run(args([card('1', { preflight: fine })]), agent(calls));
-  assert.equal(budgetNotices(calls).length, 0);
-  assert.deepStrictEqual(result.cards[0].pack, { tokens: 9000, budget: 15000 });
+  assert.deepStrictEqual(by['1'].pack, { tokens: 16000 });
+  assert.equal(calls.filter((c) => /--kind over-budget/.test(c.prompt)).length, 0);
 });

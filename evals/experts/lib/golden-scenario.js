@@ -8,7 +8,7 @@
 const BASE_TEST = "const test = require('node:test');\ntest('base', () => {});\n";
 const testOf = (name, value) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name} is ${value}', () => assert.strictEqual(require('../src/${name}.js'), ${value}));\n`;
 const source = (value) => `module.exports = ${value};\n`;
-const FRONT = { test_command: 'node --test', test_related_command: 'node --test {tests}', pack_budget: 10 };
+const FRONT = { test_command: 'node --test', test_related_command: 'node --test {tests}' };
 const NAMES = ['a', 'b', 'c', 'd', 'e', 'f'];
 const FILES = { 'test/base.test.js': BASE_TEST, ...Object.fromEntries(NAMES.map((n) => [`src/${n}.js`, source(1)])) };
 const work = (name) => ({ tests: { [`test/${name}.test.js`]: testOf(name, 2) }, code: { [`src/${name}.js`]: source(2) } });

@@ -474,3 +474,23 @@ test('rule 30: a review with a blocking finding that got no verdict is not saved
   const again = await go(world, { start: world.start({ resume: true }), findings: {} });
   assert.ok(again.labels().includes('review:quality'), again.labels().join(' '));
 });
+
+// Run 4: the one finding fixed came from the surgical-scope lens, and all five experts re-reviewed its fix (355k tokens,
+// no finding). The lens that raised it looks again, and no expert does.
+test('the fix of a general lens finding is checked again by that lens alone, not by every expert', async () => {
+  const world = setup({ files: PLAIN, front: { experts: '[quality]' } });
+  const done = await go(world, {
+    findings: { correctness: [finding('src/a.js', { what: 'MARK-LENS the value is wrong' })] },
+    override: (agent) => {
+      if (!isReviewFix(agent)) return undefined;
+      agent.edit({ 'src/a.js': `// narrowed\n${source(2)}` });
+      const verified = agent.verify({ targeted: 'node --test test/a.test.js' });
+      assert.strictEqual(verified.status, 0, said(verified));
+      return h.built(verified, ['src/a.js']);
+    },
+  });
+  const labels = done.labels();
+  assert.ok(labels.some((l) => /^review-fix:\d+$/.test(l)), `the finding was fixed: ${labels.join(' ')}`);
+  assert.ok(labels.includes('review-fixups:correctness'), `the lens checks its fix: ${labels.join(' ')}`);
+  assert.ok(!labels.some((l) => /^review-fixups:(quality|developer|security|softarch|devops)$/.test(l)), `no expert re-reviews: ${labels.join(' ')}`);
+});

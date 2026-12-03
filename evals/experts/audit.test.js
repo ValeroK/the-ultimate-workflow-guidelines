@@ -4,7 +4,7 @@
 // agents' transcripts, the host's debug log and the run report). Run 2a: the plan confirm hook could not confirm, the
 // confirm command was refused by auto mode, the user had to say "You run it", the old failing test stopped the run
 // and the branch was not ready, and the run used 678,476 tokens. Run 1e: an agent edited baseline.json, and the packs
-// were about 50k.
+// were about 50k (the audit no longer flags a pack size).
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -39,11 +39,11 @@ test('Run 2a: the audit flags the confirm fallback, the auto-mode denial, the se
   assert.ok(!r.counts['agent-record-write']);
 });
 
-test('Run 1e: the audit flags the agent edit of baseline.json, the packs over budget and the tokens', () => {
+test('Run 1e: the audit flags the agent edit of baseline.json, and the tokens, and no pack flag', () => {
   const r = audit({ session: files('run1e').session, run: files('run1e').run });
-  assert.deepStrictEqual(r.counts, { 'auto-mode-denial': 1, 'agent-record-write': 1, 'tokens-over': 1, 'pack-over': 4 });
+  assert.deepStrictEqual(r.counts, { 'auto-mode-denial': 1, 'agent-record-write': 1, 'tokens-over': 1 });
   assert.match(r.flags.find((f) => f.kind === 'agent-record-write').detail, /\.ultimate-workflow\/baseline\.json/);
-  assert.deepStrictEqual(r.flags.filter((f) => f.kind === 'pack-over').map((f) => /^card (\S+):/.exec(f.detail)[1]), ['1', '2', 'v1', 'v2']);
+  assert.ok(!r.flags.some((f) => f.kind === 'pack-over'), 'a large pack is no flag');
 });
 
 test('the command prints one JSON line and a table with one row per kind; it needs a session or a run', () => {

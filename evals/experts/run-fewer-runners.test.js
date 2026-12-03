@@ -43,24 +43,18 @@ test('start-notices: the plan shows the card as running from its tests-before st
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
 });
 
-test('start-notices: an over-budget pack and a mistyped pack_budget are kept by run-start and reach the report', async () => {
-  const over = h.createWorld({ files: FILES, plan: h.planText({ front: { ...FRONT, pack_budget: 10 }, cards: [card('a'), card('b')] }) });
-  const started = over.start();
-  // run-start keeps them itself, in run.json, before any agent.
-  const notes = JSON.parse(over.main.read('.ultimate-workflow/run/f/run.json')).packWarnings;
-  assert.deepStrictEqual(notes.filter((n) => n.kind === 'over-budget').map((n) => n.card), ['a', 'b']);
-  assert.match(notes[0].reason, /context pack is about \d+ tokens, over its budget of 10/);
-  const done = await over.run(started, h.standardModels({ cards: { a: work('a'), b: work('b') } }));
+test('start-notices: a pack warning is kept once by run-start however many cards carry it, and reaches the report', async () => {
+  // A word in backticks that is no file: each card's pack warns that the plan cites a document that does not exist.
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a'), card('b')], extra: 'See `notes.md` for the background.' }) });
+  const started = world.start();
+  // run-start keeps it itself, in run.json, before any agent.
+  const notes = JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json')).packWarnings;
+  assert.deepStrictEqual(notes.map((n) => n.kind), ['warning'], 'the same warning is kept once, however many cards carry it');
+  assert.match(notes[0].reason, /the plan cites notes\.md, which does not exist/);
+  const done = await world.run(started, h.standardModels({ cards: { a: work('a'), b: work('b') } }));
   assert.ok(!runnersOf(done).some((l) => /:(budget|warning)$/.test(l)), runnersOf(done).join(' '));
-  assert.match(finish(over, done), /card a: over-budget: .*over its budget of 10/);
-
-  const bad = h.createWorld({ files: FILES, plan: h.planText({ front: { ...FRONT, pack_budget: 'plenty' }, cards: [card('a'), card('b')] }) });
-  const startedBad = bad.start();
-  const warned = JSON.parse(bad.main.read('.ultimate-workflow/run/f/run.json')).packWarnings.filter((n) => n.kind === 'warning');
-  assert.strictEqual(warned.length, 1, 'the same warning is kept once, however many cards carry it');
-  const doneBad = await bad.run(startedBad, h.standardModels({ cards: { a: work('a'), b: work('b') } }));
-  assert.ok(!runnersOf(doneBad).some((l) => /:(budget|warning)$/.test(l)));
-  assert.match(finish(bad, doneBad), /warning: .*pack_budget/);
+  assert.match(finish(world, done), /warning: the plan cites notes\.md, which does not exist/);
+  assert.doesNotMatch(finish(world, done), /over-budget|over its budget/);
 });
 
 // ---- notes ----

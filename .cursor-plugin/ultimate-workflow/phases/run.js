@@ -391,7 +391,7 @@ async function runCard(card) {
   }
   // The warnings of a pack made again after a repair go to the report with the card (run-start kept those of the first pack).
   const repacked = flags.length > 0
-  if (pre.tokens !== undefined) packs[card.name] = { tokens: pre.tokens, budget: pre.budget, ...(repacked && (pre.warnings || []).length > 0 ? { warnings: pre.warnings } : {}), ...(repacked && pre.overBudget ? { overBudget: true } : {}) }
+  if (pre.tokens !== undefined) packs[card.name] = { tokens: pre.tokens, ...(repacked && (pre.warnings || []).length > 0 ? { warnings: pre.warnings } : {}) }
   // The plan shows the card as running before any code, so a run that dies inside it leaves it there. The command goes
   // with the first step of the card after its tests are written.
   let starting = cliCmd('card-status', '--plan', q(PLAN), '--card', card.name, '--status', q(RESUME && RESUME.card === card.name ? 'running (resumed)' : 'running'))
@@ -1070,7 +1070,8 @@ async function reviewAndRecord(range, tag, over, pre = {}) {
   const prepared = q(`${RUN_DIR}/${tag}-prepare.json`)
   const [prep] = pre.prep !== undefined ? [pre.prep] : await runSteps(`${tag}:prepare`, [prepareCmd(range, prepared, PREPARE_LINE, prepared)])
   if (!prep || prep.ok !== true) return { ran: false, reason: 'the review could not start: experts.js prepare did not report success' }
-  const small = !over.expertsOnly && Number.isFinite(prep.changedLines) && prep.changedLines <= SMALL_DIFF_LINES
+  // A check that names its own lenses (a re-check of fixes) keeps them; the cut is for the review of the whole branch.
+  const small = !over.expertsOnly && !over.coreLenses && Number.isFinite(prep.changedLines) && prep.changedLines <= SMALL_DIFF_LINES
   const experts = over.experts || prepExperts(prep)
   // The security lens stays when no security expert reads the change.
   const lensCut = small ? { coreLenses: ['correctness', ...(experts.includes('security') ? [] : ['security'])] } : {}
@@ -1164,13 +1165,16 @@ const withEarlier = (earlier, latest) => {
 }
 
 /** After the fixes, ONE experts-only check of what they changed. Whatever it finds goes in the report: nothing is fixed from it. */
-// `raised`: after fixes of review findings, only the experts who raised them look again; with none named, all of them.
+// `raised`: after fixes of review findings, only the experts who raised them look again. `lenses`: the general lenses
+// whose findings were fixed look again, and no expert does (Run 4: one lens finding, a fixture's line endings, had all
+// five experts re-review its fix for 355k tokens and no finding). With neither, all experts of the review look.
 // `testsChanged`: with no expert to look, the test-coverage lens does, because a changed test is never left unread.
-async function checkFixes(raised = [], testsChanged = false, prep) {
+async function checkFixes(raised = [], testsChanged = false, prep, lenses = []) {
   checks += 1
-  const experts = raised.length > 0 ? raised : review.experts || []
+  const experts = raised.length > 0 ? raised : lenses.length > 0 ? [] : review.experts || []
   // With no expert to look, a lens does: a check that nobody makes is no check.
-  const who = experts.length === 0 && (testsChanged || fullFixCommitted) ? { expertsOnly: false, coreLenses: [...(fullFixCommitted ? ['correctness'] : []), ...(testsChanged ? ['test-coverage'] : [])] } : { expertsOnly: true }
+  const coreLenses = [...new Set([...lenses, ...(fullFixCommitted ? ['correctness'] : []), ...(testsChanged ? ['test-coverage'] : [])])]
+  const who = experts.length === 0 && coreLenses.length > 0 ? { expertsOnly: false, coreLenses } : { expertsOnly: true }
   const latest = reviewedHead
     ? await reviewAndRecord(`${reviewedHead}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, { ...who, experts }, { prep })
     : { ran: false, reason: 'the head the review covered could not be read, so the fixes were not checked' }
@@ -1289,8 +1293,10 @@ if (saved) {
         stoppedBecause = stoppedBecause || 'the fixes of the review could not be committed, so the tree may still hold them'
       }
     } else if (stoppedBecause) await holdEdits('review-fix', files)
-    // A finding names its lens. A general lens is no expert, so with only those, all experts of the review look again.
-    if (toCheck) await checkFixes([...new Set(taken.map((f) => f.lens).filter((l) => (review.experts || []).includes(l)))], testsChanged, checkPrep)
+    // A finding names its lens: an expert, or a general lens. Those who raised the fixed findings look again.
+    const raisedBy = [...new Set(taken.map((f) => f.lens).filter(Boolean))]
+    const expertsRaised = raisedBy.filter((l) => (review.experts || []).includes(l))
+    if (toCheck) await checkFixes(expertsRaised, testsChanged, checkPrep, expertsRaised.length > 0 ? [] : raisedBy)
   }
 }
 
@@ -1346,7 +1352,8 @@ if (anyCommitted && !agentCommitted && !stateError && waiting.length === 0 && !h
     `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`git -C ${q(x.name)} log --oneline -20\``).join('; ')}). The lessons are written in this folder only.` : ''}${openHarvests.length > 0 ? ` Earlier harvests of this feature are still open on ${openHarvests.join(', ')}: read what each holds (\`git log ${BASE}..<branch>\` and \`git show\`) and drop what they already hold.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of ${GOTCHAS_FILE}, memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
 
 Route each lesson worth keeping: "Beware / Don't / Note that" is a Gotcha (path ${GOTCHAS_FILE}); "how X works / why we picked Y" extends or starts a memory/<topic>.md (a new topical needs description, paths and keywords, its header; never propose an edit to memory.md, its index is generated); one dated summary of the whole run is a progress.md entry. Discard what is already recorded, obvious from the code, a one-off slip, or not durable, and say why. For each kept one write the exact text to add, in the voice of the target file. ${NO_QUOTA}`,
-    { agentType: agentName('uw-harvester'), label: 'harvest', phase: 'Harvest', schema: PROPOSALS }
+    // On the build model, as the review agents are: with no model named it ran on the session's (Run 4: Opus, 304k tokens).
+    { agentType: agentName('uw-harvester'), label: 'harvest', phase: 'Harvest', schema: PROPOSALS, ...modelOpt(IMPLEMENTER_MODEL) }
   )
   if (!routed) harvest = { ran: false, reason: 'the harvest agent returned nothing' }
   else {

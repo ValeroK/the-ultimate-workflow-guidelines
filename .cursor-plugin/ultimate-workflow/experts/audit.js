@@ -9,7 +9,6 @@ const path = require('node:path');
 
 const records = ['baseline.json', 'check-baseline.json', 'run.json', 'saved.json'];
 const TOKEN_TARGET = 550000; // C1: the tokens of one unattended run
-const PACK_BUDGET = require('../lib/pack.js').budgetOf('').budget;
 
 const DENIED = /denied by the Claude Code auto mode classifier|Auto mode classifier blocked action/;
 const NOT_CONFIRMED = /The plan is not confirmed by your answer/;
@@ -95,10 +94,6 @@ function runFlags(dir) {
   if (/\*\*Do not merge this branch yet\.\*\*|NOT READY TO MERGE/.test(report)) add('not-ready', (/\*\*Do not merge this branch yet\.\*\* ([^.]*)/.exec(report) || ['', 'NOT READY TO MERGE'])[1]);
   const tokens = /The run used (\d+) tokens in all/.exec(report);
   if (tokens && Number(tokens[1]) > TOKEN_TARGET) add('tokens-over', `${tokens[1]} tokens against a target of ${TOKEN_TARGET}`);
-  for (const row of report.split('\n').filter((l) => /^\| (?!Card \||---)/.test(l))) {
-    const cells = row.split('|').map((c) => c.trim());
-    if (Number(cells[5]) > PACK_BUDGET) add('pack-over', `card ${cells[1]}: pack ${cells[5]} against a budget of ${PACK_BUDGET}`);
-  }
   const restored = path.join(dir, 'records-restored.json');
   if (fs.existsSync(restored)) for (const r of JSON.parse(fs.readFileSync(restored, 'utf8'))) add('agent-record-write', `card ${r.card}: ${r.file} restored`);
   return flags;

@@ -27,11 +27,6 @@ Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens 
 
 - card a: Choice of the agent that the plan does not state: declared: MARK-MINOR names a helper
 - card e: Choice of the agent that the plan does not state: needs your decision, declared: MARK-MAJOR adds a cache layer
-- card a: over-budget: the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large
-- card b: over-budget: the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large
-- card c: over-budget: the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large
-- card d: over-budget: the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large
-- card e: over-budget: the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large
 - card a: Test not proven, it passed before the code: test/a.test.js::a is 1: test/a.test.js::a is 1 checks what exists already
 - card a: Test not proven, it passed before the code: test/a.test.js::a again: test/a.test.js::a again checks what exists already
 - card a: Dispute about a test: test/a.test.js::a again: MARK-DISPUTE the plan says one, the test says two
@@ -96,8 +91,7 @@ Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens 
 
 ## Notes, warnings and flags
 
-- card a: over-budget: the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large
-- card b: over-budget: the context pack is about <n> tokens, over its budget of 10: the required entries alone are too large
+- none
 
 ## Claims
 

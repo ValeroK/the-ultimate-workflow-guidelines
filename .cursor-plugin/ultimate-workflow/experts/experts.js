@@ -734,21 +734,19 @@ function setConfirmed(text, key, { byCode = false } = {}) {
   return setFrontLine(setFrontLine(next, 'confirmed_hash', confirmHash(next)), 'confirmed_settings', recordLine(record));
 }
 
-/** The dry context pack of each card: the packs over their budget, and the input a card's build would not find. */
+/** The dry context pack of each card: the input a card's build would not find. */
 function checkInputs(cwd, planRel, text) {
   const auto = require('./autopilot.js');
-  const packWarnings = [];
   const missingInput = [];
   for (const c of require('./cards.js').parseCards(text)) {
     try {
       const r = auto.pack(cwd, { plan: planRel, card: c.name, feature: 'plan-check', dry: true });
       if (!r.ok) missingInput.push({ card: c.name, problem: r.reason });
-      else if (r.overBudget) packWarnings.push(`card ${c.name}: its context pack is about ${r.tokens} tokens against a budget of ${r.budget}; the run goes on with a warning (raise pack_budget in the plan, or split the card)`);
     } catch (err) {
       missingInput.push({ card: c.name, problem: `its context pack could not be built: ${err.message}` });
     }
   }
-  return { ...(packWarnings.length ? { packWarnings } : {}), ...(missingInput.length ? { missingInput, repair: rowOf(5).agent } : {}) };
+  return missingInput.length ? { missingInput, repair: rowOf(5).agent } : {};
 }
 
 /**
@@ -903,12 +901,13 @@ function present(opts) {
   fs.mkdirSync(path.dirname(at(outFile)), { recursive: true });
   fs.writeFileSync(at(outFile), text);
   const headings = text.split(/\r?\n/).filter((l) => /^#{1,6}\s/.test(l));
-  // Confirming the test plan shows, now, the warning the run would show for a card whose pack is over its budget (fault
-  // 22), and the input a card would not find.
+  // Confirming the test plan shows, now, the input a card would not find.
   const inputs = confirm === 'tests_confirmed' ? checkInputs(cwd, path.relative(cwd, at(outFile)).split(path.sep).join('/'), text) : {};
   // A plan check the agent repairs (rule 3): a card path that no git repository of this folder holds cannot be built.
   const noRepository = require('../lib/repos.js').usedBy(cwd, require('./cards.js').parseCards(text)).outside;
-  return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...inputs, ...(planReports.length ? { planReports } : {}), ...(noRepository.length ? { noRepository } : {}) };
+  // And a cited document that does not exist and that no card writes: the run would park every card as missing input.
+  const missingCited = require('./cards.js').parseCards(text).length > 0 ? require('./autopilot.js').unresolvedCitations(cwd, text) : [];
+  return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...inputs, ...(planReports.length ? { planReports } : {}), ...(noRepository.length ? { noRepository } : {}), ...(missingCited.length ? { missingCited } : {}) };
 }
 
 // ---- the working tree ----

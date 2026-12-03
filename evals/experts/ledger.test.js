@@ -127,3 +127,63 @@ test('every phase command ends by recording its run in the ledger, with its own 
   assert.match(read('plan.md'), /ledger catch --what .* --by expert:<name> --stage plan/);
   assert.match(read('value.md'), /experts\.js" ledger report/);
 });
+
+// The value review asked for these, and no row of the latest runs (Run 4, scrapper-tool, this repository) had them.
+const PLUGIN_VERSION = JSON.parse(fs.readFileSync(path.join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+
+test('a run row carries the plugin version, the plan\'s tier and the tokens per phase and lane it was given', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'PLAN-light.md'), '---\nphase: plan\ntier: light\n---\n# Plan: l\n');
+  fs.writeFileSync(path.join(dir, 'PLAN-full.md'), '---\nphase: plan\nplan_confirmed: true\n---\n# Plan: f\n');
+  const light = L.addRun(dir, 'tests', { runId: 'wf_l', tokens: 10, plan: 'PLAN-light.md' }, { ok: true });
+  assert.equal(light.pluginVersion, PLUGIN_VERSION);
+  assert.equal(light.tier, 'light');
+  assert.equal(L.addRun(dir, 'tests', { runId: 'wf_f', tokens: 10, plan: 'PLAN-full.md' }, { ok: true }).tier, 'full');
+  assert.equal(L.addRun(dir, 'tests', { runId: 'wf_n', tokens: 10 }, { ok: true }).tier, undefined, 'no plan, no tier');
+  const lanes = L.addRun(dir, 'run', { runId: 'wf_r', tokens: 30, tokensByPhase: { Cards: 20, Review: 10 }, tokensByLane: { 'card:a': 20, 'review:developer': 10, bad: 'x' } }, { ok: true, cards: [] });
+  assert.deepStrictEqual(lanes.tokensByPhase, { Cards: 20, Review: 10 });
+  assert.deepStrictEqual(lanes.tokensByLane, { 'card:a': 20, 'review:developer': 10 }, 'a value that is not a count is left out');
+});
+
+test('laneTokens adds the host\'s per-agent tokens by phase and by lane, a card\'s agents under card:<name>', () => {
+  const autopilot = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
+  const agents = [
+    { label: 'a:write-tests', phaseTitle: 'Cards', tokens: 5 },
+    { label: 'a:attempt-1', phaseTitle: 'Cards', tokens: 7 },
+    { label: 'review:developer', phaseTitle: 'Review', tokens: 3 },
+    { label: 'review:developer:retry', phaseTitle: 'Review', tokens: 2 },
+    { label: 'harvest', phaseTitle: 'Harvest', tokens: 4 },
+    { label: 'no-count', phaseTitle: 'Review' },
+  ];
+  assert.deepStrictEqual(autopilot.laneTokens(agents), { tokensByPhase: { Cards: 12, Review: 5, Harvest: 4 }, tokensByLane: { 'card:a': 12, 'review:developer': 5, harvest: 4 } });
+  assert.deepStrictEqual(autopilot.laneTokens([]), {});
+});
+
+test('a refuted finding is a refuted catch, and code counts whether a finding was unique to its lane', () => {
+  const dir = tmp();
+  const result = {
+    ok: true,
+    findings: [{ lens: 'correctness', file: 'src/a.js', line: 10, what: 'off by one at the end' }, { lens: 'simplicity', file: 'src/z.js', line: 3, what: 'a layer with one caller' }],
+    refuted: [{ lens: 'surgical-scope', file: 'src/q.js', line: 1, what: 'the file was rewritten whole' }, { lens: 'quality', file: 'src/r.js', line: 1, what: 'a test that cannot fail' }],
+    expertLane: { stage: 'review', ran: ['quality'], findings: [{ expert: 'quality', file: 'src/a.js', line: 12, what: 'no test holds the end value', status: 'confirmed' }] },
+  };
+  L.addRun(dir, 'review', { runId: 'wf_u', tokens: 1 }, result);
+  const catches = L.readAll(dir).filter((e) => e.kind === 'catch');
+  const of = (by) => catches.find((c) => c.by === by);
+  assert.equal(of('expert:quality').unique, 'no', 'the correctness lens named src/a.js two lines away');
+  assert.equal(of('lens:correctness').unique, 'no');
+  assert.equal(of('lens:simplicity').unique, 'yes');
+  assert.equal(of('lens:surgical-scope').status, 'refuted');
+  // An expert's refuted finding carries only its lens name, and is still the expert's.
+  assert.ok(catches.some((c) => c.by === 'expert:quality' && c.status === 'refuted'), JSON.stringify(catches));
+  assert.ok(!catches.some((c) => c.by === 'lens:quality'));
+  assert.ok(catches.every((c) => !('file' in c) && !('line' in c)), 'the file and line only decide unique');
+  // An experts-only check asks no general lens, so nothing is measured: unique stays unknown.
+  const only = tmp();
+  L.addRun(only, 'experts', { runId: 'wf_x', tokens: 1 }, { ok: true, expertLane: { stage: 'review', ran: ['developer'], findings: [{ expert: 'developer', file: 'src/a.js', line: 40, what: 'the value is lost', status: 'confirmed' }] } });
+  assert.deepStrictEqual(L.readAll(only).filter((e) => e.kind === 'catch').map((c) => c.unique), ['unknown']);
+  // The general lenses answered and found nothing: the expert's finding was unique to it.
+  const quiet = tmp();
+  L.addRun(quiet, 'review', { runId: 'wf_q', tokens: 1 }, { ok: true, findings: [], expertLane: { stage: 'review', ran: ['developer'], generalRan: ['correctness', 'simplicity'], findings: [{ expert: 'developer', file: 'src/a.js', line: 40, what: 'the value is lost', status: 'confirmed' }] } });
+  assert.deepStrictEqual(L.readAll(quiet).filter((e) => e.kind === 'catch').map((c) => c.unique), ['yes']);
+});

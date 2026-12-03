@@ -305,12 +305,12 @@ function reportOfEverything(plugin = h.PLUGIN, text = (marker) => marker) {
   // Warnings of the run: the memory warnings of run-start, the warnings of the packs it built (run.json), and those of a
   // pack made again after a repair (the card's pack in the result).
   world.main.write('.ultimate-workflow/run/f/memory-warnings.json', JSON.stringify([text('MARK-memory-warning')]));
-  world.main.write('.ultimate-workflow/run/f/run.json', JSON.stringify({ feature: 'f', packWarnings: [{ card: 'a', kind: 'warning', reason: 'MARK-pack-warning' }, { card: 'b', kind: 'over-budget', reason: 'MARK-over-budget' }] }));
+  world.main.write('.ultimate-workflow/run/f/run.json', JSON.stringify({ feature: 'f', packWarnings: [{ card: 'a', kind: 'warning', reason: 'MARK-pack-warning' }, { card: 'b', kind: 'warning', reason: 'MARK-pack-warning-b' }] }));
   const finding = (marker) => ({ confidence: 'high', lens: 'quality', file: 'src/a.js', line: 1, what: text(marker) });
   const result = {
     ok: true, feature: 'f', branch: 'uw/run/f', base: 'abc1234abcd', summary: '1 committed, 1 held', counts: { committed: 1 },
     cards: [
-      { card: 'a', title: 'card a', status: 'committed', commit: 'c1', pack: { tokens: 9001, budget: 8000, warnings: [text('MARK-repack-warning')], overBudget: true }, decisions: { major: [], minor: entries('a', 'minor') } },
+      { card: 'a', title: 'card a', status: 'committed', commit: 'c1', pack: { tokens: 9001, warnings: [text('MARK-repack-warning')] }, decisions: { major: [], minor: entries('a', 'minor') } },
       { card: 'b', title: 'card b', status: 'needs-decision', branch: 'uw/parked/f/b', reason: 'needs a decision', action: 'resume', decisions: { major: entries('b', 'major'), minor: entries('b', 'minor') } },
     ],
     uncommittedEdits: ['src/MARK-uncommitted.js'],
@@ -332,7 +332,7 @@ function reportOfEverything(plugin = h.PLUGIN, text = (marker) => marker) {
   };
   const markers = [
     ...[...entries('a', 'minor'), ...entries('b', 'major'), ...entries('b', 'minor')].map((d) => d.what),
-    'MARK-ignored', 'MARK-agent-fix', 'MARK-agent-test-correction', 'MARK-agent-wiring', 'MARK-agent-env', 'MARK-memory-warning', 'MARK-pack-warning', 'MARK-over-budget', 'MARK-repack-warning', 'about 9001 tokens, over its budget of 8000',
+    'MARK-ignored', 'MARK-agent-fix', 'MARK-agent-test-correction', 'MARK-agent-wiring', 'MARK-agent-env', 'MARK-memory-warning', 'MARK-pack-warning', 'MARK-pack-warning-b', 'MARK-repack-warning',
     'MARK-uncommitted', 'MARK-unproven-test', 'MARK-corrected-test', 'MARK-correction-reason', 'MARK-left-out', 'MARK-finding', 'MARK-unverified', 'MARK-review-fix-open', 'MARK-review-fix-major',
     'MARK-fixup-finding', 'MARK-fixup-unverified', 'MARK-unstable', 'MARK-full-note', 'tier: light', 'MARK-plan-change', 'MARK-saved-work', 'MARK-old-failure', 'MARK-old-check', 'MARK-extra-file', 'tried one more time', 'counted before and after the test change: MARK-counted',
   ];

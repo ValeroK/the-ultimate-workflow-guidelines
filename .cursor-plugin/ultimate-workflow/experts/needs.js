@@ -291,10 +291,62 @@ function plannedTestsReason(planText, card, file) {
   // A test row that names no file (Run 3: `test_zero_cents_suffix`) counts for a test file in the card's paths.
   const own = parseCards(planText).find((c) => c.name === String(card));
   const inPaths = Boolean(own && own.paths && own.paths.length && cardsLib.covers(own.paths, at));
-  const named = cardEntries(planText, card).filter((e) => (e.file ? e.file.replace(/\\/g, '/') === at : inPaths));
-  if (named.length === 0) return '';
-  const each = [...new Set(named.map((e) => `${testKey(e.id)}${e.mark ? ` (${e.mark})` : ''}`))];
-  return `planned in the plan's tests of card ${card}: ${each.slice(0, 8).join(', ')}${each.length > 8 ? `, and ${each.length - 8} more` : ''}`;
+  const all = lines(planText);
+  const range = testsRange(all);
+  // Every row of the card, also one written as a sentence with no `test name` in front (a real run had only those).
+  const rows = range ? cardTests(all, range, card).tests : [];
+  // A row with no file counts for a file in the card's paths only when it names its test (`name`): a sentence alone
+  // says nothing about which file it is in.
+  // A `path::test` id names its file as a `file:` line does.
+  const fileOf = (t) => {
+    if (t.file) return filesOf(t).map((f) => f.replace(/\\/g, '/'));
+    const e = entryOf(t.title);
+    return e && e.id.includes('::') && /[./]/.test(e.id.split('::')[0]) ? [e.id.split('::')[0].replace(/\\/g, '/')] : [];
+  };
+  const named = rows.filter((t) => (fileOf(t).length ? fileOf(t).includes(at) : inPaths && Boolean(entryOf(t.title))));
+  if (named.length > 0) {
+    const label = (t) => {
+      const e = entryOf(t.title);
+      if (e) return `${testKey(e.id)}${e.mark ? ` (${e.mark})` : ''}`;
+      const words = t.title.replace(/\s+/g, ' ').trim();
+      return words.length > 80 ? `${words.slice(0, 77)}...` : words;
+    };
+    const each = [...new Set(named.map(label))];
+    return `planned in the plan's tests of card ${card}: ${each.slice(0, 8).join(', ')}${each.length > 8 ? `, and ${each.length - 8} more` : ''}`;
+  }
+  return plannedChangeLine(all, at);
+}
+
+/**
+ * A plan line that plans a change of an existing test file: it names the file (with a line number or not) and it, or the
+ * bullet it sits under, says the test is changed or rewritten (Situation: "changing one needs a plan line"). A real run
+ * named five changed tests that way, in no card's tests, and the report said "reason: missing" for each.
+ */
+function plannedChangeLine(all, at) {
+  if (!at) return '';
+  const esc = at.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const names = new RegExp(`(^|[^\\w./-])${esc}(?![\\w/-]|\\.[A-Za-z])`);
+  // The Situation's mark (`file: change`, a **change** bullet) or an order to change tests ("Rewrite the five existing
+  // tests"), not any sentence with the word in it ("the change does not edit that file", "passes unchanged").
+  const says0 = (l) => /\*\*change\b/i.test(l) || /:\s*\**change\b/i.test(l) || /(?:^|[.:;]\s+|^\s*[-*]\s+)(?:Rewrite|Change|Update)\s+(?:\w+\s+){0,4}tests?\b/.test(l);
+  const indent = (l) => /^\s*/.exec(l)[0].length;
+  for (let i = 0; i < all.length; i++) {
+    if (!names.test(all[i])) continue;
+    let says = says0(all[i]);
+    for (let j = i - 1; !says && j >= 0 && indent(all[i]) > 0; j--) {
+      if (all[j].trim() && indent(all[j]) < indent(all[i])) {
+        says = says0(all[j]);
+        break;
+      }
+    }
+    if (says) {
+      // The sentence that names the file, not the start of a long line.
+      const line = all[i].replace(/^\s*[-*]\s*/, '').replace(/\s+/g, ' ').trim();
+      const words = line.split(/(?<=\.)\s+(?=[A-Z`(*])/).find((x) => names.test(x)) || line;
+      return `planned in the plan as a change of an existing test: ${words.length > 160 ? `${words.slice(0, 157)}...` : words}`;
+    }
+  }
+  return '';
 }
 
 module.exports = { testsCheck, testsRange, pinnedIds, redundantCards, testKey, pinnedTests, plannedTestsReason };

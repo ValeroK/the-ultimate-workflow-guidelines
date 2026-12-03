@@ -291,7 +291,7 @@ Produce the complete plan document as markdown, following this shape:
 ${NEEDS_SHAPE}
 ${CARDS_SHAPE}
 
-Two rules on content. Anchor every claim about the codebase in something a reader actually reported -- do not assert structure nobody observed. And leave the Tests section out entirely; it is written and confirmed separately, after this plan is.
+Three rules on content. Anchor every claim about the codebase in something a reader actually reported -- do not assert structure nobody observed. Write every file path in the plan's text as a path from the project root, as the cards' paths are, even where the project's own docs name a file from a subfolder: the run reads each cited document from the root, and one it cannot find stops every card. And leave the Tests section out entirely; it is written and confirmed separately, after this plan is.
 
 If the work is split into cards and a check needs the running system (a browser capture, an integration or end-to-end harness, a load run), that harness is the first card, and later cards are built and verified against it: built last, it finds defects the earlier cards already committed.${expertsAsk}`,
   { agentType: agentName('uw-explorer'), label: 'synthesise', phase: 'Synthesise', schema: planSchema }

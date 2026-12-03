@@ -186,9 +186,6 @@ test('(guard) a prepare answer with no count gives the full review', async () =>
   for (const lens of FULL) assert.ok(core.includes(lens), `no ${lens} lens in ${core.join(', ')}`);
 });
 
-// The experts prepare picks from the card's files: src/a.js (developer, softarch) and test/a.test.js (quality), and
-// security, which a final review always has.
-const REVIEWED = ['developer', 'quality', 'security', 'softarch'];
 const finding = (what, extra = {}) => ({ file: 'src/a.js', line: 1, what, howItFails: 'the value it returns is wrong', confidence: 'high', severity: 'high', ...extra });
 const TABLE = [
   {
@@ -202,10 +199,10 @@ const TABLE = [
     asked: ['developer'],
   },
   {
-    // (guard) It fails on a list of lenses that is not filtered by the experts of the review.
-    row: 'core lenses alone ask every expert of the review',
+    // Run 4: a fix of a lens finding alone was re-reviewed by every expert (355k tokens, no finding). The lens looks again.
+    row: 'a core lens alone asks that lens, and no expert',
     findings: { correctness: [finding('the value is off by one')] },
-    asked: REVIEWED,
+    asked: ['correctness'],
   },
   {
     row: 'a finding that no fix took adds no expert',
@@ -215,7 +212,7 @@ const TABLE = [
 ];
 
 for (const { row, findings, asked } of TABLE) {
-  test(`the check of fixes takes experts from the lens, and core lenses alone ask every review expert: ${row}`, async () => {
+  test(`the check of fixes takes experts from the lens, and a core lens alone asks itself: ${row}`, async () => {
     const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [CARD] }) });
     const done = await world.run(world.start(), h.standardModels({ cards: { a: WORK }, findings, fix: { 'src/a.js': `// fixed\n${source(2)}` } }));
     assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);

@@ -1,8 +1,9 @@
 'use strict';
 
 // The value ledger: one append-only JSON line per phase run and per catch, in
-// .ultimate-workflow/ledger.jsonl, and a report built from it in code. Code records and adds up; it never judges: whether
-// a catch was unique to the experts, or real, is the user's or the session's call, recorded as said.
+// .ultimate-workflow/ledger.jsonl, and a report built from it in code. Code records and adds up. Whether a catch is real
+// is the user's or the session's call, recorded as said. Whether a review finding was unique is counted by code: no other
+// lane of the same review named the same file within 3 lines.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -68,6 +69,28 @@ function unwrapResult(raw) {
   );
 }
 
+/** The version of the plugin that wrote the row, or ''. */
+function pluginVersion() {
+  try {
+    return String(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version || '');
+  } catch {
+    return '';
+  }
+}
+
+/** The tier of the plan: `light` when its front matter says so, `full` for any other plan, '' with no plan to read. */
+function tierOf(cwd, plan) {
+  if (!plan) return '';
+  try {
+    const data = require('../hooks/lib/state.js').parseFrontMatter(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).data || {};
+    return String(data.tier || '').trim().toLowerCase() === 'light' ? 'light' : 'full';
+  } catch {
+    return '';
+  }
+}
+
+const tokenMap = (m) => (m && typeof m === 'object' && !Array.isArray(m) ? Object.fromEntries(Object.entries(m).filter(([k, v]) => k && typeof v === 'number' && v >= 0)) : null);
+
 /**
  * One phase run. `row` holds what only the session saw (run id, agents, tokens, duration,
  * workarounds); `result` is the workflow's own result, read from its file, from which the experts,
@@ -80,6 +103,11 @@ function addRun(cwd, phase, row, rawResult) {
   if (typeof row.runId !== 'string' || !row.runId.trim()) throw new Error('the row needs runId (the Workflow run id)');
   if (typeof row.tokens !== 'number' || !(row.tokens >= 0)) throw new Error('the row needs tokens (subagent tokens, a number from the Workflow result)');
   const lane = (result && result.expertLane) || {};
+  const version = pluginVersion();
+  const plan = typeof row.plan === 'string' && row.plan ? row.plan : result && typeof result.plan === 'string' ? result.plan : '';
+  const tier = tierOf(cwd, plan);
+  const byPhase = tokenMap(row.tokensByPhase);
+  const byLane = tokenMap(row.tokensByLane);
   const entry = {
     kind: 'run',
     id: newId(),
@@ -90,6 +118,10 @@ function addRun(cwd, phase, row, rawResult) {
     ...(typeof row.agents === 'number' ? { agents: row.agents } : {}),
     ...(typeof row.durationMs === 'number' ? { durationMs: row.durationMs } : {}),
     ...(typeof row.plan === 'string' && row.plan ? { plan: row.plan } : {}),
+    ...(version ? { pluginVersion: version } : {}),
+    ...(tier ? { tier } : {}),
+    ...(byPhase && Object.keys(byPhase).length ? { tokensByPhase: byPhase } : {}),
+    ...(byLane && Object.keys(byLane).length ? { tokensByLane: byLane } : {}),
     ok: Boolean(result && result.ok),
     // A plan run the user threw away, or one run again, still cost its tokens: it is recorded, marked.
     ...(row.abandoned === true ? { abandoned: true } : {}),
@@ -137,7 +169,7 @@ function addRun(cwd, phase, row, rawResult) {
   // Each finding that survived the skeptic is a catch, open until the user or a test settles it; one already
   // on record is not added twice.
   for (const c of findingsAsCatches(phase, result)) {
-    if (!readAll(cwd).some((e) => e.kind === 'catch' && e.key === c.key)) append(cwd, { kind: 'catch', id: newId(), at: entry.at, ...c, unique: 'unknown', status: 'open', run: entry.id });
+    if (!readAll(cwd).some((e) => e.kind === 'catch' && e.key === c.key)) append(cwd, { kind: 'catch', id: newId(), at: entry.at, unique: 'unknown', status: 'open', ...c, run: entry.id });
   }
   if (phase === 'run') settleFixed(cwd, result);
   return written;
@@ -174,15 +206,38 @@ function findingsAsCatches(phase, result) {
   const out = [];
   const add = (by, f, extra = {}) => {
     if (!f || typeof f.what !== 'string' || f.what.trim().length < 5) return;
-    out.push({ what: `${f.file ? `${f.file}${f.line ? `:${f.line}` : ''} ` : ''}${f.what.trim()}`, by, stage: 'review', key: catchKey(by, f), ...(f.confidence ? { confidence: f.confidence } : {}), ...extra });
+    out.push({ what: `${f.file ? `${f.file}${f.line ? `:${f.line}` : ''} ` : ''}${f.what.trim()}`, by, stage: 'review', key: catchKey(by, f), ...(f.confidence ? { confidence: f.confidence } : {}), ...extra, file: f.file ? String(f.file).replace(/\\/g, '/') : '', line: Number(f.line) });
   };
   const lanes = phase === 'run' ? (result.expertLanes || []).map((l) => ({ lane: l.lane || {}, card: l.card })) : [{ lane: result.expertLane || {}, card: null }];
-  for (const { lane, card } of lanes) for (const f of lane.findings || []) add(`expert:${f.expert}`, f, { verdict: f.status || 'unverified', ...(card ? { card } : {}) });
+  for (const { lane, card } of lanes) for (const f of lane.findings || []) add(`expert:${f.expert}`, f, { verdict: f.status || 'unverified', ...(f.status === 'refuted' ? { status: 'refuted' } : {}), ...(card ? { card } : {}) });
   const expertNames = new Set(lanes.flatMap(({ lane }) => lane.ran || []));
   const review = phase === 'run' ? result.review || {} : result;
   for (const f of review.findings || []) if (f.lens && !expertNames.has(f.lens)) add(`lens:${f.lens}`, f, { verdict: 'confirmed' });
   for (const f of review.unverified || []) if (f.lens && !expertNames.has(f.lens)) add(`lens:${f.lens}`, f, { verdict: 'unverified' });
-  return out;
+  // A finding the skeptic refuted is a catch too, refuted: the value report counts it against its lane.
+  // The skeptic's list names an expert's finding by its `lens`, as the review's findings do.
+  for (const f of review.refuted || []) {
+    const who = f && (f.expert || f.lens);
+    if (who) add(expertNames.has(who) ? `expert:${who}` : `lens:${who}`, f, { verdict: 'refuted', status: 'refuted' });
+  }
+  // The review records which general lenses answered, also when they found nothing.
+  const lensesRan = lanes.some(({ lane }) => Array.isArray(lane.generalRan) && lane.generalRan.length > 0) || out.some((c) => c.by.startsWith('lens:'));
+  return withUnique(out, lensesRan);
+}
+
+/**
+ * Whether each finding was unique to its lane: `yes` when no other lane of the same review named the same file within
+ * 3 lines, `no` when one did, `unknown` with no file or line to compare. The file and line are only used here.
+ */
+function withUnique(list, lensesRan) {
+  const near = (a, b) => a.file && b.file && a.file === b.file && Math.abs(a.line - b.line) <= 3;
+  // With no general lens in the review (an experts-only check), nobody else was asked: nothing is measured.
+  return list.map(({ file: f, line, ...c }, i) => {
+    if (!lensesRan || !f || !Number.isFinite(line)) return c;
+    const me = { file: f, line };
+    const other = list.some((o, j) => j !== i && o.by !== c.by && Number.isFinite(o.line) && near(me, o));
+    return { ...c, unique: other ? 'no' : 'yes' };
+  });
 }
 
 /** A catch: something an expert, a critic, a lens or the draft caught. Unconfirmed until evidence. */

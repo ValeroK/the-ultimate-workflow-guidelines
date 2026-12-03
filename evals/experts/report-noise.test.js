@@ -159,3 +159,33 @@ test('a same-named first-run test noted by another card (v2) keeps its note, and
   assert.ok(declared[0].includes('card v2') && declared[0].includes(sameName), text);
   assert.ok(!declared.some((l) => l.includes('card v1')), text);
 });
+
+// Real Run 4 (the plugin's own light-runs plan): its test rows are sentences with no `test name` in front, and it named
+// five changed tests in a "change" list and in a card's build detail, not in any card's tests. The report said
+// "reason: missing" for all of them. The plan is fixtures/real-plans/run4-PLAN-light-runs-with-cards.md.
+const PLAN4 = fs.readFileSync(path.join(__dirname, 'fixtures', 'real-plans', 'run4-PLAN-light-runs-with-cards.md'), 'utf8');
+
+test('a planned test change takes its reason from a test row written as a sentence', () => {
+  const r = needs.plannedTestsReason(PLAN4, 'light-run', 'evals/experts/plan-cards.test.js');
+  assert.match(r, /^planned in the plan's tests of card light-run: light-run: in the feature\.md Light list/);
+});
+
+test('an existing test that the plan says is changed takes that plan line as its reason, and a file it never names keeps none', () => {
+  for (const f of ['evals/experts/selection.test.js', 'evals/experts/commit-contract.test.js', 'evals/experts/harness.test.js', '.cursor-plugin/ultimate-workflow/hooks/status.test.js']) {
+    assert.match(needs.plannedTestsReason(PLAN4, 'security', f), /^planned in the plan as a change of an existing test: .*Rewrite the five existing tests/, f);
+  }
+  // Named in the plan, but only as a file to keep: no change is planned there.
+  assert.strictEqual(needs.plannedTestsReason(PLAN4, 'security', 'evals/experts/rewash.test.js'), '');
+  assert.strictEqual(needs.plannedTestsReason(PLAN4, 'security', 'evals/experts/fixtures/4.8.0/checksums.json'), '');
+});
+
+test('a changed test named only in a nested bullet takes the change mark of the bullet above it, and a path::test id names its file', () => {
+  const plan = [
+    '---', 'phase: plan', '---', '', '# Plan: p', '', '## Situation', '', 'change', '',
+    '- **change, done by card a:**', '  - `test/old.test.js:12` "the old pick": becomes exactly two experts', '- `test/kept.test.js`: keep', '',
+    '## Cards', '', '- a: the work', '  paths: src/a.js', '', '## Tests', '', '### a: the work', '', '- `test/b.test.js::test_b` (fail-first)', '  proves: G1', '',
+  ].join('\n');
+  assert.match(needs.plannedTestsReason(plan, 'a', 'test/old.test.js'), /^planned in the plan as a change of an existing test: `test\/old\.test\.js:12`/);
+  assert.strictEqual(needs.plannedTestsReason(plan, 'a', 'test/kept.test.js'), '');
+  assert.match(needs.plannedTestsReason(plan, 'a', 'test/b.test.js'), /^planned in the plan's tests of card a: test_b \(fail-first\)$/);
+});

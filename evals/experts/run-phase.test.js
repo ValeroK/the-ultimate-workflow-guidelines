@@ -100,7 +100,8 @@ function responder(o = {}) {
     if (who === 'settle' && role === 'state') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '', ...(o.state || {}) }, ...(/ prepare --range /.test(call.prompt) ? [{ ok: true }] : []));
     if (who === 'settle' && role === 'head') return steps({ ok: true, head: 'head1', ...(o.head || {}) });
     if (/^review/.test(who) && role === 'refute') return { verdicts: (o.reviewFindings || []).map((_, index) => ({ index, verdict: 'confirmed', reason: 'yes' })) };
-    if (/^review/.test(who)) return { lensVerdict: 'ok', findings: role === 'correctness' ? o.reviewFindings || [] : role === 'quality' ? (o.expertFindings || []) : [] };
+    // The lens's findings are those of the review; its check of the fixes finds them fixed.
+    if (/^review/.test(who)) return { lensVerdict: 'ok', findings: role === 'correctness' && !/^review-fixups/.test(who) ? o.reviewFindings || [] : role === 'quality' ? (o.expertFindings || []) : [] };
     if (call.label === 'harvest') return { proposals: [{ destination: 'gotcha', path: 'AGENTS.md', text: '- Beware x.', source: 'card 1', rationale: 'r' }], discarded: [] };
     throw new Error(`unexpected agent ${call.label}`);
   };
@@ -782,14 +783,15 @@ test('one review: the review is recorded with run.json, and the result and the r
   assert.match(result.summary, /Reviewed by the experts at @@HEAD@@: 1 finding open/);
 });
 
-test('one review: a confirmed finding is fixed in the loop, then ONE experts-only check covers the fix, with no second fix round', async () => {
+test('one review: a confirmed finding is fixed in the loop, then ONE check by the lens that raised it covers the fix, with no second fix round', async () => {
   const r = reviewRun({ reviewFindings: [{ file: 'src/1/x.js', line: 3, what: 'off by one', howItFails: 'n=0', confidence: 'high' }] });
   const { result } = await run(baseArgs([card('1')], { prepExperts: ['quality'] }), r);
   const seen = r.labels();
   assert.equal(r.fixCalls().length, 1, 'no second fix round');
   assert.ok(seen.indexOf('review-fix:commit') < seen.indexOf('review-fixups:prepare'), 'the check of the fix comes after it');
-  assert.ok(seen.includes('review-fixups:quality'));
-  assert.ok(!seen.some((l) => /^review-fixups:(correctness|simplicity|surgical-scope|test-coverage)$/.test(l)), 'only the experts');
+  // The finding came from the correctness lens: that lens checks the fix, and no expert does (Run 4).
+  assert.ok(seen.includes('review-fixups:correctness'), seen.join(' '));
+  assert.ok(!seen.some((l) => /^review-fixups:(quality|simplicity|surgical-scope|test-coverage)$/.test(l)), 'only the lens that raised it');
   assert.equal(result.fixupReview.ran, true);
   assert.equal(result.fixupReview.range, 'head1..HEAD');
   assert.deepStrictEqual(result.reviewed, { head: '@@HEAD@@', open: 0, ranges: ['abc1234..@@HEAD@@'] }, 'the one finding was fixed in the loop; one range covers the whole branch');

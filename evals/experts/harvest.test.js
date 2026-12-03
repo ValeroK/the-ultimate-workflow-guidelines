@@ -358,6 +358,8 @@ test('the run harvest prompt tells the harvester to run memory check, and the br
   const { result } = await loadWorkflow(RUN)(runArgs([card1()]), healthy(calls));
   const prompt = calls.find((c) => c.label === 'harvest');
   assert.ok(prompt, 'the harvester ran');
+  // Run 4: with no model named the harvester ran on the session's model (Opus, 304k tokens for one proposal).
+  assert.strictEqual(prompt.model, 'sonnet', 'the harvester runs on the build model, as the review agents do');
   assert.match(prompt.prompt, /node "\/p\/experts\/experts\.js" memory check/, 'the prompt holds the command');
   assert.deepStrictEqual(result.finish.proposals, [], 'harvest-branch is asked for although the harvester proposed nothing, so a project can be migrated');
   assert.ok(!calls.some((c) => c.label === 'harvest:branch'), 'it is no step of the script');
@@ -440,7 +442,7 @@ test('memory under a nested root, not migrated: a proposal there brings the migr
 test('text to file: a warning of a pack made again after a repair goes to the result with its card, and never onto a command line', async () => {
   const calls = [];
   const evil = 'the plan cites `$(touch PWNED)`, which does not exist';
-  const made = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 100, budget: 15000, overBudget: false, warnings: [evil] };
+  const made = { ok: true, contextFile: '.ultimate-workflow/run/f/cards/1/context.md', tokens: 100, warnings: [evil] };
   const broken = { ok: false, reason: 'missing input: docs/spec.md' };
   const two = { ...card1({ preflight: broken }), name: '2', title: 'card 2', paths: ['src/2/**'] };
   const base = healthy(calls);

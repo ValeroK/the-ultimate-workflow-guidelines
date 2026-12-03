@@ -46,3 +46,28 @@ test('the field reads as a comma list, with Windows line endings and tabs', () =
   const crlf = PLAN.replace(/\n/g, '\r\n').replace('\r\n  experts: [frontend, quality]', '\r\n\texperts: frontend, quality');
   assert.deepStrictEqual(cards.findCard(crlf, '8a').experts, ['frontend', 'quality']);
 });
+
+// --- addCard writes no experts line --------------------------------------------------------------
+
+test('addCard with experts given writes no experts line, and the new card reads none', () => {
+  const out = cards.addCard(PLAN, { name: 'new', title: 'added', paths: ['src/new/**'], experts: ['security'] });
+  assert.equal(cards.findCard(out, 'new').experts, undefined);
+  assert.ok(!out.slice(out.indexOf('- new:')).includes('experts:'), 'no experts line in the new card');
+});
+
+test('addCard leaves the experts lines of the existing cards byte for byte', () => {
+  const out = cards.addCard(PLAN, { name: 'new', title: 'added', paths: ['src/new/**'], experts: ['security'] });
+  for (const line of ['  experts: [frontend, quality]', '  experts: [security, developer]', '  experts: []']) {
+    assert.ok(out.includes(`\n${line}\n`), `kept: ${line}`);
+  }
+  assert.deepStrictEqual(cards.findCard(out, '8a').experts, ['frontend', 'quality']);
+  assert.deepStrictEqual(cards.findCard(out, '9').experts, ['security', 'developer']);
+  assert.deepStrictEqual(cards.findCard(out, '11').experts, []);
+});
+
+test('addCard with experts given still writes the other lines in order', () => {
+  const out = cards.addCard('# T\n\n## Cards\n\n- a: first\n  paths: x/**\n', {
+    name: 'b', title: 'second', paths: ['y/**'], carried: ['one', 'two'], experts: ['security'], depends: ['a'],
+  });
+  assert.equal(out.replace(/\n+$/, ''), '# T\n\n## Cards\n\n- a: first\n  paths: x/**\n- b: second\n  paths: y/**\n  carried: one; two\n  depends: a');
+});

@@ -141,3 +141,21 @@ test('a planned test row that names no file gives its reason to a test file in t
   // A test file outside the card's paths keeps no reason.
   assert.strictEqual(needs.plannedTestsReason(PLAN3, '2', 'tests/unit/test_patterns_c.py'), '');
 });
+
+test('a same-named first-run test noted by another card (v2) keeps its note, and card v1 whose test the result lists has none', () => {
+  const result = JSON.parse(fs.readFileSync(path.join(RUN3, 'result.json'), 'utf8'));
+  const sameName = 'TestSelectorSwissFranc::test_zero_cents_price_via_selectors';
+  const notes = JSON.parse(fs.readFileSync(path.join(RUN3, 'decision-notes.json'), 'utf8'));
+  notes.v2 = { major: [], minor: [{ kind: 'declared', what: `the verify test ${sameName} passed on its first run` }], check: [] };
+  const dir = project();
+  const runDir = path.join(dir, '.ultimate-workflow', 'run', result.feature);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, 'decision-notes.json'), JSON.stringify(notes));
+  fs.writeFileSync(path.join(runDir, 'run.json'), JSON.stringify({ feature: result.feature, plan: 'PLAN-fr-price.md' }));
+  fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ ...result, cards: [], review: { ran: false }, harvest: { ran: false } }));
+  const text = fs.readFileSync(path.resolve(dir, autopilot.runReport(dir, { result: 'result.json' }).report), 'utf8');
+  const declared = text.split('\n').filter((l) => /declared: the verify test .+ passed on its first run/.test(l));
+  assert.strictEqual(declared.length, 1, text);
+  assert.ok(declared[0].includes('card v2') && declared[0].includes(sameName), text);
+  assert.ok(!declared.some((l) => l.includes('card v1')), text);
+});

@@ -27,7 +27,7 @@ A confirmation stop is real. Only larger work waits for the user to confirm the 
 Three tiers, chosen by `/ultimate-workflow:feature` (or by you when running phases by hand):
 
 - **Skip** -- typos and formatting, single-line fixes with an obvious cause, pure-doc edits, trivial renames with no behavioural change. Just make the change.
-- **Light** -- a small, clear change of a few files with no new module, contract, schema or external service: plan without experts, tests, build, experts check.
+- **Light** -- a small, clear change of a few files with no new module, contract, schema or external service: plan without experts, tests, build, experts check; with a `## Cards` section, on Claude Code only, the unattended run of the Full tier instead.
 - **Full** -- everything else, and any PRD or new project: plan with experts, tests, build per card, review, experts check, harvest. A PRD runs the bootstrap first, then the full tier once per roadmap milestone.
 
 When in doubt, take the bigger tier.

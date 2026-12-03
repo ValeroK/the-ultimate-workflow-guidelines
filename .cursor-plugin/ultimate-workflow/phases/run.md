@@ -1,6 +1,6 @@
 # Run: the whole plan, unattended
 
-This is the Full tier of `/ultimate-workflow:feature` on Claude Code, not a command of its own: `feature.md` sends you here. Its arguments are what the user wants built, `--plan <plan file>` for a plan already confirmed, or `--resume [<card>]` to continue an earlier run. The user confirms the plan of larger work once, and code confirms the tests; after that this command makes **one** Workflow call and presents **one** result. Nothing in between stops for the user, and nothing about the cards is printed into this conversation while they run (progress is in `/workflows`): a long main conversation re-sends its whole context on every turn, which made it 89% of the tokens on a real project.
+This is how the Full tier and a Light plan with cards of `/ultimate-workflow:feature` run on Claude Code, not a command of its own: `feature.md` sends you here. Its arguments are what the user wants built, `--plan <plan file>` for a plan already confirmed, or `--resume [<card>]` to continue an earlier run. The user confirms the plan of larger work once, and code confirms the tests; after that this command makes **one** Workflow call and presents **one** result. Nothing in between stops for the user, and nothing about the cards is printed into this conversation while they run (progress is in `/workflows`): a long main conversation re-sends its whole context on every turn, which made it 89% of the tokens on a real project.
 
 ## 0. Before anything
 

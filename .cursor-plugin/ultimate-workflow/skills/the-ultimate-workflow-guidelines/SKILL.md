@@ -226,7 +226,7 @@ An open `PLAN-*.md` in the project matters only when the request is about it. On
 | Tier | When | Flow |
 |---|---|---|
 | **Skip** | Typo or formatting; a single-line fix with an obvious cause; a pure-doc edit; a rename or move with no behaviour change | Make the change directly. |
-| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `tier: light` and no experts (no wait for a confirmation), tests (critics and quality still run), build, experts check |
-| **Full** | Real scope; a contract, schema, security or infrastructure change; work split into cards; a PRD or new project | plan with experts, tests, build per card, review, harvest |
+| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `tier: light` and no experts (no wait for a confirmation), tests (critics and quality still run), build, experts check; a plan with cards goes to the unattended run of the Full tier (Claude Code only) |
+| **Full** | Real scope; a contract, schema, security or infrastructure change; a PRD or new project | plan with experts, tests, build per card, review, harvest |
 
 When unsure, choose the bigger tier. A PRD or a new project starts with `project-bootstrap-guidelines`, then runs the full tier once per roadmap milestone, never one plan for the whole PRD.

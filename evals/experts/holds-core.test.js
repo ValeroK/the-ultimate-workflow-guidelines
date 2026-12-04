@@ -334,7 +334,7 @@ function reportOfEverything(plugin = h.PLUGIN, text = (marker) => marker) {
     ...[...entries('a', 'minor'), ...entries('b', 'major'), ...entries('b', 'minor')].map((d) => d.what),
     'MARK-ignored', 'MARK-agent-fix', 'MARK-agent-test-correction', 'MARK-agent-wiring', 'MARK-agent-env', 'MARK-memory-warning', 'MARK-pack-warning', 'MARK-pack-warning-b', 'MARK-repack-warning',
     'MARK-uncommitted', 'MARK-unproven-test', 'MARK-corrected-test', 'MARK-correction-reason', 'MARK-left-out', 'MARK-finding', 'MARK-unverified', 'MARK-review-fix-open', 'MARK-review-fix-major',
-    'MARK-fixup-finding', 'MARK-fixup-unverified', 'MARK-unstable', 'MARK-full-note', 'tier: light', 'MARK-plan-change', 'MARK-saved-work', 'MARK-old-failure', 'MARK-old-check', 'MARK-extra-file', 'tried one more time', 'counted before and after the test change: MARK-counted',
+    'MARK-fixup-finding', 'MARK-fixup-unverified', 'MARK-unstable', 'MARK-full-note', 'tier: light', 'MARK-saved-work', 'MARK-old-failure', 'MARK-old-check', 'MARK-extra-file', 'tried one more time', 'counted before and after the test change: MARK-counted',
   ];
   return { world, report, result, markers };
 }
@@ -384,7 +384,7 @@ const sentinels = (text, who) => [...new Set([...text.matchAll(new RegExp(`${who
 
 // The rows that no report entry and no agent prompt uses yet. A later card that adds a use takes its row off the list
 // and asserts its sentinel.
-const NO_REPORT_USE = ['2', '3', '4', '5', '6', '11', '13', '20', '22', '23', '26', '28', '29', '30', '32'];
+const NO_REPORT_USE = ['2', '3', '4', '5', '6', '8', '11', '13', '20', '22', '23', '26', '28', '29', '30', '32'];
 const NO_PROMPT_USE = ['1', '6', '7', '8', '9', '15','16', '17', '18', '19', '20', '22','23', '24', '26', '27', '28', '29', '30', '31', '32', '33'];
 const ALL_ROWS = [...Array.from({ length: 33 }, (_, i) => String(i + 1)), 'function'];
 
@@ -399,7 +399,7 @@ test('G1: the user words and the agent words come from the row', async () => {
   const expected = [
     ...Object.entries(rowOf).flatMap(([kind, row]) => [[`MARK-a-minor-${kind}-1`, row], [`MARK-b-major-${kind}-2`, row]]),
     ['MARK-agent-test-correction', '12'], ['MARK-agent-env', '14'], ['MARK-memory-warning', '31'], ['MARK-uncommitted', '27'], ['MARK-unproven-test', '10'],
-    ['MARK-corrected-test', '12'], ['MARK-review-fix-major', '21'], ['tier: light', '1'], ['MARK-plan-change', '8'],
+    ['MARK-corrected-test', '12'], ['MARK-review-fix-major', '21'], ['tier: light', '1'],
     ['MARK-saved-work', '7'], ['MARK-old-failure', '9'], ['MARK-old-check', '33'], ['MARK-extra-file', '25'], ['tried one more time', '24'],
   ];
   // The old failures (tests and the check command) are at the top of the report, before the card table; each other entry is in its section.

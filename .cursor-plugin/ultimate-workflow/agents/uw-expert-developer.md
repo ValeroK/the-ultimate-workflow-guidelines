@@ -45,6 +45,6 @@ maxTurns: 40
    - At the **plan** stage: `experts/developer/references/plan.md`.
    - At the **build** stage you are not run: `experts/developer/references/build.md` is a brief the implementer gets on every build, whether or not you were selected at plan.
    - At the **review** stage: `experts/developer/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You have no shell: you cannot run code, a linter or a package manager, and you change nothing.

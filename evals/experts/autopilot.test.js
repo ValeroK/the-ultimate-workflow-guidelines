@@ -792,7 +792,7 @@ test('script --phase run writes in every card with its preflight, briefs and ski
   assert.equal(embedded.command, 'node --test "test/**/*.test.js"');
   for (const c of embedded.cards) {
     for (const b of c.briefs) for (const s of b.skills) assert.equal(typeof s, 'string', 'skills are names');
-    for (const names of Object.values(c.reviewSkills)) for (const n of names) assert.ok(embedded.skillTexts[n], `${n} has its text once in skillTexts`);
+    for (const names of Object.values(c.reviewSkills)) for (const n of names) assert.ok(embedded.skillPointers[n], `${n} has its path once in skillPointers`);
   }
   assert.ok(fs.existsSync(path.join(dir, '.ultimate-workflow/run/calc/cards/1/context.md')));
   assert.ok(out.bytes > 0);
@@ -1342,4 +1342,20 @@ test('card-commit --full-at-end with --claimed after it, as the run builds the c
   const r = json(out);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.deepStrictEqual(r.missingClaims, ['test/add.test.js'], 'the absolute path is read as the file it names (this card did not change it, so it is a missing claim)');
+});
+
+test('script --phase run carries skillPointers by name and absolute path, and no skillTexts', () => {
+  const dir = repo({ plan: PLAN.replace('paths: src/add.js, docs/new-guide.md', 'paths: src/add.js, package-lock.json') });
+  write(dir, '.ultimate-workflow/run/run.args.json', JSON.stringify({ plan: 'PLAN-calc.md', feature: 'calc' }));
+  const r = cli(dir, 'script', '--phase', 'run', '--args-file', '.ultimate-workflow/run/run.args.json');
+  assert.equal(r.status, 0, r.stderr);
+  const embedded = JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(read(dir, '.ultimate-workflow/run/run.js'))[1]);
+  assert.equal('skillTexts' in embedded, false, 'no skill text travels in the args');
+  const named = embedded.cards.flatMap((c) => Object.values(c.reviewSkills).flat());
+  assert.ok(named.length > 0, 'the card selects at least one review skill');
+  for (const n of named) {
+    const p = embedded.skillPointers[n];
+    assert.ok(path.isAbsolute(p) && !p.includes(String.fromCharCode(92)), `${n}: ${p}`);
+    assert.ok(p.endsWith(`experts/skills/${n}/skill.md`) && fs.existsSync(p), `${n}: ${p}`);
+  }
 });

@@ -48,6 +48,6 @@ maxTurns: 40
    - At the **review** stage: `experts/security/references/review.md`.
    - At review, also `experts/security/references/agent-surface.md`, only if the diff touches instructions or configuration for agents, hooks, MCP servers or CI workflows.
    - At review, also `experts/security/references/dependencies.md`, only if the prompt carries a dependency audit or says it was not provided.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 At review, the workflow gives you the diff as a file and, when one was produced, a dependency audit; use the audit as given. You can read and search the repository, run read-only commands, and look facts up on the web. You cannot change anything.

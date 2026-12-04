@@ -262,3 +262,29 @@ test('no shipped reference or skill quotes an eval corpus case, which would leak
     assert.ok(!hit, `${path.relative(PAYLOAD, f)} contains corpus text: ${hit}`);
   }
 });
+
+// ---- skills are pointers: no text says they are pasted, and none bans opening the listed ones ----
+
+const sentences = (text) => String(text).replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/);
+const pastedSentences = (text) => sentences(text).filter((s) => /\bpast(e|ed|es|ing)\b/i.test(s) && /skill/i.test(s));
+
+test('no expert agent, rule, doc or memory file says that skills are pasted, and no agent bans opening the listed skills', () => {
+  const agentsDir = path.join(PAYLOAD, 'agents');
+  const agents = fs.readdirSync(agentsDir).filter((f) => /^uw-expert-.*\.md$/.test(f));
+  assert.ok(agents.length >= 9, 'the expert agents were found');
+  for (const f of agents) {
+    const body = fs.readFileSync(path.join(agentsDir, f), 'utf8');
+    assert.deepStrictEqual(pastedSentences(body), [], `${f} says skills are pasted`);
+    const ban = sentences(body).filter((s) => /do not open/i.test(s) && /skill/i.test(s));
+    assert.deepStrictEqual(ban, [], `${f} bans opening skill files`);
+  }
+  const shared = fs.readFileSync(path.join(PAYLOAD, 'lib', 'phase-shared.js'), 'utf8').split(/\r?\n/);
+  const at = shared.findIndex((l) => l.startsWith('const BASIS_RULE'));
+  const basis = shared.find((l) => /^\s*basis: \{ type: 'string'/.test(l));
+  assert.ok(at >= 0 && basis, 'BASIS_RULE and the FINDINGS basis description were found');
+  assert.deepStrictEqual(pastedSentences(`${shared[at]} ${shared[at + 1]}`), [], 'BASIS_RULE says skills are pasted');
+  assert.deepStrictEqual(pastedSentences(basis), [], 'the FINDINGS basis description says skills are pasted');
+  for (const f of [path.join(ROOT, 'docs', 'adding-an-expert.md'), path.join(ROOT, 'README.md'), path.join(PAYLOAD, 'memory', 'mirrors.md')]) {
+    assert.deepStrictEqual(pastedSentences(fs.readFileSync(f, 'utf8')), [], `${path.relative(ROOT, f)} says skills are pasted`);
+  }
+});

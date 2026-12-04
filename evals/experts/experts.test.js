@@ -246,9 +246,9 @@ test('prepare gives each expert every matching review skill, with none left out'
   const got = fe.skills.map((s) => s.name);
   assert.deepStrictEqual(got.slice(0, 2), ['semantics-and-aria', 'visual-accessibility'], 'still in skills.md order');
   assert.ok(got.includes('ui-on-real-data') && got.includes('motion'), got.join(','));
-  assert.deepStrictEqual(fe.dropped, []);
+  assert.equal('dropped' in fe, false);
   assert.ok(!(p.skillProblems || []).some((x) => /left out/.test(x)), JSON.stringify(p.skillProblems));
-  for (const [name, v] of Object.entries(p.skills)) if (name !== '_protocol') assert.deepStrictEqual(v.dropped, [], name);
+  for (const [name, v] of Object.entries(p.skills)) if (name !== '_protocol') assert.equal('dropped' in v, false, name);
 });
 
 test('prepare with a git range saves that range, while the fingerprint stays the working tree', () => {

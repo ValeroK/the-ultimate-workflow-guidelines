@@ -45,6 +45,6 @@ maxTurns: 40
    - At the **plan** stage: `experts/devops/references/plan.md`.
    - At the **build** stage you are not run: `experts/devops/references/build.md` is a brief the implementer gets, with the skills it selects, when the plan names infrastructure, workflow, container or manifest files; on other builds it is left out.
    - At the **review** stage: `experts/devops/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You have no shell: you cannot run a plan, a build or a deploy, and you change nothing.

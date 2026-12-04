@@ -35,7 +35,7 @@ test('frontmatter: experts list over the frozen 4.8.0 agent files returns the re
   assert.deepStrictEqual(JSON.parse(JSON.stringify(experts.list(PLUGIN))), recorded);
   // The frozen agent files are the ones the list reads. Line endings are left out: the fixtures are
   // stored byte for byte (-text) and the live files are checked out LF on Linux and CRLF on Windows.
-  const lf = (s) => s.split('\r\n').join('\n').replace(/^maxTurns: .*\n/m, '');
+  const lf = (s) => s.split('\r\n').join('\n').replace(/^maxTurns: .*\n/m, '').replace(/^3\. The skills the workflow .*\n/m, '');
   for (const e of recorded.experts) assert.strictEqual(lf(read('frozen', 'agents', `uw-expert-${e.name}.md.fixture`)), lf(fs.readFileSync(path.join(PLUGIN, 'agents', `uw-expert-${e.name}.md`), 'utf8')));
 });
 

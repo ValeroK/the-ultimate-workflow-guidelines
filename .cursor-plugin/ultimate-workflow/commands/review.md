@@ -49,7 +49,7 @@ Only a finding with high confidence and high severity blocks. A finding with hig
 
 ## When it returns
 
-Say which experts ran, which skills each one was given (`expertLane.skillsLoaded`; there is no cap, so `expertLane.skillsDropped` is normally empty and anything in it is worth saying), and any that failed. List the experts' concerns (`expertLane.concerns`: each has the expert, the worry and the reason it is not a finding; `expertLane.concernsDropped` counts items that lacked a text or a reason) under their own heading, apart from the findings. They are worries below the confidence bar or without a failure path you can show; ask the user whether each goes on the plan's follow-up list. They never block a commit. Present confirmed, refuted, and unverified findings **separately**. List the refuted ones rather than dropping them: a verifier that silently filters cannot be audited.
+Say which experts ran, which skills each one was given (`expertLane.skillsLoaded`), and any that failed. List the experts' concerns (`expertLane.concerns`: each has the expert, the worry and the reason it is not a finding; `expertLane.concernsDropped` counts items that lacked a text or a reason) under their own heading, apart from the findings. They are worries below the confidence bar or without a failure path you can show; ask the user whether each goes on the plan's follow-up list. They never block a commit. Present confirmed, refuted, and unverified findings **separately**. List the refuted ones rather than dropping them: a verifier that silently filters cannot be audited.
 
 
 ## Record the run in the ledger

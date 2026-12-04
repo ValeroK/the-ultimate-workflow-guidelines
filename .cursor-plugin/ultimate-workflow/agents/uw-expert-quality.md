@@ -47,6 +47,6 @@ maxTurns: 40
    - At the **tests** stage: `experts/quality/references/tests.md`. You always join this stage, whether or not the plan selected you.
    - At the **build** stage you are not run: `experts/quality/references/build.md` is a brief the implementer gets while it writes tests.
    - At the **review** stage: `experts/quality/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You cannot run anything or change anything.

@@ -43,6 +43,6 @@ maxTurns: 40
 2. Your stage's reference:
    - At the **plan** stage: `experts/softarch/references/plan.md`.
    - At the **review** stage: `experts/softarch/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You have no shell: you cannot run code, a dependency analyser or a compiler, and you change nothing.

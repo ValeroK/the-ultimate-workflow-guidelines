@@ -79,7 +79,7 @@ readonly: true
 
 1. `experts/protocol.md`, if it is not already in your prompt.
 2. The reference for your stage: `experts/{{name}}/references/<stage>.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and look facts up on the web. You cannot run anything or change anything.
 ```

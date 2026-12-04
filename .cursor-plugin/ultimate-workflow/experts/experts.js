@@ -153,11 +153,11 @@ function briefs(pluginRoot = PLUGIN_ROOT, { planText = null } = {}) {
     } else {
       const sel = selectSkills(pluginRoot, e.name, BUILD, change);
       problems.push(...sel.problems);
-      if (conditional && sel.skills.length === 0 && sel.dropped.length === 0) {
+      if (conditional && sel.skills.length === 0) {
         skipped.push(e.name);
         continue;
       }
-      out.push({ name: e.name, text, role: roleOf(e.name), skills: sel.skills, dropped: sel.dropped });
+      out.push({ name: e.name, text, role: roleOf(e.name), skills: sel.skills });
     }
   }
   const note = change === null ? 'no plan given, so no skills were selected' : change.files.length === 0 ? 'the plan names no file, so only skills marked always were selected' : '';
@@ -265,9 +265,12 @@ function skillsAt(pluginRoot, expert, stage) {
   return { skills: parsed.stages[stage] || [], problems: parsed.problems.map((p) => `${expert}/skills.md: ${p}`) };
 }
 
+/** The absolute path of a skill file, with forward slashes, as a prompt names it for the expert to Read. */
+const skillPath = (pluginRoot, name) => path.resolve(pluginRoot, 'experts', 'skills', name, 'skill.md').replace(/\\/g, '/');
+
 /**
- * A skill's frontmatter fields and its body. The frontmatter is read here and never pasted: the
- * `description` is the cue and the plan-stage headline, the body is what the expert reads.
+ * A skill's frontmatter fields and its body. The `description` is the cue, the plan-stage headline and
+ * the when-line of a pointer; the body is what the expert reads and what checkBasis quotes against.
  */
 function readSkill(pluginRoot, name) {
   const raw = fs.readFileSync(path.join(pluginRoot, 'experts', 'skills', name, 'skill.md'), 'utf8');
@@ -326,27 +329,18 @@ function reviewExperts(available, change) {
 
 /**
  * The skills one expert gets at one stage, for one change: those its stage reference lists whose
- * selector matches, in list order. There is no cap by default; `cap` (bytes) exists for tests, and
- * what does not fit under one is returned in `dropped`, by name.
+ * selector matches, in list order, each as { name, path, when }: where to read it and its own description.
+ * The text is not returned; the expert reads the file.
  */
-function selectSkills(pluginRoot, expert, stage, change, cap = Infinity) {
-  const out = { skills: [], dropped: [], problems: [] };
+function selectSkills(pluginRoot, expert, stage, change) {
+  const out = { skills: [], problems: [] };
   const listed = skillsAt(pluginRoot, expert, stage);
   out.problems.push(...listed.problems);
-  let used = 0;
   for (const s of listed.skills.filter((x) => matches(x.selector, change))) {
-    let text = '';
     try {
-      text = readSkill(pluginRoot, s.name).text;
+      out.skills.push({ name: s.name, path: skillPath(pluginRoot, s.name), when: readSkill(pluginRoot, s.name).meta.description });
     } catch {
       out.problems.push(`${expert}/skills.md names ${s.name}, which cannot be read`);
-      continue;
-    }
-    const bytes = Buffer.byteLength(text);
-    if (used + bytes > cap) out.dropped.push(s.name);
-    else {
-      used += bytes;
-      out.skills.push({ name: s.name, text });
     }
   }
   return out;
@@ -355,7 +349,7 @@ function selectSkills(pluginRoot, expert, stage, change, cap = Infinity) {
 /**
  * The skills a model may choose from at the plan stage, where no code can see the draft: for each
  * expert that plans, every skill its skills file lists at plan, with the skill's own description
- * as the headline and the text the workflow pastes in for the ones chosen. Code still decides
+ * as the headline and the path the expert reads for the ones chosen. Code still decides
  * what can be chosen.
  */
 function planSkills(pluginRoot = PLUGIN_ROOT) {
@@ -369,7 +363,7 @@ function planSkills(pluginRoot = PLUGIN_ROOT) {
       if (offered.some((x) => x.name === name)) continue;
       try {
         const sk = readSkill(pluginRoot, name);
-        offered.push({ name, headline: sk.meta.description || name, text: sk.text });
+        offered.push({ name, headline: sk.meta.description || name, path: skillPath(pluginRoot, name) });
       } catch {
         problems.push(`${e.name}/skills.md names ${name}, which cannot be read`);
       }
@@ -390,7 +384,7 @@ function testsSkills(pluginRoot, planText) {
   for (const e of list(pluginRoot).experts.filter((x) => (x.always || []).includes('tests'))) {
     const sel = selectSkills(pluginRoot, e.name, 'tests', change);
     problems.push(...sel.problems);
-    if (sel.skills.length > 0 || sel.dropped.length > 0) out[e.name] = { skills: sel.skills, dropped: sel.dropped };
+    if (sel.skills.length > 0) out[e.name] = { skills: sel.skills };
   }
   return { skills: out, problems };
 }
@@ -1551,7 +1545,7 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   for (const name of experts) {
     const sel = selectSkills(pluginRoot, name, 'review', change);
     skillProblems.push(...sel.problems);
-    if (sel.skills.length > 0 || sel.dropped.length > 0) skills[name] = { skills: sel.skills, dropped: sel.dropped };
+    if (sel.skills.length > 0) skills[name] = { skills: sel.skills };
   }
   // The shared rules ride with the skills, because the workflow cannot read files (see protocolText).
   const changedLines = countChangedLines(range === 'working' ? changes.diff : diff);
@@ -2169,7 +2163,7 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
  * For each card of the plan: its fields, its context pack and preflight
  * (`pack`), its build briefs and the review skills of the experts that may check it, both chosen
  * from the card's planned files and text (the card's diff does not exist yet), and the experts it is
- * held to. Skill texts go once into `skillTexts`; cards name them. `args` holds plan, feature and
+ * held to. Skill paths go once into `skillPointers` and their when-lines into `skillWhen`; cards name them. `args` holds plan, feature and
  * an optional resume ({ card, testFiles, reason } or { all: true }).
  */
 function runArgs(pluginRoot, cwd, args) {
@@ -2197,9 +2191,11 @@ function runArgs(pluginRoot, cwd, args) {
     // What run-start recorded there (the other repositories of the plan and their bases) is kept.
     fs.writeFileSync(runFile, `${JSON.stringify({ ...runSaved, base, plan: args.plan, feature: args.feature, at: new Date().toISOString() }, null, 2)}\n`);
   }
-  const skillTexts = {};
+  const skillPointers = {};
+  const skillWhen = {};
   const keep = (skills) => skills.map((s) => {
-    skillTexts[s.name] = s.text;
+    skillPointers[s.name] = s.path;
+    skillWhen[s.name] = s.when;
     return s.name;
   });
   // A card run again within the plan (--resume without --accept on a held card) starts from its
@@ -2234,7 +2230,8 @@ function runArgs(pluginRoot, cwd, args) {
   return {
     base,
     cards,
-    skillTexts,
+    skillPointers,
+    skillWhen,
     available,
     protocol: protocolText(pluginRoot),
     cli: `node "${fwdPath(path.join(pluginRoot, 'experts', 'experts.js'))}"`,

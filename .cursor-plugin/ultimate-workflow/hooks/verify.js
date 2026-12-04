@@ -4,7 +4,8 @@
 // Runs the tests a change needs.
 //
 //   node hooks/verify.js           the tests related to the uncommitted changes, or the full suite
-//                                  when the narrow run cannot be trusted (hooks/lib/selection.js)
+//                                  when the narrow run cannot be trusted (hooks/lib/selection.js); in a folder of
+//                                  the unattended run a broad change runs its related tests, as the run ends with --full
 //   node hooks/verify.js --full    the full suite (test_command), recorded for the commit check
 //   node hooks/verify.js --full --if-stale   the same, unless a passing full run already covers the current changes
 //   node hooks/verify.js --override --reason "<the user's words>"   only on the user's explicit instruction: the tree as
@@ -1006,7 +1007,7 @@ function main(argv, startDir = process.cwd()) {
       changes = null;
     }
     choice = changes
-      ? select({ changed: changes.files, relatedTests: /\{tests\}/.test(String(data.test_related_command || '')) ? relatedTests(cwd, changes) : [], data, platform: process.platform })
+      ? select({ changed: changes.files, relatedTests: /\{tests\}/.test(String(data.test_related_command || '')) ? relatedTests(cwd, changes) : [], data, platform: process.platform, inRun: ofRun(cwd) })
       : { mode: 'full', reason: 'the changed files could not be read from git', command: String(data.test_command).trim() };
   }
 

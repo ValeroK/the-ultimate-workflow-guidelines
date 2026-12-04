@@ -100,9 +100,13 @@ const runnerLanguage = (command) => (RUNNERS.find(([, re]) => re.test(command)) 
  * @param {string[]} [input.relatedTests] test files that use a changed file (found by the caller)
  * @param {object} input.data          the plan's front matter
  * @param {string} [input.platform]    the platform the command runs on (`process.platform`)
+ * @param {boolean} [input.inRun]      a folder of the unattended run, which makes one full run after all the cards:
+ *   there a broad change (many files, a config file, `full_suite_paths`) runs its related tests, not the full suite.
+ *   In the run of the host-practice plan on this plugin, card 1 changed every agent file, and each of its four test runs was a
+ *   full run of 3 minutes, on top of the run's own full run at the end.
  * @returns {{mode: 'none'|'related'|'full', reason: string, command: string, files: string[], tests: string[]}}
  */
-function select({ changed = [], relatedTests = [], data = {}, platform } = {}) {
+function select({ changed = [], relatedTests = [], data = {}, platform, inRun = false } = {}) {
   const full = data.test_command ? String(data.test_command).trim() : '';
   const named = (p) => posix(p, platform);
   const all = [...new Set(changed.map(named))];
@@ -117,11 +121,14 @@ function select({ changed = [], relatedTests = [], data = {}, platform } = {}) {
   if (!template) return asFull('no test_related_command is set in the plan');
   if (!/\{files\}|\{tests\}/.test(template)) return asFull('test_related_command has neither {files} nor {tests}, so it cannot be narrowed');
 
-  if (files.length > MAX_RELATED_FILES) return asFull(`${files.length} files changed (more than ${MAX_RELATED_FILES})`);
-  if (config) return asFull(`${config} changed, which can affect every test`);
   const extra = parsePaths(data.full_suite_paths);
   const listed = files.find((f) => extra.some((re) => re.test(f)));
-  if (listed) return asFull(`${listed} matches full_suite_paths`);
+  const broad =
+    files.length > MAX_RELATED_FILES ? `${files.length} files changed (more than ${MAX_RELATED_FILES})`
+    : config ? `${config} changed, which can affect every test`
+    : listed ? `${listed} matches full_suite_paths`
+    : '';
+  if (broad && !inRun) return asFull(broad);
 
   // Known runner: only tests in its language, changed ones included. Runner not known: a changed test stays,
   // and a related test must be in the language of a changed source file.
@@ -138,7 +145,8 @@ function select({ changed = [], relatedTests = [], data = {}, platform } = {}) {
   // A function, so that `$'` or `$&` in a name is not read as a replacement pattern.
   const command = template.replace(/\{files\}/g, () => list(files)).replace(/\{tests\}/g, () => list(tests));
   const what = /\{tests\}/.test(template) ? `${tests.length} test file${tests.length === 1 ? '' : 's'}` : `${files.length} changed file${files.length === 1 ? '' : 's'}`;
-  return { mode: 'related', reason: `${what}, no config or setup changed`, command, files, tests };
+  const why = broad ? `${what}; ${broad}, and the run makes the full run after all the cards` : `${what}, no config or setup changed`;
+  return { mode: 'related', reason: why, command, files, tests };
 }
 
 module.exports = { select, parsePaths, isTest, ALWAYS_FULL, MAX_RELATED_FILES };

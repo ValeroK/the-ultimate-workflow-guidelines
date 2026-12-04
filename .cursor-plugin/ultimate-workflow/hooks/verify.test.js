@@ -218,3 +218,17 @@ test('H6 a failing run keeps its failure lines and a long tail', () => {
   assert.match(r.stdout, /case 299/);
   assert.match(r.stdout, /case 250/, 'the failing tail is the last 80 lines');
 });
+
+test('in a folder of the unattended run, a change under full_suite_paths runs the related command; outside it, the full suite', () => {
+  const dir = repo({ extra: 'full_suite_paths: src/**' });
+  edit(dir);
+  const outside = run(dir, ['--plan', 'PLAN-x.md']);
+  assert.equal(outside.status, 0, outside.stderr);
+  assert.equal(ran(dir).mode, 'full');
+  fs.mkdirSync(path.join(dir, '.ultimate-workflow', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.ultimate-workflow', 'run', 'active.json'), JSON.stringify({ feature: 'x' }));
+  const inside = run(dir, ['--plan', 'PLAN-x.md']);
+  assert.equal(inside.status, 0, inside.stderr);
+  assert.equal(ran(dir).mode, 'related');
+  assert.match(inside.stdout, /verify: related because 1 changed file; src\/calc\.js matches full_suite_paths, and the run makes the full run after all the cards/);
+});

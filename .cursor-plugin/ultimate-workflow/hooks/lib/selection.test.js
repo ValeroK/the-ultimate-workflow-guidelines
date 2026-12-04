@@ -124,3 +124,28 @@ test('when the language rule leaves no test, the full suite runs, never an empty
   assert.equal(r.mode, 'full');
   assert.match(r.reason, /no test file/);
 });
+
+test('in a folder of the unattended run a broad change runs its related tests: the run makes the full run at the end', () => {
+  // The run of the host-practice plan: card 1 changed every agent file, and each of its test runs was a full run.
+  const many = Array.from({ length: MAX_RELATED_FILES + 1 }, (_, i) => `src/f${i}.js`);
+  const cases = [
+    [{ changed: many, data: VITEST }, /21 files changed/],
+    [{ changed: ['src/a.js', 'package.json'], data: VITEST }, /package\.json changed/],
+    [{ changed: ['src/db/store.ts'], data: { ...VITEST, full_suite_paths: 'src/db/**' } }, /matches full_suite_paths/],
+  ];
+  for (const [input, why] of cases) {
+    assert.equal(select(input).mode, 'full', 'outside a run the broad change is still full');
+    const r = select({ ...input, inRun: true });
+    assert.equal(r.mode, 'related');
+    assert.match(r.reason, why);
+    assert.match(r.reason, /the run makes the full run after all the cards/);
+  }
+});
+
+test('in a run, a change no test uses and a plan with no related command still run the full suite', () => {
+  assert.equal(select({ changed: ['src/a.js', 'package.json'], relatedTests: [], data: NODE, inRun: true }).mode, 'full');
+  assert.equal(select({ changed: ['src/a.js'], data: { test_command: 'npm test' }, inRun: true }).mode, 'full');
+  const r = select({ changed: Array.from({ length: 25 }, (_, i) => `src/f${i}.js`), relatedTests: ['test/f0.test.js'], data: NODE, inRun: true });
+  assert.equal(r.mode, 'related');
+  assert.deepEqual(r.tests, ['test/f0.test.js']);
+});

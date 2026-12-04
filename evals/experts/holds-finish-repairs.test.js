@@ -111,7 +111,13 @@ test('rule 25: the fix review runs when the extra files are only tests or non-co
 
 const DISTINCT = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta'];
 /** A fix round that ends with a real failed run of verify.js: `ran` is what its runner prints (null: no run). */
-const failsAs = (agent, ran) => {
+// A fix round that tried something changes the file it fixes (rule 11 stops at once on a round that changed none).
+let tried = 0;
+const failsAs = (agent, ran, file) => {
+  if (file) {
+    tried += 1;
+    agent.world.main.write(file, `${agent.world.main.read(file)}// try ${tried}\n`);
+  }
   if (ran !== null) h.failedRun(agent.world, ran, { sh: (c) => agent.sh(c) });
   return red(`${ran === null ? 'nothing' : ran}`);
 };
@@ -157,7 +163,7 @@ test('rule 27: final repairs follow rule 11, not a try limit', async () => {
           if (!kind.is(agent)) return undefined;
           tries += 1;
           assert.ok(tries <= agents, `${label}: one fix agent too many`);
-          return failsAs(agent, ran(tries));
+          return failsAs(agent, ran(tries), Object.keys(kind.work)[0]);
         },
         maxCalls: 80,
       });

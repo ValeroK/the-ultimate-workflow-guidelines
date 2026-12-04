@@ -109,6 +109,7 @@ return await buildLoop({
   command,
   resume,
   loop: feature ? { cli, feature, plan: planFile, card: 'build', kind: 'task', steps: runSteps } : null,
+  pluginDir: pluginDirOf(args && args.expertsDir),
   implementerModel: IMPLEMENTER_MODEL,
   diagnoserModel: DIAGNOSER_MODEL,
   briefsLoaded: briefs.map((b) => b.name),

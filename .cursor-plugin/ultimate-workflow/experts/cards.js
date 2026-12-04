@@ -14,7 +14,7 @@
 //     status: committed 1a2b3c4
 //
 // The name is matched whole, so `8` is not `8a`. `paths` are globs relative to the project root and
-// bound what the card may change; `carried` lists work handed over from an earlier card; `depends`
+// guide the card's work without limiting it; `carried` lists work handed over from an earlier card; `depends`
 // names the cards that must be committed first. `parked` and `committed`
 // are the run's state, written by `experts.js park` and `experts.js card-commit`, never by hand; so is
 // `status`, every transition of the card (see STATUS below). A command
@@ -334,7 +334,7 @@ function addCard(planText, { name, title, paths = [], carried = [], depends = []
   const t = String(title || '').replace(/\s+/g, ' ').trim();
   if (!t) throw new Error('a card needs a --title');
   const ps = paths.map(cleanPath).filter(Boolean);
-  if (ps.length === 0) throw new Error(`card ${name} needs --paths: the globs it may change, relative to the project root`);
+  if (ps.length === 0) throw new Error(`card ${name} needs --paths: the globs of its work, relative to the project root`);
   const bad = ps.find((s) => s.startsWith('/') || /^[A-Za-z]:/.test(s) || s.split('/').includes('..'));
   if (bad) throw new Error(`path "${bad}" must be relative to the project root and stay inside it`);
   if (findCard(planText, name)) throw new Error(`card ${name} is already in the plan`);

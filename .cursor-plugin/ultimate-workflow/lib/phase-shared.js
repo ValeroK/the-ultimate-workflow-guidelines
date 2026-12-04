@@ -132,11 +132,16 @@ const WROTE = {
 // A plan with no command for related tests: `verify` alone would run the whole suite, so the agent names the tests.
 const targetedRule = (verify) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`.ultimate-workflow/run/targeted.txt\`, then run \`${verify} --targeted-file .ultimate-workflow/run/targeted.txt\`. Report green when that passed after your last change.`
 
-// Rule 11: the repeat stop compares the failing test names that verify.js recorded, so a red round has to leave a run.
+// The folder of the plugin that runs a build, from the experts folder that experts.js script embeds (`args.expertsDir`).
+// A run on the plugin's own repository has a copy of the same folders in the project, so the read-only rule names this
+// one by its path: in the host-practice run the old rule, which named no path, kept card v3 from a fix in the project.
+const pluginDirOf = (expertsDir) => String(expertsDir || '').replace(/[\\/]experts[\\/]?$/, '')
+
 // A test run can outlast the Bash tool's default 2 minutes: moved to the background, it was waited on with a loop whose
 // `pgrep -f verify.js` matched the loop itself, which held a card for its whole 400 s timeout.
 const TEST_TIME_RULE = 'A test run can take minutes: give each Bash call that runs tests the timeout 600000, so it finishes in the foreground. Never move a test run to the background or wait for one with a loop.'
 
+// Rule 11: the repeat stop compares the failing test names that verify.js recorded, so a red round has to leave a run.
 const RED_RUN_RULE = 'Before you report green false, make your last test run with that command, change no file after it, and let it fail: code reads the names of the failing tests from that run, not from your report. When it cannot read them, the loop stops after 5 failed rounds.'
 
 const ENVIRONMENT_RULE ='When the tests cannot run because of this machine or checkout (a dependency, a tool or a file that git ignores is not there, a service is down, a permission is refused), do not fix that: install nothing, download nothing, and create no link or copy of anything outside this working folder. Report green false and say exactly what is missing.'
@@ -591,7 +596,7 @@ ${o.implementCommitRule || IMPLEMENT_COMMIT_RULE}
 
 ${envRule(round)}
 
-Smallest change that works. Nothing beyond the plan. Do not improve adjacent code, reformat untouched lines, or rename anything not in scope -- every changed line must trace to a plan item. The plugin's own folder (the one that holds experts/, phases/ and hooks/) is read-only: never create or edit a file in it.
+Smallest change that works. Nothing beyond the plan. Do not improve adjacent code, reformat untouched lines, or rename anything not in scope -- every changed line must trace to a plan item.${o.pluginDir ? ` The folder of the plugin that runs this build, \`${o.pluginDir}\`, is read-only: never create or edit a file in it. A file outside that folder is the project's, also when it is a copy of the plugin's code.` : ''}
 
 List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.
 
@@ -1318,7 +1323,7 @@ const PROPOSALS = {
 
 
 // @@section cover-rule
-// Which files a card may change: its paths (globs, `dir/**`, `dir/`), and for a finding the test files its build wrote.
+// Which files are a card's own: its paths (globs, `dir/**`, `dir/`), and for a finding the test files its build wrote.
 // experts/cards.js `covers` is the same rule for code that can import; a test holds the two to the same answers.
 function covers(paths, file) {
   const clean = (x) => String(x || '').replace(/\\/g, '/').replace(/^\.\//, '')
@@ -1333,7 +1338,7 @@ function covers(paths, file) {
 }
 
 /**
- * Whether a finding's file is one this card may change: under its paths, or one of the test files
+ * Whether a finding's file is one of this card's own: under its paths, or one of the test files
  * its build wrote. Agents often name a file by its absolute path, and the script has no project
  * root, so an absolute path is matched by its trailing segments.
  */

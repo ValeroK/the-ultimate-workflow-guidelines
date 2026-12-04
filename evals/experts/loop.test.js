@@ -110,7 +110,11 @@ function world({ plan = PLAN, files = {} } = {}) {
 }
 
 /** A real failed run of verify.js in the folder of the world, with these failing tests: what loop-step compares. */
+let edits = 0;
+/** A failed run after an attempt that changed a file, as a real round does (rule 11 stops on a round that changed none). */
 function failed(w, names) {
+  edits += 1;
+  write(w.dir, 'src/add.js', `module.exports = (a, b) => a + b;\n// attempt ${edits}\n`);
   const plan = '.ultimate-workflow/PLAN-run.md';
   write(w.dir, plan, '---\ntest_command: node --test\n---\n');
   failedRun({ main: { write: (rel, text) => write(w.dir, rel, text) }, planFile: plan }, names, { sh: (command) => spawnSync(command, { cwd: w.dir, shell: true, encoding: 'utf8', env: w.env }) });

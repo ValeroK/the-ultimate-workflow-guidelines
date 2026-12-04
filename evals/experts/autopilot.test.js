@@ -475,7 +475,7 @@ test('pack lists the shared plan sections, the card, its tests, cited docs, the 
   ]);
   assert.match(text, /docs\/design\.md: Design of the calculator/);
   assert.match(text, /this card's tests: 2: parser/);
-  assert.match(text, /Files this card may change: src\/parse\.js/);
+  assert.match(text, /This card's paths, which guide its work and do not limit it: src\/parse\.js/);
   assert.doesNotMatch(text, /new-guide/, 'a doc a card is to write is neither read nor missing');
 });
 

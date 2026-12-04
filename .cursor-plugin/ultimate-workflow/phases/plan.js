@@ -213,7 +213,7 @@ const WANT_CARDS = Boolean(args && args.cards)
 const CARDS_SHAPE = `- **Cards** -- ${WANT_CARDS ? 'required' : 'only when the work has more than one part that can be built and proved by its own tests; leave the section out for a small change'}. A section headed exactly \`## Cards\`, the parts of the work in build order, one list item for each card and nothing else in the section, in exactly this form:
 
   - <name>: <what the card does, one line>
-    paths: <the globs the card may change, comma-separated, relative to the project root>
+    paths: <the globs of the card's work, comma-separated, relative to the project root>
     depends: <the names of the cards that must be committed first; leave the line out when there are none>
 
   A name is short, with letters, digits, dot, dash and underscore only (\`1\`, \`2a\`, \`harness\`). Every file the plan changes is under the paths of one card. A card is small enough for one build and big enough to be proved by its own tests. Every card changes code or content that a test of its own can prove: a step that only checks, measures or reports (a pre-flight check, a note in a progress file) is not a card, because the run stops a card whose tests cannot fail first. Put such a step in the plan's text as a thing to do before or after the build. Put the detail of a card in the plan's other sections, not here.`

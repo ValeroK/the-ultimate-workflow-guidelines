@@ -3468,7 +3468,8 @@ function takeFailedRecord(dir) {
  * an agent copied: `{ names }`, sorted, or `{ why }` when no list can be trusted. A list is trusted when verify.js says
  * that its names account for every failure, and when the files are still those of that run, so that the run of an earlier
  * round or of another agent never counts. For a full run (`fullRun`, its plan) each repository whose full run did not
- * pass needs such a record. The records are taken away as they are read.
+ * pass needs such a record. The records are taken away as they are read. `fingerprint` is the tree of those runs, one
+ * per repository, so that a round which changed no file can be told.
  */
 function failingTests(cwd, { plan = '', fullRun = '' }) {
   const planFile = fullRun || plan;
@@ -3478,13 +3479,16 @@ function failingTests(cwd, { plan = '', fullRun = '' }) {
   const no = (place, why) => ({ why: `${place && place.name ? `repository ${place.name}: ` : ''}${why}` });
   if (wanted.length === 0) return no(null, 'verify.js recorded no failed run in this round');
   const names = [];
+  const prints = [];
   for (const { place, record } of wanted) {
     if (!record) return no(place, 'verify.js recorded no failed run in this round');
     if (record.fingerprint !== require('./experts.js').testFingerprint(place.dir)) return no(place, 'the files changed after the failed run, so it is no run of the tree as it is');
     if (record.recognised !== true || !Array.isArray(record.failures) || record.failures.length === 0) return no(place, 'the output of the failed run does not name each test that failed');
     names.push(...record.failures.map((n) => (place.name ? `${place.name}: ${n}` : String(n))));
+    // The commit is part of it: a fingerprint is of the changes since HEAD, which a commit between two rounds empties.
+    prints.push(`${place.name}:${headOf(place.dir)}:${record.fingerprint}`);
   }
-  return { names: [...new Set(names)].sort() };
+  return { names: [...new Set(names)].sort(), fingerprint: prints.join('|') };
 }
 
 /**
@@ -3497,6 +3501,8 @@ function failingTests(cwd, { plan = '', fullRun = '' }) {
  * analysed before the next attempt. After that, a list that was seen before ends the loop with `decision`. Rounds whose
  * names cannot be trusted are counted over the whole loop, and are no repeat and no new list: the second has
  * `analyse: 'unreadable'`, the fifth is a `decision`. So a loop ends unless each round brings a list of names that is new.
+ * The one other stop: a red round with the same failing tests and the same tree as the red round before it changed no
+ * file, so it ends the loop with `decision` at once. Card v3 of the host-practice run changed nothing for three rounds.
  * `failureFile` is what the round reported: the next round and the diagnosis read it.
  */
 function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFile = '', fullRun = '', plan = '', noted = false }) {
@@ -3530,7 +3536,7 @@ function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFil
     const said = failureFile ? fs.readFileSync(path.resolve(cwd, failureFile), 'utf8') : '';
     // A second call for a round that was judged keeps the list that the first one read.
     const before = n > 1 ? state.rounds[n] : null;
-    const list = !tests.names && before && before.status === 'red' && before.names ? { names: before.names } : tests;
+    const list = !tests.names && before && before.status === 'red' && before.names ? { names: before.names, fingerprint: before.fingerprint } : tests;
     const shown = said.trim() ? said : (list.names || []).join('\n') || (fullRun ? list.why : '');
     if (!shown.trim()) return stop('a red round has no failure text');
     const chars = Array.from(shown);
@@ -3543,8 +3549,13 @@ function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFil
       // The run compares this between two cards (rule 22). A round with no list has none.
       entry.hash = out.hash = hashOf(JSON.stringify(list.names));
       out.failures = list.names.slice(0, NAMES_SHOWN);
-      if (earlier.some((e) => e.hash === entry.hash)) {
-        if (earlier.some((e) => e.analyse === 'list')) reason = `failing tests that were seen before came back after the root-cause analysis: ${out.failures.join(', ')}${list.names.length > NAMES_SHOWN ? ` and ${list.names.length - NAMES_SHOWN} more` : ''}`;
+      if (list.fingerprint) entry.fingerprint = list.fingerprint;
+      const last = earlier[earlier.length - 1];
+      const shownNames = `${out.failures.join(', ')}${list.names.length > NAMES_SHOWN ? ` and ${list.names.length - NAMES_SHOWN} more` : ''}`;
+      if (last && entry.fingerprint && last.fingerprint === entry.fingerprint && last.hash === entry.hash) {
+        reason = `round ${n} changed no file, and the same tests failed as in the round before: ${shownNames}`;
+      } else if (earlier.some((e) => e.hash === entry.hash)) {
+        if (earlier.some((e) => e.analyse === 'list')) reason = `failing tests that were seen before came back after the root-cause analysis: ${shownNames}`;
         else entry.analyse = out.analyse = 'list';
       }
     } else {

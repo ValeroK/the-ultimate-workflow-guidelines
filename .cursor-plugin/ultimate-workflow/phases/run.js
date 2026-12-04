@@ -419,7 +419,7 @@ async function runCard(card) {
   const codeBrief = briefFor('code')
   const skills = [...testsBrief.skills, ...codeBrief.skills]
   const carriedText = [...(rerun ? [`The last attempt at this card was stopped for a decision the plan does not state, and the user did not accept it: ${rerun.avoid}. Stay within the plan: do not take that decision again. If the card cannot be done without it, say so and stop.`] : []), ...(RESUME && RESUME.card === card.name && RESUME.accepted ? [`The user accepted this decision, which is now in the plan's Decisions: ${RESUME.accepted}`] : []), ...(card.carried || [])]
-  const locate = `This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. Change only files under this card's paths (${(card.paths || []).join(', ')}) and the tests for it.${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. The paths of this card under ${reposOfCard(card).map((x) => `\`${x.name}/\``).join(', ')} are in another repository, at the same path in this folder. ${testsOfRepos(card)}` : ''}`
+  const locate = `This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. This card's paths are ${(card.paths || []).join(', ')}. They guide the work and do not limit it: when the work needs another file of the project, change it and list it in decisions (a file outside the paths is not major).${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. The paths of this card under ${reposOfCard(card).map((x) => `\`${x.name}/\``).join(', ')} are in another repository, at the same path in this folder. ${testsOfRepos(card)}` : ''}`
   // A card whose paths are all in one repository is tested there, with that repository's command; `only` is that
   // repository when it is not the main one. A card of several is given each command in `locate`.
   const only = reposOfCard(card).length === 1 && (card.paths || []).every((p) => repoOf(p)) ? reposOfCard(card)[0] : null
@@ -439,6 +439,7 @@ async function runCard(card) {
     command: COMMAND,
     resume,
     onVerifyPassedFirst: (list) => { unprovenByCard[card.name] = list },
+    pluginDir: pluginDirOf(EXPERTS_DIR),
     targetedOnly: targetedIn(only),
     ...(VERIFY && oneRepo
       ? {

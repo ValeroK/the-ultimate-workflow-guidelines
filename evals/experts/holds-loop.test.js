@@ -112,8 +112,8 @@ test('rule 11: a failed run of an older tree is not the run of the round', () =>
   assert.match(String(r.unreadable), /the files changed after the failed run/, JSON.stringify(r));
   // The record is used one time.
   h.failedRun(world, A);
-  assert.ok(step(world, { round: 2 }).hash);
-  assert.ok(step(world, { round: 3 }).unreadable);
+  assert.ok(step(world, { round: 2, unchanged: true }).hash);
+  assert.ok(step(world, { round: 3, unchanged: true }).unreadable);
 });
 
 test('rule 11: verify.js records the names of each failed run, and a run that passes takes the record away', () => {
@@ -139,8 +139,9 @@ test('rule 11: two real runs of the same failing test are the same list, with ea
     const world = h.createWorld({ files: { 'src/a.js': source(2), 'test/a.test.js': SLOW_FAIL }, plan: h.planText({ front: { test_command: `node --test --test-reporter=${reporter}` }, cards: [card('a')] }) });
     world.main.write('src/a.js', source(3));
     const answers = [1, 2, 3].map((n) => {
+      world.main.write('src/a.js', `${source(3)}// attempt ${n}\n`);
       assert.notStrictEqual(world.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --full`).status, 0);
-      return answerOf(step(world, { round: n }));
+      return answerOf(step(world, { round: n, unchanged: true }));
     });
     assert.deepStrictEqual(answers, ['continue', 'analyse', 'decision'], reporter);
   }

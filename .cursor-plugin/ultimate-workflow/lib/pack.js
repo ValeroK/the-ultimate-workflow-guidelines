@@ -52,7 +52,7 @@ function assemble({ title, intro, entries, mayChange, warnings = [] }) {
     '',
     ...kept.map((e) => `- ${e.path}${e.optional ? ' (if present)' : ''}: ${reason(e)}`),
     '',
-    `Files this card may change: ${mayChange}`,
+    `This card's paths, which guide its work and do not limit it: ${mayChange}`,
     '',
     "Do not load: other cards' folders (except the handoffs listed above), memory topicals not listed above, the plan outside the listed line ranges, other PLAN-*.md files.",
     '',

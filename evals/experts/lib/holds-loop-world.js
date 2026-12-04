@@ -51,11 +51,21 @@ const red = (failureOutput, summary = 'red', extra = {}) => ({ green: false, fil
 let inputs = 0;
 const plainWorld = () => worldOf(['a']);
 /**
+ * A code round that tried something changes a file of its card, as a real attempt does: rule 11 stops at once on a red
+ * round that leaves the tree as the round before left it. The file stays red (its test wants 2).
+ */
+let touches = 0;
+const touch = (world, name) => {
+  touches += 1;
+  world.main.write(`src/${name}.js`, `${source(1)}// round ${touches}\n`);
+};
+/**
  * One real `loop-step` command. `ran` is what the runner of a real failed verify.js run prints just before it: a list of
  * failing test names, or a text. With no `ran` there is no such run. `copied` is what the agent reports, as the phase
  * script sends it.
  */
-function step(world, { card: name = 'a', round, kind = 'task', status = 'red', ran, copied }) {
+function step(world, { card: name = 'a', round, kind = 'task', status = 'red', ran, copied, unchanged = false }) {
+  if (!unchanged) touch(world, name);
   if (ran !== undefined) h.failedRun(world, ran);
   const args = ['loop-step', '--feature', 'f', '--card', name, '--round', String(round), '--kind', kind, '--status', status, '--plan', world.planFile];
   inputs += 1;
@@ -70,15 +80,16 @@ function step(world, { card: name = 'a', round, kind = 'task', status = 'red', r
 }
 const answerOf = (r) => (r.outcome === 'continue' && r.analyse ? 'analyse' : r.outcome);
 /** The rounds of one card, one run each (null: no run): what each round answered, as `continue`, `analyse` or `decision`. */
-function rounds(runs, { kind = 'task' } = {}) {
+function rounds(runs, { kind = 'task', unchanged = false } = {}) {
   const world = plainWorld();
-  return runs.map((ran, i) => answerOf(step(world, { round: i + 1, kind, ran: ran === null ? undefined : ran })));
+  return runs.map((ran, i) => answerOf(step(world, { round: i + 1, kind, ran: ran === null ? undefined : ran, unchanged })));
 }
 // The failing tests of two different failed runs.
 const A = ['the sum of two numbers'];
 const B = ['the name of the page'];
 /** A code round that fails as `ran` says (null: it makes no run), and reports a text of its own. */
-function fails(agent, ran, summary = 'red', extra = {}) {
+function fails(agent, ran, summary = 'red', { unchanged = false, ...extra } = {}) {
+  if (!unchanged) touch(agent.world, agent.who);
   if (ran !== null) h.failedRun(agent.world, ran, { sh: (c) => agent.sh(c) });
   inputs += 1;
   return { green: false, filesChanged: ['src/a.js'], summary, failureOutput: `what the agent copied, ${inputs}`, ...extra };

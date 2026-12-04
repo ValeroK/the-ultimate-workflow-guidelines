@@ -72,3 +72,16 @@ plugin headless. Tests of the plugin's hooks should be built on these files, not
     `post-tool-use.workflow.async-launched.json`, `stop.while-workflow-runs.json`, `user-prompt-submit.task-notification.json`)
 12. Others: `session-start.json`, `user-prompt-submit.feature.json`, `pre/post-tool-use.bash.json`,
     `pre/post-tool-use.write.confirm-target.json`, `subagent-stop.uw-explorer.json`, `stop.after-plan-mode-refusal.json`.
+
+## Claude Code 2.1.332: an expert's own transcript (2026-12-03)
+
+Recorded from an interactive session (Opus 5.5) running `/ultimate-workflow:feature`, plan phase run `wf_fe25ed4c-77b`
+(plugin 5.7.2 at 81cf5f8), sanitized with `sanitize.js --repo <repo>`. Copied from
+`~/.claude/projects/<key>/<session>/subagents/workflows/<run>/agent-<id>.jsonl` and its `.meta.json`.
+
+13. **A Workflow expert agent's transcript** (`claude-code-2.1.332/subagent.uw-expert-genai.plan.jsonl`): the first
+    line is the prompt (the skill `agent-loops-and-tools` was pasted, this was before skill pointers), then the
+    agent's tool calls as `tool_use` blocks. It holds 3 distinct `Read` calls (9 lines, with repeats) with absolute `file_path` values under `<REPO>`,
+    some with `offset` and `limit`. Its `.meta.json` names `agentType` (`ultimate-workflow:uw-expert-genai`), the
+    workflow `description` (`plan:genai`), `workflowPhase`, and the `model` it ran on (`claude-opus-5-5`, with
+    `modelNotNamed: true`: the phase passed no model and the agent has no frontmatter `model:`).

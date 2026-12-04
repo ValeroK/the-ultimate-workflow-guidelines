@@ -1514,6 +1514,8 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   // The experts are chosen from the diff alone, and get the skills it selects.
   const change = parseDiff(diff);
   const experts = reviewExperts(available, change);
+  // What the review-when selectors chose, before the security add: review.md names /code-review only when it is empty.
+  const reviewSelected = [...experts];
   // A final review (any prepare that is not the check before a commit, `--delta`) always has security (the user,
   // 2026-12-02); the checks before a commit keep the selectors.
   if (!delta && !experts.includes('security') && available.some((e) => e.name === 'security' && e.stages.includes('review'))) experts.push('security');
@@ -1529,7 +1531,7 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   return {
     changedLines,
     // The files of the diff that was saved: for a range, the range's files, not whatever the working tree holds.
-    hash, marker, range, diffFile, files: range === 'working' ? changes.files : change.files, available, experts, skills: { ...skills, _protocol: protocolText(pluginRoot) },
+    hash, marker, range, diffFile, files: range === 'working' ? changes.files : change.files, available, experts, reviewSelected, codeReviewPointer: reviewSelected.length === 0, skills: { ...skills, _protocol: protocolText(pluginRoot) },
     ...(skillProblems.length > 0 ? { skillProblems } : {}),
     ...(d && d.delta ? { delta: d.delta, deltaFile: d.deltaFile } : {}),
     ...(d && d.refused ? { deltaRefused: d.refused } : {}),

@@ -152,3 +152,40 @@ test('one review: with retry, an agent that returns nothing is asked once more u
   assert.deepStrictEqual((await run(withRetry)).filter((l) => l.startsWith('correctness')), ['correctness', 'correctness:retry']);
   assert.deepStrictEqual((await run(undefined)).filter((l) => l.startsWith('correctness')), ['correctness']);
 });
+
+// PLAN-host-practice-four-changes, card 5: prepare says whether the review-when selection was empty before the
+// security add, and review.md names /code-review only from that field.
+function prepared(files) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-pointer-')));
+  made.push(dir);
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 't@t');
+  git(dir, 'config', 'user.name', 't');
+  fs.writeFileSync(path.join(dir, 'base.txt'), 'base\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'base');
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+  git(dir, 'add', '-A');
+  const r = spawnSync(process.execPath, [CLI, 'prepare', '--range', 'working'], { cwd: dir, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+test('code-review pointer: with no plan and no review-when match, reviewSelected is empty, the pointer is true and security still reviews', () => {
+  const out = prepared({ 'notes.txt': 'a plain line of text\n' });
+  assert.deepStrictEqual(out.reviewSelected, []);
+  assert.strictEqual(out.codeReviewPointer, true);
+  assert.ok(out.experts.includes('security'), 'a final review always has security');
+});
+
+test('code-review pointer: a change only security selects gives reviewSelected [security] and no pointer', () => {
+  const out = prepared({ 'cert.pem': 'x\n' });
+  assert.deepStrictEqual(out.reviewSelected, ['security']);
+  assert.strictEqual(out.codeReviewPointer, false);
+});
+
+test('code-review pointer: every line of review.md that names /code-review also names codeReviewPointer', () => {
+  const lines = fs.readFileSync(path.join(PLUGIN, 'commands', 'review.md'), 'utf8').split(/\r?\n/).filter((l) => l.includes('/code-review'));
+  assert.ok(lines.length >= 1, 'review.md names /code-review');
+  for (const l of lines) assert.ok(l.includes('codeReviewPointer'), `line without codeReviewPointer: ${l}`);
+});

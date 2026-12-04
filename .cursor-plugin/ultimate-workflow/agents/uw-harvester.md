@@ -3,6 +3,7 @@ name: uw-harvester
 description: Extracts durable, reusable lessons from completed work and routes each to the right store. Read-only. Used by the ultimate-workflow harvest phase.
 tools: Read, Grep, Glob, Bash
 readonly: true
+maxTurns: 40
 ---
 
 # Harvester

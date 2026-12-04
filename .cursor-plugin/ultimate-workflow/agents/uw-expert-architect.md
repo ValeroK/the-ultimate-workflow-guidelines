@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: template.yaml, template.yml, serverless.yml, cdk.json, *.tf, *.asl.json; added: SQS|SNS|EventBridge|Kinesis|StepFunctions|Step Functions|AWS::Lambda|AWS::SQS|AWS::SNS|AWS::Events|AWS::DynamoDB|AWS::StepFunctions|@aws-sdk/client-|boto3\.(client|resource)|[Kk]afka|amqp|[Rr]abbit[Mm][Qq]|\bgrpc\b|gRPC
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # System architect expert

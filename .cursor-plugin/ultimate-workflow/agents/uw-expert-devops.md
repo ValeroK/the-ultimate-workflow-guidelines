@@ -6,6 +6,7 @@ stages: [plan, build, review]
 review-when: files: Dockerfile, *.Dockerfile, Dockerfile.*, .dockerignore, docker-compose*.yml, docker-compose*.yaml, compose*.yml, compose*.yaml, *.tf, *.tfvars, *.hcl, template.yaml, template.yml, samconfig.toml, cdk.json, serverless.yml, Chart.yaml, values*.yaml, **/k8s/**/*, **/kubernetes/**/*, **/helm/**/*, .github/workflows/*.yml, .github/workflows/*.yaml, .gitlab-ci.yml, Jenkinsfile, buildspec.yml, buildspec.yaml, azure-pipelines.yml, .circleci/**/*, Procfile; added: AWS::|aws-cdk-lib|from aws_cdk|@aws-cdk/
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # DevOps engineer expert

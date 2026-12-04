@@ -6,6 +6,7 @@ stages: [plan, build, review]
 review-when: files: *.py, *.pyi, *.ts, *.tsx, *.mts, *.cts, *.js, *.jsx, *.mjs, *.cjs, *.go, *.rs, *.java, *.kt, *.rb, *.php, *.cs, *.swift, *.c, *.h, *.cc, *.cpp, *.scala, !*.test.*, !*.spec.*, !*_test.go, !*_test.py, !test_*.py, !conftest.py, !*Test.java, !*Tests.java, !*IT.java, !**/tests/**/*, !**/test/**/*, !**/__tests__/**/*, !**/evals/**/*, !**/fixtures/**/*
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Senior developer expert

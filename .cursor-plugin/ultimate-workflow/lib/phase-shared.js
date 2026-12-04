@@ -21,7 +21,7 @@ const agentName = (name) => (String(name).includes(':') ? name : AGENT_NAMESPACE
 // --- reader model (one section, used by plan and harvest) ---
 // The agents that only search and read run on a smaller model, chosen in code. `experts.js
 // script` passes ULTIMATE_WORKFLOW_READER_MODEL as args.readerModel ("inherit" turns it off). A
-// reader that returns nothing with the override is asked once more on the session model, so an
+// reader that returns nothing with the override is asked once more on the agent's default model, so an
 // install without that model loses nothing.
 const READER_MODEL = args && typeof args.readerModel === 'string' && args.readerModel.trim() ? (args.readerModel.trim() === 'inherit' ? '' : args.readerModel.trim()) : 'haiku'
 const asReader = async (prompt, opts) => {
@@ -33,7 +33,7 @@ const asReader = async (prompt, opts) => {
     first = null
   }
   if (first) return first
-  log(`${opts.label}: no answer on ${READER_MODEL}; retried on the session model`)
+  log(`${opts.label}: no answer on ${READER_MODEL}; retried on the agent's default model`)
   return agent(prompt, opts)
 }
 // --- end reader model ---
@@ -64,7 +64,7 @@ const takingPart = (available, selected, stage) =>
 // --- build model ---
 // The agents that write the tests and the code run on Sonnet unless told otherwise, and the
 // diagnosis on the session model. `experts.js script` passes ULTIMATE_WORKFLOW_BUILD_MODEL as
-// args.implementerModel; a build.args.json value wins. "inherit" means the session model. Before
+// args.implementerModel; a build.args.json value wins. "inherit" means the agent's default. Before
 // this, every card needed a hand patch of the agent() options to set the model.
 const MODEL_OK = /^(inherit|sonnet|opus|haiku|claude-[a-z0-9.-]+)$/
 const modelArg = (v, fallback) => (v === undefined || v === null || v === '' ? fallback : v)

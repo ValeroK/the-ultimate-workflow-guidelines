@@ -7,6 +7,7 @@ always: [tests]
 review-when: files: *.test.*, *.spec.*, *_test.go, *_test.py, test_*.py, conftest.py, *Test.java, *Tests.java, *IT.java, **/tests/**/*, **/test/**/*, **/__tests__/**/*, **/evals/**/*, **/fixtures/**/*, pytest.ini, jest.config.*, vitest.config.*, vitest.workspace.*, .mocharc.*, playwright.config.*
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Quality engineer expert

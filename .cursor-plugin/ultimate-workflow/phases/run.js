@@ -170,7 +170,7 @@ if (badName !== undefined) return { ok: false, error: `The name ${JSON.stringify
 const AUTH = `Context: the user started /ultimate-workflow:feature for ${PLAN} and confirmed the plan and the test plan. That command builds every card unattended and commits each finished card to the branch uw/run/${FEATURE}, which it created for this run; the user reviews and merges that branch, and nothing is pushed. The commands below are that run's own steps.`
 
 // An agent that only runs commands and copies their last line needs no build model. They run on Haiku unless told otherwise (args.runnerModel,
-// from ULTIMATE_WORKFLOW_RUNNER_MODEL or run-start --runner-model; "inherit" is the session model). The agents that
+// from ULTIMATE_WORKFLOW_RUNNER_MODEL or run-start --runner-model; "inherit" is the agent's default). The agents that
 // write (the tests, the code) keep the implementer's model.
 const RUNNER_MODEL = modelArg(args && args.runnerModel, 'haiku')
 if (typeof RUNNER_MODEL !== 'string' || !MODEL_OK.test(RUNNER_MODEL)) {

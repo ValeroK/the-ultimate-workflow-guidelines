@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: *.prompt, *.prompt.md, **/prompts/**/*; added: [Aa]nthropic|[Oo]pen[Aa][Ii]|[Bb]edrock|InvokeModel|[Cc]onverse(Stream)?\(|messages\.create|chat\.completions|responses\.create|[Ee]mbeddings?\b|langchain|llama_index|llamaindex|@modelcontextprotocol|FastMCP|McpServer|system_prompt|systemPrompt|tool_choice|tool_use
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Generative AI engineer expert

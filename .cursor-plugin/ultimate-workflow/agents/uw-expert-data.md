@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: *.sql, *.prisma, schema.rb, **/migrations/**/*, **/alembic/**/*; added: \b(SELECT .* FROM|INSERT INTO|DELETE FROM|CREATE TABLE|ALTER TABLE|CREATE INDEX|DROP TABLE)\b|knex|sequelize|prisma\.|typeorm|sqlalchemy|SQLAlchemy|psycopg|pymongo|mongoose|DynamoDB|dynamodb|PutItem|GetItem|TransactWrite|[Rr]edis|BEGIN TRANSACTION|\.transaction\(
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Data and database expert

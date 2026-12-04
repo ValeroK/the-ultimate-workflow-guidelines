@@ -294,7 +294,7 @@ ${CARDS_SHAPE}
 Three rules on content. Anchor every claim about the codebase in something a reader actually reported -- do not assert structure nobody observed. Write every file path in the plan's text as a path from the project root, as the cards' paths are, even where the project's own docs name a file from a subfolder: the run reads each cited document from the root, and one it cannot find stops every card. And leave the Tests section out entirely; it is written and confirmed separately, after this plan is.
 
 If the work is split into cards and a check needs the running system (a browser capture, an integration or end-to-end harness, a load run), that harness is the first card, and later cards are built and verified against it: built last, it finds defects the earlier cards already committed.${expertsAsk}`,
-  { agentType: agentName('uw-explorer'), label: 'synthesise', phase: 'Synthesise', schema: planSchema }
+  { agentType: agentName('uw-planner'), label: 'synthesise', phase: 'Synthesise', schema: planSchema }
 )
 
 if (!plan || typeof plan.planMarkdown !== 'string') {
@@ -324,7 +324,7 @@ ${planMarkdown}
 The two sections must have this form.
 ${NEEDS_SHAPE}
 ${CARDS_SHAPE}`,
-    { agentType: agentName('uw-explorer'), label: repairs === 1 ? 'repair-plan' : `repair-plan-${repairs}`, phase: 'Synthesise', schema: { type: 'object', required: ['planMarkdown'], properties: { planMarkdown: { type: 'string' } } } }
+    { agentType: agentName('uw-planner'), label: repairs === 1 ? 'repair-plan' : `repair-plan-${repairs}`, phase: 'Synthesise', schema: { type: 'object', required: ['planMarkdown'], properties: { planMarkdown: { type: 'string' } } } }
   )
   // A repair that drops every card and need would pass the check and repair nothing.
   if (!fixed || typeof fixed.planMarkdown !== 'string' || !hasParts(fixed.planMarkdown)) continue

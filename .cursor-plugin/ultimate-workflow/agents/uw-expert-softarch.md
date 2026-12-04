@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: *.proto, *.graphql, *.gql, *.avsc, openapi.*, swagger.*, asyncapi.*, **/schemas/**/*; added: (?:^|\n)\s*export (?:default |const |function |class |interface |type )|module\.exports|from ['\"]\.\./|require\(['\"]\.\./|import ['\"]\.\./
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Software architect expert

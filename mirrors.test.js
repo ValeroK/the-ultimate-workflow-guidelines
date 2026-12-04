@@ -777,3 +777,77 @@ test('one decision: commitGate is called from exactly dispatch.js, autopilot.js,
   const auto = files.find((f) => f.rel === 'experts/autopilot.js').text;
   assert.ok(!/ev\.memory\s*=/.test(auto), 'autopilot.js does not edit the memory evidence');
 });
+
+// --- agent frontmatter: turn caps, models, tools (card 1 of PLAN-host-practice-four-changes.md) ------------------
+
+const AGENTS_DIR = pjoin('agents');
+const agentFiles = () => fs.readdirSync(path.join(root, AGENTS_DIR)).filter((f) => f.endsWith('.md')).sort();
+const agentName = (f) => f.replace(/\.md$/, '');
+const fmValue = (file, key) => {
+  const all = read(path.join(AGENTS_DIR, file)).split(/\r?\n/);
+  assert.equal(all[0], '---', `${file} starts with frontmatter`);
+  const hit = all.slice(1, all.indexOf('---', 1)).filter((l) => l.startsWith(`${key}:`));
+  assert.ok(hit.length <= 1, `${file} has ${key}: twice`);
+  return hit.length ? hit[0].slice(key.length + 1).trim() : null;
+};
+const EXPERTS = ['architect', 'data', 'developer', 'devops', 'frontend', 'genai', 'quality', 'security', 'softarch'];
+
+const MAX_TURNS = {
+  'uw-runner': 30,
+  'uw-explorer': 40,
+  'uw-critic': 30,
+  'uw-reviewer': 40,
+  'uw-harvester': 40,
+  'uw-implementer': 80,
+  'uw-planner': 40,
+  ...Object.fromEntries(EXPERTS.map((n) => [`uw-expert-${n}`, 40])),
+};
+
+test('every agent has the planned maxTurns, and no agent file is missing from the table', () => {
+  const files = agentFiles();
+  assert.deepStrictEqual(files.map(agentName), Object.keys(MAX_TURNS).sort());
+  for (const f of files) assert.equal(fmValue(f, 'maxTurns'), String(MAX_TURNS[agentName(f)]), f);
+});
+
+test('a frontmatter model only on uw-runner, uw-explorer (haiku) and uw-implementer (sonnet)', () => {
+  const planned = { 'uw-runner': 'haiku', 'uw-explorer': 'haiku', 'uw-implementer': 'sonnet' };
+  const files = agentFiles();
+  assert.ok(files.length > 3);
+  for (const f of files) assert.equal(fmValue(f, 'model'), planned[agentName(f)] || null, f);
+});
+
+test('every agent keeps its tools and readonly lines (pinned)', () => {
+  const R = 'Read, Grep, Glob';
+  const E = `${R}, WebSearch, WebFetch`;
+  const pinned = {
+    'uw-critic': [R, 'true'],
+    'uw-explorer': [R, 'true'],
+    'uw-harvester': [`${R}, Bash`, 'true'],
+    'uw-reviewer': [`${R}, Bash`, 'true'],
+    'uw-implementer': ['Read, Write, Edit, Glob, Grep, Bash', null],
+    'uw-runner': ['Bash, Write', null],
+    'uw-planner': [R, 'true'],
+    'uw-expert-security': [`${R}, Bash, WebFetch, WebSearch`, 'true'],
+    ...Object.fromEntries(EXPERTS.filter((n) => n !== 'security').map((n) => [`uw-expert-${n}`, [E, 'true']])),
+  };
+  for (const [name, [tools, readonly]] of Object.entries(pinned)) {
+    assert.equal(fmValue(`${name}.md`, 'tools'), tools, `${name} tools`);
+    assert.equal(fmValue(`${name}.md`, 'readonly'), readonly, `${name} readonly`);
+  }
+  assert.deepStrictEqual(agentFiles().map(agentName), Object.keys(pinned).sort());
+});
+
+test('inherit means the agent default: no sentence ties it to the session model, and build.md says so', () => {
+  const walk = (dir) =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : /\.(md|js)$/.test(e.name) ? [path.join(dir, e.name)] : []));
+  const files = walk(path.join(root, PLUGIN));
+  assert.ok(files.length > 20);
+  const found = [];
+  for (const file of files) {
+    for (const sentence of fs.readFileSync(file, 'utf8').split(/(?<=[.!?])\s+|\r?\n/)) {
+      if (/inherit/i.test(sentence) && /session model/i.test(sentence)) found.push(`${path.relative(root, file)}: ${sentence.trim().slice(0, 100)}`);
+    }
+  }
+  assert.deepStrictEqual(found, []);
+  assert.match(pread('commands/build.md'), /`inherit`[^.\n]*agent['’]s default/);
+});

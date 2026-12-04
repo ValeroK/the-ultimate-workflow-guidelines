@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: *.tsx, *.jsx, *.vue, *.svelte, *.astro, *.css, *.scss, *.sass, *.less, *.html, !*.test.*, !*.spec.*, !**/__tests__/**/*
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Frontend and accessibility expert

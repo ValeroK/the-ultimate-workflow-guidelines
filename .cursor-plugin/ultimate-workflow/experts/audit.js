@@ -63,11 +63,17 @@ function sessionFlags(file) {
   return flags;
 }
 
-/** The agents' transcripts next to the session (`<session>/subagents/**.jsonl`): a write to a record that code owns. */
+/** Every `.jsonl` file under `dir`, at any depth; none when `dir` is not there. */
+function jsonlFiles(dir) {
+  return fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? jsonlFiles(path.join(dir, e.name)) : e.name.endsWith('.jsonl') ? [path.join(dir, e.name)] : [])) : [];
+}
+
+/** The agents' transcripts next to the session (`<session>/subagents/**.jsonl`). */
+const subagentFiles = (file) => jsonlFiles(path.join(file.replace(/\.jsonl$/, ''), 'subagents'));
+
+/** The agents' transcripts next to the session: a write to a record that code owns. */
 function agentFlags(file) {
-  const dir = path.join(file.replace(/\.jsonl$/, ''), 'subagents');
-  const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.jsonl') ? [path.join(d, e.name)] : [])) : []);
-  return walk(dir).flatMap((f) => readLines(f).flatMap(({ n, j }) => toolUses(j).flatMap((t) => {
+  return subagentFiles(file).flatMap((f) => readLines(f).flatMap(({ n, j }) => toolUses(j).flatMap((t) => {
     const input = t.input || {};
     const bad = (/^(Edit|Write|MultiEdit)$/.test(t.name) && isRecord(input.file_path || '')) || (t.name === 'Bash' && intoRecord(input.command || ''));
     return bad ? [{ kind: 'agent-record-write', source: 'agents', line: n, detail: short(`${path.basename(f)}: ${input.file_path || input.command}`) }] : [];
@@ -121,4 +127,4 @@ function cli(argv, cwd, out, fail) {
   return undefined;
 }
 
-module.exports = { audit, cli, TOKEN_TARGET };
+module.exports = { audit, cli, TOKEN_TARGET, readLines, toolUses, subagentFiles, jsonlFiles };

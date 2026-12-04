@@ -288,3 +288,12 @@ test('no expert agent, rule, doc or memory file says that skills are pasted, and
     assert.deepStrictEqual(pastedSentences(fs.readFileSync(f, 'utf8')), [], `${path.relative(ROOT, f)} says skills are pasted`);
   }
 });
+
+// ---- expert-attribution reports offered, read and cited (PLAN-host-practice-four-changes.md, card 3) ----
+
+test('expert-attribution.md names the counts, both rates, never-read, the paste-era split, and that a skill read through Grep or Bash is not counted', () => {
+  const text = fs.readFileSync(path.join(PAYLOAD, 'commands', 'expert-attribution.md'), 'utf8').replace(/\s+/g, ' ');
+  for (const need of [/\boffered\b/i, /\bread\b/i, /\bcited\b/i, /offered-to-read/i, /read-to-cited/i, /never-read|never read/i, /paste-era/i]) assert.match(text, need);
+  const said = sentences(text).find((s) => /grep/i.test(s) && /bash/i.test(s));
+  assert.ok(said && /not counted/i.test(said), 'a sentence says a skill read through Grep or Bash is not counted');
+});

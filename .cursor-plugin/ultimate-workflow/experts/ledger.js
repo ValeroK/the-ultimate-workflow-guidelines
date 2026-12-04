@@ -89,14 +89,71 @@ function tierOf(cwd, plan) {
   }
 }
 
+/** `n / d`, or null when nothing was counted (never NaN, never 0 for no data). */
+const rate = (n, d) => (d > 0 ? n / d : null);
+
+// The first plugin version that lists skills as pointers. Rows of an earlier version, and rows with no version, are paste-era.
+const POINTER_ERA = [5, 8, 0];
+function isPasteEra(version) {
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
+  if (!v) return true;
+  for (let i = 0; i < 3; i++) if (Number(v[i + 1]) !== POINTER_ERA[i]) return Number(v[i + 1]) < POINTER_ERA[i];
+  return false;
+}
+
+/**
+ * Offered, read and cited for each expert and skill, and for each expert and each skill over all experts. An offer is
+ * { expert, skills, reads, cited }: `reads` maps a skill to the count of Reads of its file in the agent's own transcript (a skill not in it: 0),
+ * or is null when no transcript was found (read is then unknown: the offer is left out of the rates and of never-read);
+ * `cited` is a Set of the skills a finding cited through checkBasis. A skill cited and not read is counted apart
+ * (citedNotRead) and left out of read-to-cited.
+ */
+function measure(offers) {
+  const tally = () => ({ offered: 0, known: 0, read: 0, cited: 0, citedNotRead: 0, citedRead: 0 });
+  const add = (t, a) => Object.keys(t).forEach((k) => (t[k] += a[k]));
+  const shown = (t) => ({ offered: t.offered, read: t.known ? t.read : null, cited: t.cited, citedNotRead: t.citedNotRead, offeredToRead: rate(t.read, t.known), readToCited: rate(t.citedRead, t.read) });
+  const cells = new Map();
+  const byExpert = {};
+  for (const o of offers) {
+    byExpert[o.expert] = byExpert[o.expert] || tally();
+    for (const skill of o.skills) {
+      const key = `${o.expert}\0${skill}`;
+      const c = cells.get(key) || { expert: o.expert, skill, t: tally() };
+      cells.set(key, c);
+      const cited = o.cited.has(skill);
+      const n = o.reads ? Number(o.reads[skill]) || 0 : null;
+      c.t.offered += 1;
+      if (cited) c.t.cited += 1;
+      if (n === null) continue;
+      c.t.known += 1;
+      if (n > 0) {
+        c.t.read += 1;
+        if (cited) c.t.citedRead += 1;
+      } else if (cited) c.t.citedNotRead += 1;
+    }
+  }
+  const perSkill = {};
+  for (const c of cells.values()) {
+    add(byExpert[c.expert], c.t);
+    add((perSkill[c.skill] = perSkill[c.skill] || tally()), c.t);
+  }
+  return {
+    skills: [...cells.values()].map((c) => ({ expert: c.expert, skill: c.skill, ...shown(c.t) })),
+    experts: Object.fromEntries(Object.entries(byExpert).map(([name, t]) => [name, { offeredToRead: rate(t.read, t.known), readToCited: rate(t.citedRead, t.read) }])),
+    perSkill: Object.fromEntries(Object.entries(perSkill).map(([name, t]) => [name, shown(t)])),
+    neverRead: [...cells.values()].filter((c) => c.t.known > 0 && c.t.read === 0).map((c) => ({ expert: c.expert, skill: c.skill })),
+  };
+}
+
 const tokenMap = (m) => (m && typeof m === 'object' && !Array.isArray(m) ? Object.fromEntries(Object.entries(m).filter(([k, v]) => k && typeof v === 'number' && v >= 0)) : null);
 
 /**
  * One phase run. `row` holds what only the session saw (run id, agents, tokens, duration,
  * workarounds); `result` is the workflow's own result, read from its file, from which the experts,
- * skills, findings and cases are taken, so nothing about them is retyped.
+ * skills, findings and cases are taken, so nothing about them is retyped. `reads` is the transcript scan of the
+ * offers (experts.js scanReads): one { expert, stage, reads } for each offer.
  */
-function addRun(cwd, phase, row, rawResult) {
+function addRun(cwd, phase, row, rawResult, { reads = [] } = {}) {
   const result = rawResult === null || rawResult === undefined ? null : unwrapResult(rawResult);
   if (!PHASES.includes(phase)) throw new Error(`unknown phase "${phase}" (expected ${PHASES.join(', ')})`);
   if (!row || typeof row !== 'object') throw new Error('the row must be a JSON object');
@@ -138,18 +195,26 @@ function addRun(cwd, phase, row, rawResult) {
     const found = Array.isArray(lane.findings) ? lane.findings : [];
     const byBasis = { skill: 0, reference: 0, general: 0, missing: 0 };
     const cited = {};
+    const loaded = lane.skillsLoaded || {};
+    const { checkBasis } = require('./experts.js');
     for (const f of found) {
       byBasis[basisKind(f)] += 1;
       const s = basisSkill(f);
-      if (s) (cited[f.expert] = cited[f.expert] || new Set()).add(s);
+      // Cited only when the basis passes its check, with the quote found in the skill on disk.
+      if (s && (f.basisCheck || checkBasis(f, loaded[f.expert] || [])) === 'ok') (cited[f.expert] = cited[f.expert] || new Set()).add(s);
     }
-    const loaded = lane.skillsLoaded || {};
+    const stage = lane.stage || 'review';
+    const scanned = Object.fromEntries(Object.keys(loaded).flatMap((n) => {
+      const hit = reads.find((x) => x.expert === n && x.stage === stage);
+      return hit ? [[n, hit.reads && Object.fromEntries((loaded[n] || []).map((s) => [s, Number(hit.reads[s]) || 0]))]] : [];
+    }));
     entry.review = {
       findings: found.length,
       byBasis,
       uncited: Object.fromEntries(Object.entries(loaded).map(([n, list]) => [n, (list || []).filter((s) => !(cited[n] && cited[n].has(s)))])),
       concerns: Array.isArray(lane.concerns) ? lane.concerns.length : 0,
       core: Array.isArray(result && result.findings) ? result.findings.filter((f) => !(lane.ran || []).includes(f.lens)).length : 0,
+      ...(Object.keys(scanned).length ? { reads: scanned } : {}),
       ...(lane.delta ? { delta: { files: (lane.delta.files || []).length, chain: lane.delta.chain || 1 } } : {}),
     };
   }
@@ -263,6 +328,27 @@ function settleCatch(cwd, id, status, text) {
   return append(cwd, { kind: 'settle', at: new Date().toISOString(), ref: id, status, text: String(text).trim() });
 }
 
+/** The report's offered, read and cited: pointer-era review rows measured, the paste-era rows listed apart. */
+function skillReadsOf(reviews) {
+  const offersOf = (r) => Object.entries(r.skillsLoaded || {}).map(([expert, skills]) => {
+    const list = skills || [];
+    const uncited = (r.review.uncited && r.review.uncited[expert]) || [];
+    return { expert, skills: list, reads: (r.review.reads && r.review.reads[expert]) || null, cited: new Set(list.filter((s) => !uncited.includes(s))) };
+  });
+  const old = reviews.filter((r) => isPasteEra(r.pluginVersion));
+  const era = new Map();
+  for (const o of old.flatMap(offersOf)) {
+    for (const skill of o.skills) {
+      const key = `${o.expert}\0${skill}`;
+      const e = era.get(key) || { expert: o.expert, skill, offered: 0, cited: 0 };
+      era.set(key, e);
+      e.offered += 1;
+      if (o.cited.has(skill)) e.cited += 1;
+    }
+  }
+  return { ...measure(reviews.filter((r) => !isPasteEra(r.pluginVersion)).flatMap(offersOf)), pasteEra: { runs: old.length, skills: [...era.values()] } };
+}
+
 /** Everything the ledger can say, added up in code. Nothing is estimated. */
 function report(cwd) {
   const all = readAll(cwd);
@@ -343,6 +429,7 @@ function report(cwd) {
     perExpert,
     catches: { total: catches.length, byStage, byOrigin, expertsUnique: { total: unique.length, confirmed: unique.filter((c) => c.status === 'confirmed').length, refuted: unique.filter((c) => c.status === 'refuted').length, precision }, list: catches },
     review: { runs: reviews.length, findings, byBasis: basis, skillShare: findings ? Math.round((basis.skill / findings) * 100) / 100 : null, neverCited },
+    skillReads: skillReadsOf(reviews),
     workarounds: runs.flatMap((r) => (r.workarounds || []).map((w) => ({ phase: r.phase, runId: r.runId, what: w }))),
   };
 }
@@ -362,12 +449,21 @@ function cli(argv, cwd, out, fail) {
   const readJson = (p) => readJsonFile(cwd, p);
   if (sub === 'add') {
     if (!o.phase || !o.row) fail('ledger add needs --phase <phase> --row <row.json> [--result <workflow result.json>]');
-    return out(addRun(cwd, o.phase, readJson(o.row), o.result ? readJson(o.result) : null));
+    const result = o.result ? unwrapResult(readJson(o.result)) : null;
+    return out(addRun(cwd, o.phase, readJson(o.row), result, { reads: laneReads(cwd, o.phase, result) }));
   }
   if (sub === 'catch') return out(addCatch(cwd, { what: o.what, by: o.by, stage: o.stage, unique: o.unique || 'unknown', confirmed: o.confirmed || '' }));
   if (sub === 'confirm' || sub === 'refute') return out(settleCatch(cwd, o.id, sub === 'confirm' ? 'confirmed' : 'refuted', o.text));
   if (sub === 'report') return out(report(cwd));
   return fail(`ledger: unknown subcommand ${sub || '(none)'} (expected add, catch, confirm, refute, report)`);
+}
+
+/** The transcript scan of the skills a review or experts result offered, from this project's own transcripts. */
+function laneReads(cwd, phase, result) {
+  const lane = (result && result.expertLane) || {};
+  if (!['review', 'experts'].includes(phase) || !lane.skillsLoaded) return [];
+  const experts = require('./experts.js');
+  return experts.scanReads(experts.transcriptRoot(cwd), Object.entries(lane.skillsLoaded).map(([expert, skills]) => ({ expert, stage: lane.stage || 'review', skills: skills || [] })));
 }
 
 /** A JSON file named on the command line, relative to `cwd`; a BOM is dropped. */
@@ -379,4 +475,4 @@ function readJsonFile(cwd, p) {
   }
 }
 
-module.exports = { basisKind, basisSkill, readJsonFile, PHASES, file, readAll, addRun, addCatch, settleCatch, report, unwrapResult, findingsAsCatches, cli };
+module.exports = { rate, isPasteEra, measure, basisKind, basisSkill, readJsonFile, PHASES, file, readAll, addRun, addCatch, settleCatch, report, unwrapResult, findingsAsCatches, cli };

@@ -26,6 +26,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
@@ -38,7 +39,7 @@ const { rowOf } = require('../lib/holds.js');
 const { fullRunCovers, OVERRIDE_FILE } = require('../lib/coverage.js');
 const { blocking } = require('../lib/blocking.js');
 const { globToRegExp } = require('./cards.js');
-const { basisKind, basisSkill, readJsonFile } = require('./ledger.js');
+const { basisKind, basisSkill, readJsonFile, measure, isPasteEra } = require('./ledger.js');
 
 const PLUGIN_ROOT = path.join(__dirname, '..');
 const STAGES = ['plan', 'tests', 'review'];
@@ -1594,12 +1595,65 @@ function checkBasis(f, loaded, pluginRoot = PLUGIN_ROOT) {
 }
 
 
+// ---- which skill files an agent opened ----
+
+const slashed = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+const SKILL_NAME = '([a-z0-9][a-z0-9-]*)';
+
+/** The skill a file path names: its last part is `experts/skills/<name>/skill.md`, with either slash and in any case. */
+function skillOfPath(p) {
+  const m = new RegExp(`(?:^|/)experts/skills/${SKILL_NAME}/skill\\.md$`).exec(slashed(p));
+  return m ? m[1] : null;
+}
+
+/** This project's own transcripts: Claude Code's folder for the project under the user's `.claude/projects`. */
+const transcriptRoot = (cwd) => path.join(os.homedir(), '.claude', 'projects', require('./usage.js').projectFolder(cwd));
+
+/**
+ * For each offer { expert, stage, skills }, the Reads of its skill files in the transcript of the agent that was
+ * offered them: { expert, stage, reads: { <skill>: count } }, or `reads: null` when no transcript is linked. The root is
+ * a parameter. A transcript is linked by its agent type (the `.meta.json` beside it) and by the skill files its
+ * prompt names, which must be the offered ones; a transcript links to one offer only. Only offered skills are counted,
+ * and a file path is compared as text, never opened.
+ */
+function scanReads(root, offers) {
+  const audit = require('./audit.js');
+  const { taskText } = require('./usage.js');
+  const agents = audit.jsonlFiles(root).flatMap((file) => {
+    const meta = readJson(file.replace(/\.jsonl$/, '.meta.json'));
+    if (!meta || !meta.agentType) return [];
+    const lines = audit.readLines(file).map((x) => x.j);
+    const firstReply = lines.findIndex((j) => j.type === 'assistant');
+    const prompts = lines.slice(0, firstReply < 0 ? lines.length : firstReply).filter((j) => j.type === 'user' && typeof (j.message && j.message.content) === 'string');
+    if (prompts.length === 0) return [];
+    const named = [...slashed(taskText(prompts[prompts.length - 1].message.content)).matchAll(new RegExp(`experts/skills/${SKILL_NAME}/skill\\.md`, 'g'))].map((m) => m[1]);
+    const reads = {};
+    for (const j of lines) {
+      for (const t of audit.toolUses(j)) {
+        const skill = t.name === 'Read' && t.input ? skillOfPath(t.input.file_path || '') : null;
+        if (skill) reads[skill] = (reads[skill] || 0) + 1;
+      }
+    }
+    return [{ type: String(meta.agentType).replace(/^.*:/, ''), named: new Set(named), reads, used: false }];
+  });
+  return offers.map((o) => {
+    const type = o.expert.startsWith('uw-') ? o.expert : `uw-expert-${o.expert}`;
+    const hit = agents.find((a) => !a.used && a.type === type && a.named.size === o.skills.length && o.skills.every((s) => a.named.has(s)));
+    if (hit) hit.used = true;
+    return { expert: o.expert, stage: o.stage, reads: hit ? Object.fromEntries(o.skills.map((s) => [s, hit.reads[s] || 0])) : null };
+  });
+}
+
 /**
  * Per expert, from the review records: the skills loaded, the findings by basis, the findings
  * each skill led to, the skills loaded and never cited, and every basis that failed its check.
+ * Also, for each expert and each skill, offered, read, cited and the rates (ledger.js measure). `reads` is the scan of
+ * the offers (scanReads); with `root` the transcripts there are scanned; with neither, read is unknown. The skills
+ * offered to the implementer, from the ledger's build rows, get a row beside the experts.
  */
-function attribution(cwd, pluginRoot = PLUGIN_ROOT) {
+function attribution(cwd, pluginRoot = PLUGIN_ROOT, { reads, root } = {}) {
   const experts = [];
+  const offers = [];
   for (const { name } of list(pluginRoot).experts) {
     const r = readJson(evidenceFile(cwd, 'review', name));
     if (!r) continue;
@@ -1621,8 +1675,27 @@ function attribution(cwd, pluginRoot = PLUGIN_ROOT) {
       if (e && Array.isArray(e.skills)) loadedAt[st] = e.skills;
     }
     experts.push({ expert: name, at: r.at, hash: r.hash, skillsLoaded: loaded, loadedAt, findings: findings.length, byBasis, bySkill, uncited: loaded.filter((s) => !bySkill[s]), problems });
+    offers.push({ expert: name, stage: 'review', skills: loaded, cited: new Set(loaded.filter((s) => bySkill[s] > 0)) });
   }
-  return { experts };
+  for (const row of require('./ledger.js').readAll(cwd)) {
+    const skills = row.kind === 'run' && row.phase === 'build' && !isPasteEra(row.pluginVersion) && row.skillsLoaded ? row.skillsLoaded.build : null;
+    if (Array.isArray(skills) && skills.length > 0) offers.push({ expert: 'uw-implementer', stage: 'build', skills, cited: new Set() });
+  }
+  const scanned = reads || (root ? scanReads(root, offers) : []);
+  const taken = new Set();
+  const measured = measure(offers.map((o) => {
+    const i = scanned.findIndex((x, k) => !taken.has(k) && x.expert === o.expert && x.stage === o.stage);
+    if (i >= 0) taken.add(i);
+    return { ...o, reads: i >= 0 ? scanned[i].reads : null };
+  }));
+  const measuredRow = (name) => ({
+    skills: Object.fromEntries(measured.skills.filter((m) => m.expert === name).map(({ expert, skill, ...counts }) => [skill, counts])),
+    ...measured.experts[name],
+    neverRead: measured.neverRead.filter((n) => n.expert === name).map((n) => n.skill),
+  });
+  const rows = experts.map((e) => ({ ...e, ...measuredRow(e.expert) }));
+  if (measured.experts['uw-implementer']) rows.push({ expert: 'uw-implementer', skillsLoaded: offers.filter((o) => o.expert === 'uw-implementer').flatMap((o) => o.skills), ...measuredRow('uw-implementer') });
+  return { experts: rows, perSkill: measured.perSkill };
 }
 
 /**
@@ -2424,7 +2497,7 @@ function main(argv) {
       return out({ findings: allFindings(o.cwd, fingerprint(o.cwd), names).filter((f) => blocking(f)) });
     }
     if (o.cmd === 'resolve') return out(resolve(o.cwd, o.id, o.reason, o.pluginRoot));
-    if (o.cmd === 'attribution') return out(attribution(o.cwd, o.pluginRoot));
+    if (o.cmd === 'attribution') return out(attribution(o.cwd, o.pluginRoot, { root: transcriptRoot(o.cwd) }));
     if (o.cmd === 'script') {
       if (!o.phase) fail('script needs --phase <plan|tests|build|review|harvest>');
       return out(stageScript(o.pluginRoot, o.cwd, o.phase, { argsFile: o.argsFile, files: o.files, merges: o.merges }));
@@ -2529,6 +2602,9 @@ module.exports = {
   allFindings,
   checkBasis,
   attribution,
+  skillOfPath,
+  scanReads,
+  transcriptRoot,
 };
 
 if (require.main === module) main(process.argv.slice(2));

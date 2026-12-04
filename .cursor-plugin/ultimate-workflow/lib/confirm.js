@@ -5,8 +5,6 @@
 //
 // `confirmed_settings.user` is what only a user confirms: the goals, the needs, the commands the run executes and the
 // open questions the user saw. Only the confirmation of the plan writes it; code never does.
-// `confirmed_settings.parts` is the plan as it was at its first tests confirmation after that, one hash for each section
-// and card, so that the report can list what changed.
 
 const crypto = require('node:crypto');
 const cardsLib = require('../experts/cards.js');
@@ -151,29 +149,6 @@ function userChanges(was, now) {
 
 const newQuestions = (planText, user) => openQuestions(planText).filter((q) => !((user && user.questions) || []).includes(hash(q)));
 
-/** One hash for each section and card of the plan, by name, the test plan left out. `lines` are those the confirmed hash keeps. */
-function partsOf(lines) {
-  const cardsAt = cardsLib.cardsRange(lines);
-  const text = {};
-  let card = '';
-  underHeadings(lines).forEach((r, i) => {
-    if (r.above.some((t) => TESTS_TITLE.test(t))) return;
-    let name = r.title ? `the section ${r.title}` : 'the opening text';
-    if (cardsAt && i >= cardsAt.start && i < cardsAt.end) {
-      const item = /^[-*]\s+([A-Za-z0-9][A-Za-z0-9._-]*):/.exec(r.line);
-      if (item) card = item[1];
-      if (card) name = `card ${card}`;
-    }
-    if (r.line.trim() !== '' && !HEADING.test(r.line)) text[name] = `${text[name] || ''}${r.line.trim()}\n`;
-  });
-  return Object.fromEntries(Object.entries(text).map(([k, v]) => [k, hash(v)]));
-}
-
-const partChanges = (was, now) =>
-  [...new Set([...Object.keys(was), ...Object.keys(now)])]
-    .filter((k) => was[k] !== now[k])
-    .map((k) => `${k} ${!(k in was) ? 'was added' : !(k in now) ? 'was removed' : 'changed'}`);
-
 /** The hash of the test plan, so that a changed test is checked again before code confirms it. */
 function testsHash(lines) {
   return hash(testLines(lines).map((l) => l.trim()).filter(Boolean).join('\n'));
@@ -182,4 +157,4 @@ function testsHash(lines) {
 /** `tier: light` in the front matter, written whole: any other value is larger work (rule 1). */
 const isLight = (planText) => (stateLib.parseFrontMatter(planText).data || {}).tier === 'light';
 
-module.exports = { hash, lineHashes, testLines, packed, unpacked, approvedLines, isSmall, userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, partsOf, partChanges, testsHash, isLight };
+module.exports = { hash, lineHashes, testLines, packed, unpacked, approvedLines, isSmall, userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, testsHash, isLight };

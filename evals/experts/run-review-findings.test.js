@@ -84,6 +84,19 @@ test('a resume that builds one more card reviews again: the earlier review does 
   assert.ok(second.result.review.runFiles.includes('src/b.js'), JSON.stringify(second.result.review.runFiles));
 });
 
+test('the run report has no rule 8 note for a section edited and a card added after the confirmation', async () => {
+  const s = setup({ files: GREEN_FILES });
+  const first = await go(s);
+  assert.deepStrictEqual(first.result.counts, { committed: 1 }, first.result.summary);
+  // After the run, the plan changes: one more section, and a card added by the CLI.
+  const added = s.world.cli(['card-add', '--plan', 'PLAN-f.md', '--name', 'b', '--title', 'card b', '--paths', 'src/b.js, test/b2.test.js']);
+  assert.strictEqual(added.status, 0, said(added));
+  s.main.write('PLAN-f.md', s.main.read('PLAN-f.md').replace('## Cards\n', '## Notes\n\nA sentence added after the confirmation.\n\n## Cards\n'));
+  const report = finishedReport(s);
+  assert.doesNotMatch(report, /Plan changed after your confirmation/, report);
+  assert.doesNotMatch(report, /the section |card b|cards? added/i, report);
+});
+
 // ---- the fixes of the review ----
 
 test('in a group, only the findings that the fix lists as resolved are fixed', async () => {

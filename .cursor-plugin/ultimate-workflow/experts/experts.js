@@ -479,7 +479,6 @@ function settingsNow(text) {
   const data = stateLib.parseFrontMatter(text).data || {};
   const out = {};
   for (const k of SETTING_KEYS) out[k] = sha8(data[k]);
-  out.cards = cardsNow(text);
   // The setup command, the check command and the commands of each other repository are recorded only when the plan has them.
   if (String(data.setup || '').trim()) out.setup = sha8(data.setup);
   if (String(data.check_command || '').trim()) out.check_command = sha8(data.check_command);
@@ -487,27 +486,6 @@ function settingsNow(text) {
   for (const k of Object.keys(data)) if (PER_REPO_KEY.test(k)) perRepo[k] = sha8(data[k]);
   if (Object.keys(perRepo).length > 0) out.perRepo = perRepo;
   return out;
-}
-
-/** Each plan card (not the ones a run adds) with a short hash of its paths and experts, so a later change can be named. */
-function cardsNow(text) {
-  const out = {};
-  for (const c of require('./cards.js').parseCards(text)) {
-    if (runRules.RUN_ADDED.test(c.name)) continue;
-    out[c.name] = sha8(`${(c.paths || []).join(',')}|${(c.experts || []).join(',')}`);
-  }
-  return out;
-}
-
-/** The cards added since the confirmation and the cards whose paths or experts changed. A plan with no card record names none. */
-function cardsChanged(text) {
-  const was = confirmedSettings(text);
-  if (!was || !was.cards || typeof was.cards !== 'object') return { added: [], changed: [] };
-  const now = cardsNow(text);
-  return {
-    added: Object.keys(now).filter((n) => !(n in was.cards)),
-    changed: Object.keys(now).filter((n) => n in was.cards && was.cards[n] !== now[n]),
-  };
 }
 
 /** Which recorded settings differ from now. A plan with no record (confirmed before this) names none. */
@@ -575,7 +553,7 @@ const readerIn = (cwd) => (rel) => {
  * Larger work needs the user's confirmation of the plan; a plan that says `tier: light` does not. The tests need a
  * confirmation and its hash. A plan that changed since is refused only for what is the user's (`userStanding`), or for
  * changed tests that fail the tests check. Otherwise the run answers `stale: true`, and code confirms it again; a commit
- * (`{ atCommit: true }`) answers `changedSince: true`, so the commit check can list what changed.
+ * (`{ atCommit: true }`) answers ok.
  */
 function checkConfirmed(text, { atCommit = false, readFile = () => null } = {}) {
   const data = stateLib.parseFrontMatter(text).data || {};
@@ -602,7 +580,7 @@ function checkConfirmed(text, { atCommit = false, readFile = () => null } = {}) 
     if (!tests.ok) return { ok: false, missing: 'tests', reason: `the plan changed after its tests were confirmed, and the tests check does not pass, so code cannot confirm them again: ${tests.reasons.join('; ')}` };
   }
   if (!atCommit) return { ok: true, hash: have, stale: true, settingsChanged: settingsChanged(text) };
-  return { ok: true, hash: have, changedSince: true, settingsChanged: settingsChanged(text), cards: cardsChanged(text) };
+  return { ok: true, hash: have, settingsChanged: settingsChanged(text) };
 }
 
 /**
@@ -686,12 +664,12 @@ function setConfirmed(text, key, { byCode = false } = {}) {
   // the open questions and the settings. `setup:` and each `setup@<folder>:` run on the user's machine, so their hashes
   // are recorded only here.
   if (key === 'plan_confirmed') {
-    const record = { ...(was || {}), ...settingsNow(next), user: confirmLib.userNow(next, lines), parts: confirmLib.partsOf(lines), lines: confirmLib.packed(confirmLib.lineHashes(lines)) };
+    const record = { ...(was || {}), ...settingsNow(next), user: confirmLib.userNow(next, lines), lines: confirmLib.packed(confirmLib.lineHashes(lines)) };
     const now = settingsNow(next);
     if (!('setup' in now)) delete record.setup;
     if (!('check_command' in now)) delete record.check_command;
     if (!('perRepo' in now)) delete record.perRepo;
-    delete record.testsSeen;
+    for (const k of ['parts', 'cards', 'testsSeen']) delete record[k];
     return setFrontLine(next, 'confirmed_settings', recordLine(record));
   }
   // The test plan: what stood at this confirmation is what the run builds. The settings the hash leaves out are
@@ -719,9 +697,7 @@ function setConfirmed(text, key, { byCode = false } = {}) {
   }
   const tests = confirmLib.testsHash(lines);
   if (was && was.user) record.user = was.user;
-  record.parts = (byCode && was && was.parts) || confirmLib.partsOf(lines);
   record.tests = tests;
-  record.testsSeen = (byCode && was && was.testsSeen) || tests;
   // What approves a stop of a card: only what the user saw. Code adds none; the user's yes adds the Tests section.
   const seen = [...confirmLib.unpacked(was && was.lines), ...(byCode ? [] : confirmLib.lineHashes(confirmLib.testLines(lines)))];
   if (seen.length > 0) record.lines = confirmLib.packed(seen);
@@ -1955,15 +1931,6 @@ function handTests(cwd, command, planFile) {
   return { related: readRelatedRecord(cwd), ...(applies && record.failures.length > 0 ? { old: record.failures } : {}) };
 }
 
-/** The sections and cards that changed since the confirmation, by name, for the commit by hand (rule 8). */
-function changedParts(text) {
-  const record = confirmLib.recordOf(text);
-  const lines = confirmedLines(text);
-  if (!record || !record.parts) return [];
-  const tests = record.testsSeen && record.testsSeen !== confirmLib.testsHash(lines) ? ['the test plan changed'] : [];
-  return [...confirmLib.partChanges(record.parts, confirmLib.partsOf(lines)), ...tests];
-}
-
 /** The confirmation part: the confirmation still stands for the plan (feature work, the plan it was given). */
 function confirmationPart(cwd, planFile, options) {
   if (options.stage !== 'feature' || !planFile) return undefined;
@@ -1973,7 +1940,7 @@ function confirmationPart(cwd, planFile, options) {
     if (!c.ok) return { ok: false, missing: c.missing, reason: c.reason };
     // Rule 1: the commit shows that the agent judged the work small, and whether the user was asked.
     const light = confirmLib.isLight(text) ? { light: { asked: stateLib.parseFrontMatter(text).data.plan_confirmed === true } } : {};
-    return { ok: true, settingsChanged: c.settingsChanged || [], ...light, ...(c.changedSince ? { changedSince: true, cards: c.cards, parts: changedParts(text) } : {}) };
+    return { ok: true, settingsChanged: c.settingsChanged || [], ...light };
   } catch (err) {
     return { error: `the plan could not be read (${err.code || err.message})` };
   }
@@ -2547,7 +2514,6 @@ module.exports = {
   codeConfirm,
   setConfirmed,
   settingsChanged,
-  cardsChanged,
   rangeCheck,
   SETTING_KEYS,
   setFrontLine,

@@ -378,3 +378,10 @@ test('the hints of the reminders and of the commit check use EXPERTS_CLI', () =>
   const unconfirmed = gates.reminders(featureState({}), {});
   assert.ok(unconfirmed.some((l) => l.includes(`${gates.EXPERTS_CLI} present --confirm plan_confirmed`)), unconfirmed.join('\n'));
 });
+
+test('commitGate notices only the settings that changed: fields of the removed per-section and per-card comparison raise none', () => {
+  const confirmation = { ok: true, settingsChanged: ['test_command'], changedSince: true, parts: ['the section Goal'], cards: { added: ['9'], changed: ['1'] } };
+  const r = gates.commitGate(evidence({ confirmation }));
+  assert.equal(r.allow, true);
+  assert.deepStrictEqual(r.notices, ['test_command changed since the plan was confirmed']);
+});

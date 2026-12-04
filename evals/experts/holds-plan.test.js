@@ -602,29 +602,28 @@ test('rule 8: a changed test is confirmed again by code and the run goes on', ()
   world.start();
   assertCurrent(world);
   assert.deepStrictEqual(recordOf(world).user, record.user, 'what the user confirmed stays on record');
-  assert.ok(noteLines(reportNow(world), rowOf(8).user).some((l) => /the test plan changed/.test(l)));
+  assert.deepStrictEqual(noteLines(reportNow(world), rowOf(8).user), [], 'the report lists no test plan change');
 
   const broken = userConfirmed();
   change(broken, '- a gives two\n  proves: N1', '- a gives two');
   startRefused(broken, { missing: 'tests', reason: /cites no need or plan line/ });
 });
 
-test('rule 8: another plan change goes on and the report lists it', () => {
+test('rule 8: another plan change goes on and the report lists nothing of it', () => {
   const rows = {
-    'card paths': [(w) => change(w, 'paths: src/a.js, test/a.test.js', 'paths: src/a.js, src/b.js, test/a.test.js'), /card a\b/],
-    'card prose': [(w) => change(w, '- a: the value', '- a: the value, in one file'), /card a\b/],
-    'a new card': [(w) => { change(w, '- v: the proof', '- c: more\n  paths: src/c.js\n- v: the proof'); change(w, 'tasks: a\n', 'tasks: a, c\n'); }, /card c\b/],
-    'a Decisions line': [(w) => change(w, '## Cards', '## Decisions\n\n- keep the file small\n\n## Cards'), /Decisions/],
+    'card paths': [(w) => change(w, 'paths: src/a.js, test/a.test.js', 'paths: src/a.js, src/b.js, test/a.test.js')],
+    'card prose': [(w) => change(w, '- a: the value', '- a: the value, in one file')],
+    'a new card': [(w) => { change(w, '- v: the proof', '- c: more\n  paths: src/c.js\n- v: the proof'); change(w, 'tasks: a\n', 'tasks: a, c\n'); }],
+    'a Decisions line': [(w) => change(w, '## Cards', '## Decisions\n\n- keep the file small\n\n## Cards')],
   };
-  for (const [name, [edit, wanted]] of Object.entries(rows)) {
+  for (const [name, [edit]] of Object.entries(rows)) {
     const world = userConfirmed();
     assert.deepStrictEqual(noteLines(reportNow(world), rowOf(8).user), [], 'an unchanged plan lists nothing');
     edit(world);
     world.start();
     assertCurrent(world);
     const report = reportNow(world);
-    const lines = noteLines(report, rowOf(8).user);
-    assert.ok(lines.some((l) => wanted.test(l)), `${name}: ${report}`);
+    assert.deepStrictEqual(noteLines(report, rowOf(8).user), [], `${name}: ${report}`);
   }
 });
 

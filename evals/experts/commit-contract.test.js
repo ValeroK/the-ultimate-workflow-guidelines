@@ -585,24 +585,24 @@ test('contract confirmation: each unconfirmed state is refused with the fix for 
 
 const PLAN_CHANGED = /the plan changed after it was confirmed, and no new confirmation is needed/;
 
-test('contract confirmation: plan text that is not the user\'s changed after confirmation is allowed, and the change is listed (rule 8)', () => {
+test('contract confirmation: plan text that is not the user\'s changed after confirmation is allowed, and no changed-since notice is raised (rule 8)', () => {
   const dir = project({ plan: userConfirmed(), stamp: false });
   checked(dir);
   assert.strictEqual(hook(dir, COMMIT).decision, 'allow');
   rewritePlan(dir, (t) => t.replace('- 2: docs', '- 2: the docs')); // fact: one line of a card
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), PLAN_CHANGED);
-  assert.match(contextOf(r), /card 2 changed/);
+  assert.doesNotMatch(contextOf(r), PLAN_CHANGED);
+  assert.doesNotMatch(contextOf(r), /card 2 changed/);
 });
 
-test('contract confirmation: a card added to the plan after confirmation is allowed and listed (rule 8)', () => {
+test('contract confirmation: a card added to the plan after confirmation is allowed and raises no notice (rule 8)', () => {
   const dir = project({ plan: userConfirmed(), stamp: false });
   checked(dir);
   rewritePlan(dir, (t) => t.replace('- 2: docs', '- 3: sneaky\n  paths: src/**\n- 2: docs')); // fact: a card an agent added
   const r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), PLAN_CHANGED);
+  assert.doesNotMatch(contextOf(r), PLAN_CHANGED);
 });
 
 test('contract confirmation: a run-added card (findings, fixup) does not move the hash', () => {
@@ -642,7 +642,7 @@ test('contract confirmation: a Known failures section does not move the hash, an
   rewritePlan(after, (t) => t.replace('- 1: adder', '- 1: adder changed')); // fact: a line in the next ## section
   const changed = hook(after, COMMIT);
   assert.strictEqual(changed.decision, 'allow');
-  assert.match(contextOf(changed), PLAN_CHANGED, 'text after the section moves the hash; text inside it does not');
+  assert.doesNotMatch(contextOf(changed), PLAN_CHANGED, 'text after the section moves the hash, and no notice follows');
   assert.doesNotMatch(contextOf(hook(inside, COMMIT)), PLAN_CHANGED);
 });
 
@@ -980,33 +980,48 @@ test('contract tests: a plan with an empty or missing test_command refuses the r
   assert.strictEqual(hook(docs, COMMIT).decision, 'allow');
 });
 
-test('contract confirmation: the notice names the cards added after the confirmation and the cards whose experts or paths changed', () => {
+test('contract confirmation: a card added after the confirmation, or one whose paths changed, raises no notice', () => {
   const dir = project({ plan: userConfirmed(), stamp: false });
   checked(dir);
   rewritePlan(dir, (t) => t.replace('- 2: docs', '- 3: sneaky\n  paths: src/**\n- 2: docs')); // fact: a card an agent added
   let r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), /cards added after the confirmation: 3/);
+  assert.doesNotMatch(contextOf(r), /cards added|cards whose|plan changed after/);
   rewritePlan(dir, (t) => t.replace('  paths: src/add.js\n', '  paths: src/add.js, src/other.js\n')); // fact: card 1's paths
   r = hook(dir, COMMIT);
   assert.strictEqual(r.decision, 'allow', r.stdout);
-  assert.match(contextOf(r), /cards whose experts or paths changed: 1/);
-  // A run-added card (findings, fixup) is outside the hash and is never named.
-  const quiet = project({ plan: userConfirmed(), stamp: false });
-  checked(quiet);
-  // The plan text also changes, so the hash differs and the card comparison really runs.
-  rewritePlan(quiet, (t) => t.replace('- 2: docs', '- findings: x\n  paths: src/add.js\n- 2: docs').replace('## Cards', '## Notes\n\nOne more sentence.\n\n## Cards'));
-  const q = contextOf(hook(quiet, COMMIT));
-  assert.match(q, PLAN_CHANGED, 'the comparison ran');
-  assert.doesNotMatch(q, /cards added|findings/);
+  assert.doesNotMatch(contextOf(r), /cards added|cards whose|plan changed after/);
 });
 
-test('contract confirmation: cardsChanged names a card whose experts changed, one added, and nothing for a plan with no card record', () => {
-  const confirmed = userConfirmed(PLAN.replace('  paths: src/add.js\n', '  paths: src/add.js\n  experts: [quality]\n'));
-  assert.deepStrictEqual(expertsLib.cardsChanged(confirmed), { added: [], changed: [] });
-  const narrowed = confirmed.replace('experts: [quality]', 'experts: [security]');
-  assert.deepStrictEqual(expertsLib.cardsChanged(narrowed), { added: [], changed: ['1'] });
-  assert.deepStrictEqual(expertsLib.cardsChanged(confirmed.replace('- 2: docs', '- 3: new\n  paths: x/**\n- 2: docs')).added, ['3']);
-  const noRecord = confirmed.replace(/^confirmed_settings:.*$/m, '');
-  assert.deepStrictEqual(expertsLib.cardsChanged(noRecord.replace('experts: [quality]', 'experts: [security]')), { added: [], changed: [] });
+const RUN4= fs.readFileSync(path.join(__dirname, 'fixtures', 'real-plans', 'run4-PLAN-light-runs-with-cards.md'), 'utf8');
+const recordIn = (text) => JSON.parse(/^confirmed_settings:\s*(.*)$/m.exec(text)[1]);
+
+test('contract confirmation: every confirmation path drops parts, cards and testsSeen, and keeps the user record, tests, lines and the command hashes', () => {
+  const old = recordIn(RUN4);
+  for (const k of ['parts', 'cards', 'testsSeen']) assert.ok(k in old, `the real plan still holds ${k}`);
+  for (const [label, key, options] of [['plan_confirmed', 'plan_confirmed', undefined], ['tests_confirmed', 'tests_confirmed', undefined], ['tests_confirmed by code', 'tests_confirmed', { byCode: true }]]) {
+    const now = recordIn(expertsLib.setConfirmed(RUN4, key, options));
+    for (const k of ['parts', 'cards', 'testsSeen']) assert.ok(!(k in now), `${label}: ${k} is gone`);
+    for (const k of ['user', 'tests', 'lines']) assert.ok(k in now, `${label}: ${k} stays`);
+    for (const k of ['test_command', 'volatile_paths', 'known_failures', 'full_suite_paths']) assert.strictEqual(now[k], old[k], `${label}: ${k}`);
+    if (options && options.byCode) {
+      assert.deepStrictEqual(now.user, old.user);
+      assert.strictEqual(now.lines, old.lines);
+      for (const k of ['setup', 'volatile_paths', 'check_command']) assert.strictEqual(now[k], old[k], `${label}: ${k}`);
+    }
+  }
+});
+
+test('contract confirmation: the six real plans still read, give ok true, and carry no changedSince, cards or parts field', () => {
+  const dir = path.join(__dirname, 'fixtures', 'real-plans');
+  const files = fs.readdirSync(dir);
+  assert.strictEqual(files.length, 6);
+  for (const f of files) {
+    const text = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const atCommit of [false, true]) {
+      const c = expertsLib.checkConfirmed(text, { atCommit });
+      assert.strictEqual(c.ok, true, `${f} atCommit ${atCommit}: ${JSON.stringify(c)}`);
+      for (const k of ['changedSince', 'cards', 'parts']) assert.ok(!(k in c), `${f} atCommit ${atCommit}: no ${k}`);
+    }
+  }
 });

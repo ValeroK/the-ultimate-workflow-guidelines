@@ -114,6 +114,19 @@ test('links the run by its prompt: genai at plan links, genai at review and secu
   assert.strictEqual(ex.scanReads(root, genaiPlan(['go-craft']))[0].reads, null, 'another skill than the prompt names');
 });
 
+test('the stage of a label: /review and /experts label an expert by its name alone, which is review', () => {
+  const review = (skills = [SKILL]) => [{ expert: 'genai', stage: 'review', skills }];
+  for (const description of ['genai', 'review:genai']) {
+    const root = tmpDirs.make('uw-stage-');
+    plant(root, 'a', recorded(), description);
+    assert.deepStrictEqual(ex.scanReads(root, review())[0].reads, { [SKILL]: 0 }, description);
+    assert.strictEqual(ex.scanReads(root, genaiPlan())[0].reads, null, `${description} is not a plan`);
+  }
+  const tests = tmpDirs.make('uw-stage-');
+  plant(tests, 'a', recorded(), 'tests:genai');
+  assert.strictEqual(ex.scanReads(tests, review())[0].reads, null, 'a tests transcript is not a review');
+});
+
 test('no false read: the skill path in the Grep results and the Reads of other files are not counted', () => {
   assert.ok(fs.readFileSync(TRANSCRIPT, 'utf8').includes(`experts/skills/${SKILL}/skill.md`), 'the recorded Grep results show the skill path');
   const root = tmpDirs.make('uw-false-');

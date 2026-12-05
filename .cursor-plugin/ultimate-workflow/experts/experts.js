@@ -1590,7 +1590,8 @@ const transcriptRoot = (cwd) => path.join(os.homedir(), '.claude', 'projects', r
 /**
  * For each offer { expert, stage, skills }, the Reads of its skill files in the transcript of the agent that was
  * offered them: { expert, stage, reads: { <skill>: 0 or 1 } }, or `reads: null` when no transcript is linked. The root
- * is a parameter. A transcript is linked by its agent type and stage (the `.meta.json` beside it) and by the skills
+ * is a parameter. A transcript is linked by its agent type and stage (the `.meta.json` beside it; a label with no
+ * stage before a colon is of a review by hand) and by the skills
  * its prompt names, in a `SKILLS for this ...` header or as skill file paths, which must be the offered ones; a
  * transcript links to one offer only, and an offer that two transcripts fit gets null. A skill is read when any Read
  * names its file, however many times. Only offered skills are counted, and a file path is compared as text, never
@@ -1616,7 +1617,11 @@ function scanReads(root, offers) {
         if (skill) read.add(skill);
       }
     }
-    return [{ type: String(meta.agentType).replace(/^.*:/, ''), stage: String(meta.description || '').split(':')[0], named: new Set(named), read, used: false }];
+    // The label's stage: `plan:genai` is plan. An expert labelled with its name alone (`genai`) is of /review or
+    // /experts, whose labels carry no stage.
+    const label = String(meta.description || '');
+    const stage = label.includes(':') ? label.split(':')[0] : 'review';
+    return [{ type: String(meta.agentType).replace(/^.*:/, ''), stage, named: new Set(named), read, used: false }];
   });
   return offers.map((o) => {
     const type = o.expert.startsWith('uw-') ? o.expert : `uw-expert-${o.expert}`;

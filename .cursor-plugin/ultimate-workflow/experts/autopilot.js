@@ -423,7 +423,7 @@ function parkName(name, feature, card) {
 /** Whether the commit of a branch is a park of this card. The name alone does not say it: card `a-2` and the second park of `a` share one. */
 function isParkOf(dir, branch, card) {
   const subject = git(dir, ['log', '-1', '--format=%s', `refs/heads/${branch}`, '--']).stdout;
-  return [`parked: card ${card} (`, `needs decision: card ${card} (`].some((start) => subject.startsWith(start));
+  return [`parked: card ${card} (`, `needs decision: card ${card} (`, `stopped: card ${card} (`].some((start) => subject.startsWith(start));
 }
 
 /**
@@ -1454,7 +1454,11 @@ function writeRunStatus(cwd, plan, { branch, harvest, report, date }) {
  * the branch and the reason. The plan and the run folder are kept as they are. A branch, not a
  * stash: a stash is one positional stack, leaves new files out without -u, and is tied to no branch.
  */
-function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', needsDecision = false }) {
+// `stop`: a stop for the user that holds no decision (rule 11 ended the loop, or git failed). The card shows as
+// needs-decision, but nothing is written to its `decision:` field, so `--resume` brings its work back and runs it again
+// instead of a rerun that avoids the stop's text. Card v3 of the host-practice run was told its diagnosed fix was a
+// decision the user had refused.
+function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', needsDecision = false, stop = false }) {
   if (!plan) throw new Error('park needs --plan');
   holdFolder(cwd, { feature });
   const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
@@ -1486,10 +1490,10 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   logFiles(cwd, feature, card.name, 'at the park', { deleted: lists('artifacts') });
   // The commit of each other repository is made first, so that the main one can record it: unpark brings back exactly
   // those. Their branches are made at the end.
-  const made = new Map(parking.map((r) => [r.name, commitOf(r.dir, `${needsDecision ? 'needs decision' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`, r.sorted.keep)]));
+  const made = new Map(parking.map((r) => [r.name, commitOf(r.dir, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`, r.sorted.keep)]));
   const recorded = `Parked-repos: ${[...made.keys()].join(', ') || 'none'}${made.size ? `\nParked-commits: ${[...made].map(([n, c]) => `${n}=${c}`).join(', ')}` : ''}`;
   // The last lines record which other repositories hold work of this park.
-  const commit = commitOf(home.dir, `${needsDecision ? 'needs decision' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(home.dir, path.resolve(cwd, plan)))}\n${recorded}`, sorted.keep);
+  const commit = commitOf(home.dir, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(home.dir, path.resolve(cwd, plan)))}\n${recorded}`, sorted.keep);
   git(home.dir, ['branch', branch, commit]);
   putBack(home.dir, sorted.keep);
   fs.writeFileSync(path.join(dir, 'parked.md'), `# Parked: card ${card.name} (${card.title})\n\nBranch: ${branch} (commit ${commit.slice(0, 12)}, on ${head.slice(0, 12)})\n\n${why}\n`);
@@ -1498,7 +1502,7 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   const short = runRules.shortReason(why, `whole text: ${rel(cwd, path.join(dir, 'parked.md'))}`);
   writePlanField(cwd, plan, card.name, 'parked', `${branch}; ${short}`);
   // A card held for a major decision the plan does not state says so, and the plan holds the decision.
-  setStatus(cwd, plan, card.name, `${needsDecision ? 'needs-decision' : 'parked'} ${branch}; ${short}`);
+  setStatus(cwd, plan, card.name, `${needsDecision || stop ? 'needs-decision' : 'parked'} ${branch}; ${short}`);
   // The decision in full (up to 4000 characters): --accept copies it into the plan's Decisions, so a short cut would accept half a sentence.
   if (needsDecision) {
     // The decision itself, which --accept copies into the plan: never the instructions around it.
@@ -1507,7 +1511,7 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
     writePlanField(cwd, plan, card.name, 'decision', (within ? within[1] : flat.replace(/^needs a decision the plan does not state:\s*/i, '')).slice(0, 4000));
   }
   // The run branch gets the plan's new state as its own commit, so the plan there matches git.
-  const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} ${needsDecision ? 'needs a decision' : 'parked'}, work on ${branch}`);
+  const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} ${needsDecision ? 'needs a decision' : stop ? 'stopped' : 'parked'}, work on ${branch}`);
   // The card's work in each other repository of the plan is parked there, on the branch of the same name.
   const elsewhere = [];
   for (const r of elsewhereWork) {
@@ -3172,7 +3176,12 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
         if (outside.length > 0) writePlanField(cwd, plan, (held && held.name) || resume.card, 'accepted', outside.sort().join(', '));
       }
       // The card as the plan names it: run.js compares the name as it is, and the card still has its `parked:` line.
-      resume = runRules.resumeObject({ flag: { ...resume, card: back.card }, held, back, feature });
+      // Why the card stopped, from its park, as background for the run that continues it.
+      let lastStop = '';
+      try {
+        lastStop = fs.readFileSync(path.join(cardDir(cwd, feature, back.card), 'park-reason.txt'), 'utf8').trim();
+      } catch {}
+      resume = runRules.resumeObject({ flag: { ...resume, card: back.card }, held, back, feature, lastStop });
     }
   }
   // A plan that changed in nothing the user must confirm is confirmed again by code (rule 8). It is written here, after
@@ -3836,13 +3845,13 @@ function ensureIgnored(cwd) {
 }
 
 // Options that stand alone; every other option takes the next argument as its value.
-const FLAGS = new Set(['--resume', '--adhoc', '--accept', '--take-over', '--full-at-end', '--retried', '--needs-decision', '--noted', '--compact', '--record', '--review', '--harvest', '--full', '--unresolved', '--once']);
+const FLAGS = new Set(['--stop', '--resume', '--adhoc', '--accept', '--take-over', '--full-at-end', '--retried', '--needs-decision', '--noted', '--compact', '--record', '--review', '--harvest', '--full', '--unresolved', '--once']);
 
 // One entry for each command: what it runs from the options `o` (`claimed`: the --claimed list). The answer is one JSON line.
 const commands = {
   pack: (cwd, o) => pack(cwd, { plan: o.plan, card: o.card, feature: o.feature, resume: Boolean(o.resume), adhoc: Boolean(o.adhoc) }),
   handoff: (cwd, o, claimed) => handoff(cwd, { card: o.card, feature: o.feature, range: o.range, claimed }),
-  park: (cwd, o) => park(cwd, { plan: o.plan, card: o.card, feature: o.feature, reasonFile: o['reason-file'] || '', reason: o.reason || '', needsDecision: Boolean(o['needs-decision']) }),
+  park: (cwd, o) => park(cwd, { plan: o.plan, card: o.card, feature: o.feature, reasonFile: o['reason-file'] || '', reason: o.reason || '', needsDecision: Boolean(o['needs-decision']), stop: Boolean(o.stop) }),
   unpark: (cwd, o) => unpark(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'drop-card': (cwd, o) => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),

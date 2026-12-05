@@ -267,6 +267,17 @@ test('--resume without --accept runs the held card again from its tests, told to
   assert.match(tests.prompt, /did not accept it: added dependency left-pad\. Stay within the plan/);
 });
 
+test('a resume of a stopped card gives its stop as background, never as a decision to avoid', async () => {
+  // Card v3 of the host-practice run refused its diagnosed fix, read as "the decision the user did not accept".
+  const calls = [];
+  const base = responder();
+  const r = async (c) => { calls.push(c); return base(c); };
+  await run(baseArgs([card('1')], { resume: { card: '1', reason: 'resumed by the user', testFiles: [], lastStop: 'not green: apply the suggested fix in src/x.js' } }), r);
+  const asked = calls.filter((c) => /^1:/.test(c.label)).map((c) => c.prompt).join('\n');
+  assert.match(asked, /The last attempt stopped for this reason\. It is background from the run, not a limit and not a decision the user refused: not green: apply the suggested fix in src\/x\.js/);
+  assert.doesNotMatch(asked, /did not accept it/);
+});
+
 test('a held card run again within the plan that commits says its held branch is superseded', async () => {
   const { result } = await run(baseArgs([card('1')], { resume: { card: '1', rerun: true, reason: 'r', avoid: 'PORT', heldBranch: 'uw/parked/f/1' } }), responder());
   assert.equal(result.cards[0].status, 'committed');
@@ -405,6 +416,24 @@ test('a refused commit whose output is not a JSON line still gives its text as t
   const got = result.cards.find((c) => c.card === '1');
   assert.equal(got.status, 'parked');
   assert.match(got.reason, /commit was refused: card-commit printed no JSON line; it printed: Gate G7: no passing full test suite run covers these changes/);
+});
+
+test('a commit that failed in git holds the card as a stop: --stop, a plain resume, no decision', async () => {
+  const r = responder();
+  const calls = [];
+  const said = async (c) => {
+    calls.push(c);
+    if (c.label !== '1:commit') return r(c);
+    return steps('fatal: unable to write new index file');
+  };
+  const { result } = await run(baseArgs([card('1')]), said);
+  const got = result.cards.find((c) => c.card === '1');
+  assert.equal(got.status, 'needs-decision');
+  assert.equal(got.action, '/ultimate-workflow:feature --resume 1');
+  const park = calls.find((c) => c.label === '1:park');
+  assert.ok(park, 'the card is parked');
+  assert.match(park.prompt, / park [^\n]*--stop/);
+  assert.doesNotMatch(park.prompt, /--needs-decision/);
 });
 
 test('the cards blocked behind one parked card each get a status line in the plan, and no notice', async () => {

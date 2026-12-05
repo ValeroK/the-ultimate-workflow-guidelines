@@ -74,14 +74,15 @@ function cardTokens(cardNames, agents) {
  * (`flag`: { all } or { card, reason, accept }), the card as the plan holds it (`held`: its decision and parked
  * fields), and what bringing its parked work back returned (`back.testFiles`). The flags carry no state; the card
  * fields in the plan and run.json are the only source of what is done, and parked.md is only the long text of a reason.
+ * `lastStop` is the reason of the park, given to a card that continues as background and never as a decision to avoid.
  */
-function resumeObject({ flag, held = null, back = null, feature = '' }) {
+function resumeObject({ flag, held = null, back = null, feature = '', lastStop = '' }) {
   if (!flag) return null;
   if (flag.all) return { all: true };
   if (held && held.decision && !flag.accept) {
     return { card: held.name, rerun: true, reason: flag.reason, avoid: held.decision, heldBranch: (held.parked && held.parked.branch) || `uw/parked/${feature}/${held.name}` };
   }
-  return { card: flag.card, reason: flag.reason, testFiles: (back && back.testFiles) || [], ...(back && back.verifyPassedFirst ? { verifyPassedFirst: back.verifyPassedFirst } : {}), ...(held && held.decision ? { accepted: held.decision } : {}) };
+  return { card: flag.card, reason: flag.reason, testFiles: (back && back.testFiles) || [], ...(back && back.verifyPassedFirst ? { verifyPassedFirst: back.verifyPassedFirst } : {}), ...(held && held.decision ? { accepted: held.decision } : {}), ...(lastStop ? { lastStop: String(lastStop).slice(0, 4000) } : {}) };
 }
 
 module.exports = { resumeObject, RUN_ADDED, REASON_KEEP, shortReason, CONFLICT_TAIL, conflictOf, cardTokens };

@@ -376,8 +376,9 @@ const SETTABLE = ['parked', 'committed', 'carried', 'depends', 'status', 'decisi
  *   | parked <branch>; <reason> | needs-decision <branch>; <decision> | blocked by <card>
  *   | dropped; <what was held>   (drop-card: no run builds the card, or a card that depends on it)
  * A run that dies inside a card leaves it at `running`, which `run-start --resume` reports.
- * `needs-decision` is a card held for a major decision the plan does not state; its `decision:`
- * line says which, and its work is on the branch.
+ * `needs-decision` is a card held for the user, with its work on the branch: for a major decision the plan does not
+ * state, its `decision:` line says which; for a stop with no decision (rule 11 ended its loop, a git step failed), it
+ * has no `decision:` line and `--resume` brings its work back.
  */
 const STATUS = /^(pending|running(?: \(resumed\))?|resumed|committed(?: [0-9a-f]{7,40})?|fixed-in-round(?: [0-9a-f]{7,40})?|parked \S+(?:; .*)?|needs-decision \S+(?:; .*)?|blocked by [A-Za-z0-9][A-Za-z0-9._-]*|dropped(?:; .*)?|verified)$/;
 function checkStatus(value) {

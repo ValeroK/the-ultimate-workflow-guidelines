@@ -87,4 +87,8 @@ test('a card whose attempts change nothing parks after its second round, with th
   assert.ok(done.labels().includes('a:attempt-2') && !done.labels().includes('a:attempt-3'), done.labels().join(' '));
   assert.strictEqual(entryOf(done, 'a').status, 'needs-decision', done.result.summary);
   assert.match(entryOf(done, 'a').reason, /round 2 changed no file, and the same tests failed as in the round before/);
+  // A loop stop holds no decision: the report names a plain resume, and the card has no decision line to avoid or accept.
+  assert.strictEqual(entryOf(done, 'a').action, '/ultimate-workflow:feature --resume a');
+  const cardsLib = require(path.join(h.PLUGIN, 'experts', 'cards.js'));
+  assert.strictEqual(cardsLib.findCard(world.main.read(world.planFile), 'a').decision, undefined);
 });

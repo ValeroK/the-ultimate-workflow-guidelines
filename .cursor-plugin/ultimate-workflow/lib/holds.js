@@ -35,7 +35,7 @@ const ROWS = [
   row(18, 'note', null, 'New environment variable, check before release', 'A new environment variable is a note for the user to check before the release.'),
   row(19, 'stop', null, 'External host in the code', 'A new external host that the plan does not name stops the card.'),
   row(20, 'stop', null, 'Deleted or renamed protected file', 'A deletion or rename stops the card only for a migration or a sensitive file that no plan line asks to remove.'),
-  row(21, 'stop', null, 'Choice of the agent that the plan does not state', 'A choice that you mark major stops the card. You can mark any choice. Mark a major change of the behaviour, the flow or the goals as major, also when a dispute about a test led to it. A choice only about a test is not major.'),
+  row(21, 'stop', null, 'Choice of the agent that the plan does not state', 'A choice that you mark major stops the card. You can mark any choice. Mark a major change of the behaviour, the flow or the goals as major, also when a dispute about a test led to it. A choice only about a test is not major. List again each choice of an earlier round that your work still holds.'),
   row('function', 'note', null, 'Function or exported name change', 'A changed exported or public name that the work needs is not major: the plan is a high-level view and does not list every change.'),
   row(22, 'stop', null, 'Two cards in a row failed for the same cause', 'Two cards in a row with the same real cause stop the run.'),
   row(23, 'stop', null, 'Card waiting for another card', 'A card waits for the cards that it depends on.'),

@@ -520,9 +520,12 @@ ${envRule(1)}`,
   let failedApproach = ''
   let analysis = null
   const rootCauses = []
-  // Rule 21: the choices of every round. A later round builds on the work of an earlier one and does not declare its
-  // choices again, so a major one of a red round still stops the card.
-  const choices = []
+  // Rule 21: the choices of the work as the last round leaves it. Each round is shown the choices declared before it
+  // and lists again the ones its work still holds, so a major one of a red round still stops the card while the work
+  // holds it, and one a later round undid does not. In the host-practice run, card v3's round 1 declared "did not edit
+  // scanReads" as major and round 2 edited it and went green: the card was parked for a choice it no longer held.
+  // Changes that code finds in the diff (a dependency, a schema, a removal...) are judged from the diff whatever is declared.
+  let choices = []
   const history = []
   if (allPinned) log(`The tests that pass before the code are pinned: ${passing.join(', ')}`)
   // The round in which a note for wiring was written: that round's green answer is asked with --noted.
@@ -598,7 +601,7 @@ ${envRule(round)}
 
 Smallest change that works. Nothing beyond the plan. Do not improve adjacent code, reformat untouched lines, or rename anything not in scope -- every changed line must trace to a plan item.${o.pluginDir ? ` The folder of the plugin that runs this build, \`${o.pluginDir}\`, is read-only: never create or edit a file in it. A file outside that folder is the project's, also when it is a copy of the plugin's code.` : ''}
 
-List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.
+List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.${choices.length ? `\n\nEarlier rounds declared these choices:\n${choices.map((d) => `- ${d && d.what} (${d && d.major === true ? 'major' : 'minor'})`).join('\n')}\nIn decisions, list each one that the work still holds, and any new one. Leave out one that the work no longer holds.` : ''}
 
 ${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}${agentFiles ? ` With the Write tool write the account of the n-th test of testDisputes (n counts from 1) to the file ${cardFile(`dispute-${round}-<n>.txt`)}: one line, the test, a colon, why.` : ''}
 
@@ -614,9 +617,13 @@ When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${R
     }
 
     last = attempt
+    const listed = []
     for (const d of Array.isArray(attempt.decisions) ? attempt.decisions : []) {
-      if (!choices.some((x) => JSON.stringify([x.what, x.major]) === JSON.stringify([d && d.what, d && d.major]))) choices.push(d)
+      if (!listed.some((x) => JSON.stringify([x.what, x.major]) === JSON.stringify([d && d.what, d && d.major]))) listed.push(d)
     }
+    // An answer with no decisions field says nothing about them, so the choices declared before stay; an empty list is
+    // the round saying its work holds none.
+    if (Array.isArray(attempt.decisions)) choices = listed
     // With verify.js, green means the full suite passed at the end, not only the related tests.
     const green = attempt.green === true && (!o.verify || o.fullAtEnd === true || attempt.fullSuiteGreen === true)
     history.push({ round, green, summary: attempt.summary, ...(attempt.green && !green ? { note: 'reported green without a passing full run' } : {}) })

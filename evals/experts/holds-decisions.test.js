@@ -795,8 +795,11 @@ test('rule 21: the build agents\' prompts and decisions schema give no note as a
   }
 });
 
-test('rule 13: a major behaviour change that comes from a test dispute stops the card', async () => {
-  const MAJOR = 'the value of a changes from 1 to 2 for every caller';
+/**
+ * Rule 13 with rule 21: round 1 makes a major choice and disputes the test; round 2 is green. `later` is the answer
+ * round 2 adds (its decisions). Returns the run and the prompt of round 2.
+ */
+async function majorThenGreen(MAJOR, later) {
   const world = project();
   let rounds = 0;
   const done = await world.run(world.start(), h.standardModels({
@@ -807,10 +810,10 @@ test('rule 13: a major behaviour change that comes from a test dispute stops the
           rounds += 1;
           return agent.edit({ 'src/a.js': source(rounds === 1 ? 3 : 2) });
         },
+        answer: later,
       },
     },
     override: (agent) => {
-      // The first round makes the major choice and disputes the test. The next round does not declare it again.
       if (agent.label === 'a:attempt-1') {
         agent.edit({ 'src/a.js': source(3) });
         rounds += 1;
@@ -820,10 +823,33 @@ test('rule 13: a major behaviour change that comes from a test dispute stops the
       return undefined;
     },
   }), { maxCalls: 60 });
-  const entry = done.result.cards.find((c) => c.card === 'a');
+  const second = done.calls.find((c) => c.label === 'a:attempt-2');
+  assert.ok(second, done.labels().join(' '));
+  return { world, done, entry: done.result.cards.find((c) => c.card === 'a'), second: second.prompt };
+}
+
+test('rule 13: a major behaviour change that comes from a test dispute stops the card while the work holds it', async () => {
+  const MAJOR = 'the value of a changes from 1 to 2 for every caller';
+  const { world, done, entry, second } = await majorThenGreen(MAJOR, { decisions: [{ what: MAJOR, major: true }] });
+  assert.match(second, /Earlier rounds declared these choices:\n- the value of a changes from 1 to 2 for every caller \(major\)/);
+  assert.match(second, /list each one that the work still holds, and any new one\. Leave out one that the work no longer holds/);
   assert.strictEqual(entry.status, 'needs-decision', done.result.summary);
   assert.ok(entry.reason.includes(MAJOR), entry.reason);
   assert.doesNotMatch(world.main.git('log', '--format=%s'), /^card a:/m);
+});
+
+test('rule 21: a major choice of a red round that the green round no longer holds does not stop the card', async () => {
+  // Card v3 of the host-practice run: round 1 declared "did not edit scanReads" as major, round 2 edited it and was green.
+  const { world, done, entry } = await majorThenGreen('did not edit the code the test proves', { decisions: [] });
+  assert.strictEqual(entry.status, 'committed', done.result.summary);
+  assert.match(world.main.git('log', '--format=%s'), /^card a:/m);
+});
+
+test('rule 21: a green round whose answer has no decisions field keeps the major choice declared before it', async () => {
+  const MAJOR = 'the value of a changes from 1 to 2 for every caller';
+  const { done, entry } = await majorThenGreen(MAJOR, {});
+  assert.strictEqual(entry.status, 'needs-decision', done.result.summary);
+  assert.ok(entry.reason.includes(MAJOR), entry.reason);
 });
 
 // ---- approval comes only from what the user confirmed ------------------------------------------

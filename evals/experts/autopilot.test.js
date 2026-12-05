@@ -1343,3 +1343,38 @@ test('card-commit --full-at-end with --claimed after it, as the run builds the c
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.deepStrictEqual(r.missingClaims, ['test/add.test.js'], 'the absolute path is read as the file it names (this card did not change it, so it is a missing claim)');
 });
+
+test('park --stop holds the card for the user with no decision; --resume brings its work back with the stop as background', () => {
+  // Card v3 of the host-practice run: rule 11 stopped its loop, and the resume told it the diagnosed fix was a refused decision.
+  const dir = repo();
+  json(cli(dir, 'run-branch', '--feature', 'calc'));
+  write(dir, 'src/add.js', 'module.exports = (a, b) => a - b;\n');
+  const why = '.ultimate-workflow/run/calc/cards/1/park-reason.txt';
+  write(dir, why, 'not green: failing tests that were seen before came back after the root-cause analysis\nWhat is wrong: the code. Apply the suggested fix directly: edit src/add.js\n');
+  const p = json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason-file', why, '--stop'));
+  assert.equal(p.ok, true, JSON.stringify(p));
+  const held = cards.findCard(read(dir, 'PLAN-calc.md'), '1');
+  assert.match(held.status, /^needs-decision uw\/parked\/calc\/1; not green/);
+  assert.equal(held.decision, undefined, 'a stop holds no decision');
+  assert.match(git(dir, 'log', '-1', '--format=%s', 'uw/parked/calc/1'), /^stopped: card 1/);
+  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1'));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(read(dir, 'src/add.js'), 'module.exports = (a, b) => a - b;\n', 'the held work is back');
+  const resume = JSON.parse(read(dir, '.ultimate-workflow/run/run.args.json')).resume;
+  assert.equal(resume.rerun, undefined);
+  assert.equal(resume.avoid, undefined);
+  assert.match(resume.lastStop, /Apply the suggested fix directly: edit src\/add\.js/);
+  assert.doesNotMatch(read(dir, 'PLAN-calc.md'), /Accepted during the run for card 1/);
+});
+
+test('--accept on a stopped card adds nothing to the plan\'s Decisions', () => {
+  const dir = repo();
+  json(cli(dir, 'run-branch', '--feature', 'calc'));
+  write(dir, 'src/add.js', 'module.exports = 0;\n');
+  json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason', 'not green: the loop stopped', '--stop'));
+  const before = read(dir, 'PLAN-calc.md').split('## Decisions')[1].split('\n## ')[0];
+  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1', '--accept'));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(read(dir, 'PLAN-calc.md').split('## Decisions')[1].split('\n## ')[0], before);
+  assert.equal(read(dir, 'src/add.js'), 'module.exports = 0;\n');
+});

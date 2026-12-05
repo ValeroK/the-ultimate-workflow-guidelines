@@ -317,6 +317,8 @@ async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureH
   // to a plain park that hides the decision.
   const rerunFailed = RESUME && RESUME.rerun && RESUME.card === card.name && extra.needsDecision !== true
   const needsDecision = extra.needsDecision === true || rerunFailed
+  // A stop for the user that holds no decision (rule 11, a failed git step): shown as needs-decision, resumed with its work.
+  const stopped = !needsDecision && extra.stop === true
   const avoided = String(RESUME && RESUME.avoid || '').replace(/^needs a decision the plan does not state:\s*/i, '').replace(/\s*\r?\n\s*/g, ' ').trim()
   const reason = rerunFailed ? `cannot be done within the plan: needs decision ${avoided}; run --resume ${card.name} --accept to allow it, or change the plan.\n- detail, from the run within the plan: ${String(reasonIn).replace(/\s*\r?\n\s*/g, ' ')}` : reasonIn
   const reasonFile = `${cardDir(card.name)}/park-reason.txt`
@@ -325,12 +327,12 @@ async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureH
   const [parked, journaled] = await runSteps(
     `${card.name}:park`,
     [
-      cliCmd('park', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE, '--reason-file', q(reasonFile), ...(needsDecision ? ['--needs-decision'] : [])),
+      cliCmd('park', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE, '--reason-file', q(reasonFile), ...(needsDecision ? ['--needs-decision'] : stopped ? ['--stop'] : [])),
       cliCmd('journal add', '--feature', FEATURE, '--card', card.name, '--status', 'parked', '--from', q(journalFile), '--lessons-file', q(lessonsFileOf(card.name)), '--compact'),
     ],
     [{ path: reasonFile, text: reason }, { path: journalFile, text: parkJournal(card, reason, extra.build) }, ...(unproven ? [{ path: `${cardDir(card.name)}/verify-first.json`, text: JSON.stringify(unproven) }] : [])]
   )
-  status[card.name] = needsDecision ? 'needs-decision' : 'parked'
+  status[card.name] = needsDecision || stopped ? 'needs-decision' : 'parked'
   const entry = { card: card.name, title: card.title, status: status[card.name], action: resumeCmd(card.name, needsDecision), reason: String(reason).trim().replace(/\s*\r?\n\s*/g, ' '), branch: parked && parked.ok ? parked.branch : null, parkOk: Boolean(parked && parked.ok), ...(parked && !parked.ok ? { parkError: parked.reason || 'the park command printed nothing' } : {}), ...extra }
   report.push(entry)
   const key = parkKey(entry.reason, redTests, failureHash)
@@ -418,7 +420,7 @@ async function runCard(card) {
   const testsBrief = briefFor('tests')
   const codeBrief = briefFor('code')
   const skills = [...testsBrief.skills, ...codeBrief.skills]
-  const carriedText = [...(rerun ? [`The last attempt at this card was stopped for a decision the plan does not state, and the user did not accept it: ${rerun.avoid}. Stay within the plan: do not take that decision again. If the card cannot be done without it, say so and stop.`] : []), ...(RESUME && RESUME.card === card.name && RESUME.accepted ? [`The user accepted this decision, which is now in the plan's Decisions: ${RESUME.accepted}`] : []), ...(card.carried || [])]
+  const carriedText = [...(rerun ? [`The last attempt at this card was stopped for a decision the plan does not state, and the user did not accept it: ${rerun.avoid}. Stay within the plan: do not take that decision again. If the card cannot be done without it, say so and stop.`] : []), ...(RESUME && RESUME.card === card.name && RESUME.accepted ? [`The user accepted this decision, which is now in the plan's Decisions: ${RESUME.accepted}`] : []), ...(RESUME && RESUME.card === card.name && !RESUME.rerun && RESUME.lastStop ? [`The last attempt stopped for this reason. It is background from the run, not a limit and not a decision the user refused: ${RESUME.lastStop}`] : []), ...(card.carried || [])]
   const locate = `This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. This card's paths are ${(card.paths || []).join(', ')}. They guide the work and do not limit it: when the work needs another file of the project, change it and list it in decisions (a file outside the paths is not major).${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. The paths of this card under ${reposOfCard(card).map((x) => `\`${x.name}/\``).join(', ')} are in another repository, at the same path in this folder. ${testsOfRepos(card)}` : ''}`
   // A card whose paths are all in one repository is tested there, with that repository's command; `only` is that
   // repository when it is not the main one. A card of several is given each command in `locate`.
@@ -542,7 +544,7 @@ async function runCard(card) {
   if (!build.green) {
     const why = build.escalation || [build.error, build.reason, build.hint, build.unexpectedlyPassing && build.unexpectedlyPassing.length ? `Passing before the implementation: ${build.unexpectedlyPassing.join(', ')}` : ''].filter(Boolean).join('\n')
     // A loop that ended in a decision holds the card for the user, with its work on a named branch.
-    const held = await parkCard(card, `${build.stoppedAt === 'Tests' ? 'tests did not fail first' : 'not green'}: ${why || 'the build stopped'}`, { build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(build.loop && build.loop.outcome === 'decision' ? { needsDecision: true } : {}) }, { redTests: build.redTests, failureHash: build.failureHash })
+    const held = await parkCard(card, `${build.stoppedAt === 'Tests' ? 'tests did not fail first' : 'not green'}: ${why || 'the build stopped'}`, { build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(build.loop && build.loop.outcome === 'decision' ? { stop: true } : {}) }, { redTests: build.redTests, failureHash: build.failureHash })
     // Every other card would meet the same machine: the run stops here, with the one thing to fix.
     if (build.environment) {
       stoppedBecause = stoppedBecause || String(build.environment).replace(/\s*\r?\n\s*/g, ' ')
@@ -587,7 +589,7 @@ async function runCard(card) {
     const printed = rawOutputs.get(sent.command) || ''
     const why = `the commit was refused: ${(committed && (committed.reason || committed.gate)) || (printed ? `card-commit printed no JSON line; it printed: ${printed.replace(/\s*\r?\n\s*/g, ' ')}` : 'card-commit printed nothing')}`
     // A commit that printed git's own failure and no JSON line is a failed git step: the card is held for a decision.
-    return parkCard(card, why, { build: buildSummary, ...(committed || !/^(fatal|error): /m.test(printed) ? {} : { needsDecision: true, loop: { outcome: 'decision', rounds: buildSummary.rounds, failedStep: 'git' } }) })
+    return parkCard(card, why, { build: buildSummary, ...(committed || !/^(fatal|error): /m.test(printed) ? {} : { stop: true, loop: { outcome: 'decision', rounds: buildSummary.rounds, failedStep: 'git' } }) })
   }
   // A verify card that changed no file is verified with no commit (card-commit says `verified`).
   const outcome = committed.verified === true ? 'verified' : 'committed'

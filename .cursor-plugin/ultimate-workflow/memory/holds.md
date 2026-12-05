@@ -61,7 +61,7 @@ updated: 2026-11-26
 | 18 | A new environment variable is a note. The report lists it under "check before release". |
 | 19 | Stop for a new external host that the plan does not name. |
 | 20 | A deletion or rename stops only for a migration or a sensitive file of rule 17, when no plan line asks for it. Others are notes. |
-| 21 | A choice that the agent marks major stops the card. The agent can mark any choice. Its instructions must not give a note as an example of major. **With rule 13:** a major change of the behaviour, the flow or the goals is marked major, also when a test dispute led to it. A choice only about a test is not. |
+| 21 | A choice that the agent marks major stops the card. The agent can mark any choice. The card's choices are those its last round lists; each round is shown the choices declared before it. Its instructions must not give a note as an example of major. **With rule 13:** a major change of the behaviour, the flow or the goals is marked major, also when a test dispute led to it. A choice only about a test is not. |
 | -- | An exported or public name that the work adds, changes, removes or renames is a note. |
 | 22 | Two cards in a row with the same real cause stop the run. For red tests, the same cause is the same list of failing test names. Never compare only the start of a message. |
 | 23 | A card waits for the cards it depends on. |

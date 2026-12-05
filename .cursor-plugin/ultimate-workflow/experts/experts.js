@@ -1589,10 +1589,12 @@ const transcriptRoot = (cwd) => path.join(os.homedir(), '.claude', 'projects', r
 
 /**
  * For each offer { expert, stage, skills }, the Reads of its skill files in the transcript of the agent that was
- * offered them: { expert, stage, reads: { <skill>: count } }, or `reads: null` when no transcript is linked. The root is
- * a parameter. A transcript is linked by its agent type (the `.meta.json` beside it) and by the skill files its
- * prompt names, which must be the offered ones; a transcript links to one offer only. Only offered skills are counted,
- * and a file path is compared as text, never opened.
+ * offered them: { expert, stage, reads: { <skill>: 0 or 1 } }, or `reads: null` when no transcript is linked. The root
+ * is a parameter. A transcript is linked by its agent type and stage (the `.meta.json` beside it) and by the skills
+ * its prompt names, in a `SKILLS for this ...` header or as skill file paths, which must be the offered ones; a
+ * transcript links to one offer only, and an offer that two transcripts fit gets null. A skill is read when any Read
+ * names its file, however many times. Only offered skills are counted, and a file path is compared as text, never
+ * opened.
  */
 function scanReads(root, offers) {
   const audit = require('./audit.js');
@@ -1604,21 +1606,24 @@ function scanReads(root, offers) {
     const firstReply = lines.findIndex((j) => j.type === 'assistant');
     const prompts = lines.slice(0, firstReply < 0 ? lines.length : firstReply).filter((j) => j.type === 'user' && typeof (j.message && j.message.content) === 'string');
     if (prompts.length === 0) return [];
-    const named = [...slashed(taskText(prompts[prompts.length - 1].message.content)).matchAll(new RegExp(`experts/skills/${SKILL_NAME}/skill\\.md`, 'g'))].map((m) => m[1]);
-    const reads = {};
+    const prompt = taskText(prompts[prompts.length - 1].message.content);
+    const header = /SKILLS for this \w+ \(([^)]*)\)/.exec(prompt);
+    const named = [...(header ? header[1].split(',').map((n) => n.trim().toLowerCase()) : []), ...[...slashed(prompt).matchAll(new RegExp(`experts/skills/${SKILL_NAME}/skill\\.md`, 'g'))].map((m) => m[1])];
+    const read = new Set();
     for (const j of lines) {
       for (const t of audit.toolUses(j)) {
         const skill = t.name === 'Read' && t.input ? skillOfPath(t.input.file_path || '') : null;
-        if (skill) reads[skill] = (reads[skill] || 0) + 1;
+        if (skill) read.add(skill);
       }
     }
-    return [{ type: String(meta.agentType).replace(/^.*:/, ''), named: new Set(named), reads, used: false }];
+    return [{ type: String(meta.agentType).replace(/^.*:/, ''), stage: String(meta.description || '').split(':')[0], named: new Set(named), read, used: false }];
   });
   return offers.map((o) => {
     const type = o.expert.startsWith('uw-') ? o.expert : `uw-expert-${o.expert}`;
-    const hit = agents.find((a) => !a.used && a.type === type && a.named.size === o.skills.length && o.skills.every((s) => a.named.has(s)));
+    const fits = agents.filter((a) => !a.used && a.type === type && a.stage === o.stage && a.named.size === o.skills.length && o.skills.every((s) => a.named.has(s)));
+    const hit = fits.length === 1 ? fits[0] : null;
     if (hit) hit.used = true;
-    return { expert: o.expert, stage: o.stage, reads: hit ? Object.fromEntries(o.skills.map((s) => [s, hit.reads[s] || 0])) : null };
+    return { expert: o.expert, stage: o.stage, reads: hit ? Object.fromEntries(o.skills.map((s) => [s, hit.read.has(s) ? 1 : 0])) : null };
   });
 }
 

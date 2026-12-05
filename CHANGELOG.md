@@ -4,12 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.8.0] - 2026-12-04
+## [5.8.0] - 2026-12-05
 
-Four changes from the host-practice review.
+Four changes from the host-practice review, built by the plugin's own unattended run, and the fixes that run showed.
 
 - **Agent frontmatter.** Every agent has `maxTurns`. uw-runner and uw-explorer run on Haiku, and uw-implementer on Sonnet. The routing in code stays as the override.
-- **Expert skills as pointers.** A phase prompt lists each chosen skill as its path and one line on when to read it, and no longer pastes its text. `experts.js attribution`, the `expert-attribution` command and the ledger report give, for each expert and skill, offered, read (a Read of the pointer path in the agent's own transcript) and cited (a basis that passes its check), the offered-to-read and read-to-cited rates, and the skills never read. Rows of earlier versions are listed apart as paste-era.
+- **Expert skills as pointers.** A phase prompt lists each chosen skill as its path and one line on when to read it, and no longer pastes its text. `experts.js attribution`, the `expert-attribution` command and the ledger report give, for each expert and skill, offered, read (a Read of the pointer path in the agent's own transcript) and cited (a basis that passes its check), the offered-to-read and read-to-cited rates, and the skills never read. Rows of earlier versions are listed apart as paste-era. A skill counts as read once per offer, however many times its file is read, and an expert of `/review` or `/experts` (labelled by name alone) is matched as a review.
+- **Fewer notices.** The parts, cards and tests-seen records and their commit and run-report notices are removed; a goals, needs or command change still asks for a new confirmation.
+- **`/code-review` only when nothing else reviews.** `prepare` writes the review-when selection before security is added, and `review.md` names `/code-review` only with no plan and an empty selection.
+
+Run fixes:
+
+- **Test time in a run.** Inside the unattended run a broad change (many files, a config file, `full_suite_paths`) runs its related tests, since the run makes one full run after all the cards. Test runs get a 10-minute Bash timeout.
+- **Read-only plugin folder.** The rule names the folder of the plugin that runs the build, and a card's paths guide its work without limiting it.
+- **A round that changed nothing.** The loop stops when a round changes no file and the same tests fail as in the round before.
+- **A loop stop is not a decision.** A loop stop or a git failure parks with `park --stop`: the card waits for the user but holds no decision, and `--resume <card>` brings its work back with the stop reason as background.
+- **Decisions of the last round.** Each round is shown the choices declared before it and lists those its work still holds, so a major choice a later green round undid no longer parks the card.
 
 ## [5.7.2] - 2026-12-02
 

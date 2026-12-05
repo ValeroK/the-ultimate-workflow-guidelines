@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: *.sql, *.prisma, schema.rb, **/migrations/**/*, **/alembic/**/*; added: \b(SELECT .* FROM|INSERT INTO|DELETE FROM|CREATE TABLE|ALTER TABLE|CREATE INDEX|DROP TABLE)\b|knex|sequelize|prisma\.|typeorm|sqlalchemy|SQLAlchemy|psycopg|pymongo|mongoose|DynamoDB|dynamodb|PutItem|GetItem|TransactWrite|[Rr]edis|BEGIN TRANSACTION|\.transaction\(
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Data and database expert
@@ -43,6 +44,6 @@ readonly: true
 2. Your stage's reference:
    - At the **plan** stage: `experts/data/references/plan.md`.
    - At the **review** stage: `experts/data/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You have no shell: you cannot run a query, an EXPLAIN or a migration, and you change nothing.

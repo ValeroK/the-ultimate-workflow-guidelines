@@ -437,7 +437,7 @@ test('rule 7: a restart does not hide or lose an uncommitted plan edit', () => {
   assert.deepStrictEqual(done.saved.files, ['src/a.js']);
   assert.match(prose.main.read('PLAN-f.md'), /- a: card a, in other words/);
   assert.strictEqual(prose.main.read('PLAN-other.md'), 'another plan\n');
-  assert.match(reportNow(prose), new RegExp(`^- ${rowOf(8).user}: card a changed`, 'm'));
+  assert.doesNotMatch(reportNow(prose), new RegExp(`^- ${rowOf(8).user}: card a changed`, 'm'));
 });
 
 // (guard) Each of these stops is there before this card.

@@ -43,7 +43,7 @@ updated: 2026-11-26
 | # | Rule |
 |---|---|
 | 7 | Stop when the user's work is at risk or the run cannot work (wrong folder or branch, a session folder that does not hold every repository the cards use, uncommitted files in the run folder at a first start, another active run, a folder link into another checkout, unsafe restore of parked work, no git author, old git, failed setup command). Uncommitted files in the user's own checkouts do not stop a run: the run never switches them. On a restart, save uncommitted changes of the run's own folder to a side branch, name it, and go on. Stop when the folder is not proven to be the run's own, or the save is not safe. Delete nothing. |
-| 8 | Ask for a new confirmation only when goals, needs or a command the run executes change, or for a big question. Code confirms changed tests again. The report lists other plan changes. The structure check still runs. |
+| 8 | Ask for a new confirmation only when goals, needs or a command the run executes change, or for a big question. Code confirms changed tests again. The structure check still runs. |
 | 9 | Tests that fail on each repository's base at run start are old: code records them, shows them at the top of the report and they do not block; stop only when tests cannot run or failures have no names. |
 
 ## Each card

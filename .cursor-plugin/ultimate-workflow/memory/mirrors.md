@@ -32,7 +32,7 @@ So the body is duplicated by hand. The check is thinner than it sounds: `mirrors
 | `agents/` ↔ `.claude/agents/` | Local dogfood copy, **gitignored, invisible to CI** |
 | `commands/<phase>.md` ↔ `phases/<phase>.js` | **Existence pair.** Neither contains the other's text; one without the other is an advertised command that does nothing, or a script nothing can reach |
 | The `// --- expert lane helpers` block in `phases/plan.js`, `tests.js` and `review.js` | **Code mirror, checked.** Scripts cannot import, so the helpers are copied; a contract test holds the three copies equal |
-| `experts/skills/<name>/skill.md` ↔ payload `skills/<name>/SKILL.md` | **Not a mirror.** Different things: an expert skill is pasted into an expert's prompt by code, a payload skill is loaded by the host. The lower-case file name is deliberate, so no host loads an expert skill on every turn |
+| `experts/skills/<name>/skill.md` ↔ payload `skills/<name>/SKILL.md` | **Not a mirror.** Different things: an expert skill is listed by path in an expert's prompt by code, a payload skill is loaded by the host. The lower-case file name is deliberate, so no host loads an expert skill on every turn |
 | Marketplace catalogs ↔ plugin payload | **Layout pair.** Root `.claude-plugin/marketplace.json` and `.cursor-plugin/marketplace.json` both `source` the nested tree `.cursor-plugin/ultimate-workflow/`. See `memory/cursor-install.md` |
 
 ## Key decisions

@@ -77,10 +77,6 @@ if (noExperts && expertsOnly) {
 
 // @shared protocol-text
 // @shared skills-for
-const droppedFor = (name) => {
-  const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
-  return (entry && Array.isArray(entry.dropped) ? entry.dropped : []).filter((x) => typeof x === 'string')
-}
 
 // The review itself is the shared reviewRange (lib/phase-shared.js), the same code the run uses at its end.
 return await reviewRange({
@@ -99,6 +95,5 @@ return await reviewRange({
   plan: args && args.plan,
   deps: args && args.deps,
   skillsFor,
-  droppedFor,
   phases: { lenses: 'Lenses', verify: 'Verify' },
 })

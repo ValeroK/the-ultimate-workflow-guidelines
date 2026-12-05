@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: *.prompt, *.prompt.md, **/prompts/**/*; added: [Aa]nthropic|[Oo]pen[Aa][Ii]|[Bb]edrock|InvokeModel|[Cc]onverse(Stream)?\(|messages\.create|chat\.completions|responses\.create|[Ee]mbeddings?\b|langchain|llama_index|llamaindex|@modelcontextprotocol|FastMCP|McpServer|system_prompt|systemPrompt|tool_choice|tool_use
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Generative AI engineer expert
@@ -40,6 +41,6 @@ readonly: true
 2. Your stage's reference:
    - At the **plan** stage: `experts/genai/references/plan.md`.
    - At the **review** stage: `experts/genai/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You have no shell: you cannot call a model, and you change nothing.

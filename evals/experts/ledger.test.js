@@ -17,6 +17,9 @@ const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 const tmp = () => tmpDirs.make('uw-ledger-');
 const cli = (cwd, ...a) => spawnSync(process.execPath, [CLI, 'ledger', ...a], { cwd, encoding: 'utf8' });
 
+// A line of the skill on disk: a skill basis counts as cited only when its quote is found there (checkBasis).
+const SEMANTICS_QUOTE = require(CLI).readSkill(PLUGIN, 'semantics-and-aria').text.split('\n').find((l) => l.startsWith('- ') && l.length > 60).slice(2, 80);
+
 const reviewResult = {
   ok: true,
   findings: [{ lens: 'correctness', file: 'a.ts', what: 'x' }, { lens: 'frontend', file: 'b.tsx', what: 'y' }],
@@ -24,7 +27,7 @@ const reviewResult = {
     stage: 'review', selected: ['frontend'], ran: ['frontend'], failed: [],
     skillsLoaded: { frontend: ['semantics-and-aria', 'visual-accessibility'] },
     findings: [
-      { expert: 'frontend', file: 'b.tsx', basis: 'skill:semantics-and-aria', basisQuote: 'q' },
+      { expert: 'frontend', file: 'b.tsx', basis: 'skill:semantics-and-aria', basisQuote: SEMANTICS_QUOTE },
       { expert: 'frontend', file: 'c.tsx', basis: 'general' },
     ],
     delta: { files: ['b.tsx'], chain: 1, experts: ['frontend'] },
@@ -186,4 +189,92 @@ test('a refuted finding is a refuted catch, and code counts whether a finding wa
   const quiet = tmp();
   L.addRun(quiet, 'review', { runId: 'wf_q', tokens: 1 }, { ok: true, findings: [], expertLane: { stage: 'review', ran: ['developer'], generalRan: ['correctness', 'simplicity'], findings: [{ expert: 'developer', file: 'src/a.js', line: 40, what: 'the value is lost', status: 'confirmed' }] } });
   assert.deepStrictEqual(L.readAll(quiet).filter((e) => e.kind === 'catch').map((c) => c.unique), ['yes']);
+});
+
+// ---- offered, read and cited in the report (PLAN-host-practice-four-changes.md, card 3) ----------------------------
+
+// A review row as the ledger writes it: `loaded` is skillsLoaded, `uncited` the skills no valid finding cited, `reads` the
+// transcript result of each offer (1 read, 0 not read, null unknown). `version` is set on the row, not read from plugin.json.
+let rowNo = 0;
+function reviewRow(version, loaded, uncited, reads) {
+  rowNo += 1;
+  return {
+    kind: 'run', id: `row${rowNo}`, at: '2026-12-04T00:00:00.000Z', phase: 'review', runId: 'wf', tokens: 1, ok: true, workarounds: [],
+    ...(version ? { pluginVersion: version } : {}),
+    experts: { selected: Object.keys(loaded), ran: Object.keys(loaded), failed: [] },
+    skillsLoaded: loaded,
+    review: { findings: 0, byBasis: { skill: 0, reference: 0, general: 0, missing: 0 }, uncited, concerns: 0, core: 0, ...(reads ? { reads } : {}) },
+  };
+}
+function ledgerOf(rows) {
+  const dir = tmp();
+  fs.mkdirSync(path.dirname(L.file(dir)), { recursive: true });
+  fs.writeFileSync(L.file(dir), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  return dir;
+}
+const skillRow = (r, expert, skill) => r.skillReads.skills.find((s) => s.expert === expert && s.skill === skill);
+
+test('zero denominators: with offered 0 or read 0, a rate is null, never NaN or 0', () => {
+  const dir = ledgerOf([
+    reviewRow('5.8.0', { security: [], developer: ['a'] }, { security: [], developer: [] }, { security: {}, developer: { a: 0 } }),
+  ]);
+  const r = L.report(dir);
+  assert.deepStrictEqual([r.skillReads.experts.security.offeredToRead, r.skillReads.experts.security.readToCited], [null, null], 'offered 0');
+  const a = skillRow(r, 'developer', 'a');
+  assert.strictEqual(a.read, 0);
+  assert.strictEqual(a.cited, 1);
+  assert.strictEqual(a.readToCited, null, 'read 0');
+  assert.strictEqual(r.skillReads.experts.developer.readToCited, null, 'read 0, for the expert');
+  assert.ok(!JSON.stringify(r.skillReads).includes('NaN'));
+  assert.deepStrictEqual(r.skillReads.neverRead, [{ expert: 'developer', skill: 'a' }]);
+});
+
+test('paste-era split: rows below 5.8.0 are listed apart with offered and cited and no read rate, and do not change the 5.8.0 rates', () => {
+  const now = [reviewRow('5.8.0', { security: ['a'] }, { security: [] }, { security: { a: 1 } }), reviewRow('5.8.0', { security: ['a'] }, { security: ['a'] }, { security: { a: 0 } })];
+  const old = reviewRow('5.7.2', { security: ['a', 'b'] }, { security: ['b'] });
+  const without = L.report(ledgerOf(now));
+  const both = L.report(ledgerOf([old, ...now]));
+  assert.deepStrictEqual(both.skillReads.skills, without.skillReads.skills);
+  assert.deepStrictEqual(both.skillReads.experts, without.skillReads.experts);
+  assert.deepStrictEqual(both.skillReads.neverRead, without.skillReads.neverRead);
+  assert.deepStrictEqual(without.skillReads.pasteEra.skills, []);
+  const era = both.skillReads.pasteEra;
+  assert.strictEqual(era.runs, 1);
+  assert.deepStrictEqual(era.skills.map((s) => [s.expert, s.skill, s.offered, s.cited]), [['security', 'a', 1, 1], ['security', 'b', 1, 0]]);
+  for (const s of era.skills) assert.deepStrictEqual(Object.keys(s).sort(), ['cited', 'expert', 'offered', 'skill']);
+  const a = skillRow(both, 'security', 'a');
+  assert.deepStrictEqual([a.offered, a.read, a.cited, a.offeredToRead, a.readToCited], [2, 1, 1, 1 / 2, 1]);
+});
+
+test('the era split compares versions as numbers, and a row with no version is paste-era', () => {
+  const row = (v, skill) => reviewRow(v, { security: [skill] }, { security: [] }, { security: { [skill]: 1 } });
+  const r = L.report(ledgerOf([row('5.7.12', 'old'), row('5.8.0', 'now'), row('5.10.0', 'later'), row('', 'none')]));
+  assert.deepStrictEqual(r.skillReads.skills.map((s) => s.skill).sort(), ['later', 'now']);
+  assert.deepStrictEqual(r.skillReads.pasteEra.skills.map((s) => s.skill).sort(), ['none', 'old']);
+  assert.strictEqual(r.skillReads.pasteEra.runs, 2);
+});
+
+test('addRun counts a skill as cited only through checkBasis, in the written row and in the report', () => {
+  const dir = tmp();
+  const ex = require(CLI);
+  const A = 'failure-handling';
+  const B = 'go-craft';
+  const text = ex.readSkill(PLUGIN, A).text;
+  const quote = text.split('\n').find((l) => l.startsWith('- ') && l.length > 60).slice(2, 80);
+  const result = {
+    ok: true,
+    expertLane: {
+      stage: 'review', selected: ['security'], ran: ['security'], failed: [], skillsLoaded: { security: [A, B] },
+      findings: [
+        { expert: 'security', file: 'a.js', line: 1, what: 'one finding here', basis: `skill:${A}`, basisQuote: quote },
+        { expert: 'security', file: 'b.js', line: 2, what: 'two finding here', basis: `skill:${B}`, basisQuote: 'a rule that this skill has never said anywhere at all' },
+      ],
+    },
+  };
+  const row = L.addRun(dir, 'review', { runId: 'wf_c', tokens: 1 }, result, { reads: [{ expert: 'security', stage: 'review', reads: { [A]: 1, [B]: 1 } }] });
+  assert.deepStrictEqual(row.review.uncited, { security: [B] });
+  assert.deepStrictEqual(row.review.reads, { security: { [A]: 1, [B]: 1 } });
+  const r = L.report(dir);
+  assert.strictEqual(skillRow(r, 'security', A).cited, 1);
+  assert.strictEqual(skillRow(r, 'security', B).cited, 0);
 });

@@ -2291,13 +2291,7 @@ function planNotes(cwd, feature) {
     const asked = (require('../hooks/lib/state.js').parseFrontMatter(text).data || {}).plan_confirmed === true;
     out.push(`- ${wordsOf(1)}: ${asked ? '' : 'not asked. '}The plan says \`tier: light\`: the agent judged the work small`);
   }
-  const record = confirmLib.recordOf(text);
-  if (!record) return out;
-  const lines = ex.confirmedLines(text);
-  const changes = record.parts ? confirmLib.partChanges(record.parts, confirmLib.partsOf(lines)) : [];
-  if (record.testsSeen && record.testsSeen !== confirmLib.testsHash(lines)) changes.push('the test plan changed, and code confirmed it again');
-  changes.push(...changedSettings.map((k) => `the setting ${k} changed`));
-  return [...out, ...changes.map((c) => `- ${wordsOf(8)}: ${inert(c)}`)];
+  return [...out, ...changedSettings.map((k) => `- ${wordsOf(8)}: ${inert(`the setting ${k} changed`)}`)];
 }
 
 /** The work a restart saved to a side branch (rule 7), one entry for each save. */

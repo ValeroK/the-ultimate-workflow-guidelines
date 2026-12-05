@@ -45,7 +45,7 @@ const verify = (args && typeof args.verify === 'string' && args.verify.trim()) |
 // not guessed at.
 const briefs = ((args && args.briefs) || []).filter((b) => b && typeof b.name === 'string' && typeof b.text === 'string' && b.text.trim() !== '')
 // The skills a brief carries were chosen by the command from the plan (`experts.js brief --plan`).
-const skillsOf = (b) => (Array.isArray(b.skills) ? b.skills : []).filter((s) => s && typeof s.name === 'string' && typeof s.text === 'string' && s.text.trim() !== '')
+const skillsOf = (b) => (Array.isArray(b.skills) ? b.skills : []).filter((s) => s && typeof s.name === 'string' && typeof s.path === 'string' && s.path !== '' && typeof s.when === 'string')
 const skillsLoaded = briefs.flatMap((b) => skillsOf(b).map((s) => s.name)).filter((n, i, all) => all.indexOf(n) === i)
 // Resuming at the implementation, by the user's decision: the tests are already written, and the
 // ones that passed before the change were accepted (for example a guard shown rejecting a bad
@@ -63,11 +63,11 @@ const BRIEF =
     : `\n\nSTANDING BRIEF, from ${briefs.map((b) => b.name).join(', ')}. It applies to every line you write, and it adds no work: do nothing the plan did not ask for.\n\n${briefs.map((b) => b.text.trim()).join('\n\n')}\n${
         skillsLoaded.length === 0
           ? ''
-          : `\nSKILLS for this change (${skillsLoaded.join(', ')}), chosen from the plan's files and text. Most are written as review checks: write the code so that none of them would find anything. Like the brief, they add no work.\n\n${briefs
+          : `\nSKILLS for this change (${skillsLoaded.join(', ')}), chosen from the plan's files and text. Read each file listed below before you write. Most are written as review checks: write the code so that none of them would find anything. Like the brief, they add no work.\n\n${briefs
               .flatMap(skillsOf)
               .filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i)
-              .map((s) => s.text.trim())
-              .join('\n\n')}\n`
+              .map((s) => `- ${s.name} (${s.path}): ${s.when}`)
+              .join('\n')}\n`
       }`
 
 const locate = planFile

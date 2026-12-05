@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: .github/workflows/*.yml, .github/workflows/*.yaml, **/hooks/**/*, .claude/**/*, .cursor/**/*, .mcp.json, **/auth/**/*, *auth*.*, .env*, *.pem, package.json, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements*.txt, pyproject.toml, uv.lock, poetry.lock, Pipfile, Pipfile.lock, go.mod, go.sum, Cargo.toml, Cargo.lock, pom.xml, build.gradle, build.gradle.kts, Gemfile, Gemfile.lock, Dockerfile, Dockerfile.*, *.dockerfile, .gitlab-ci.yml, .gitlab-ci.yaml, !*.md; files: CLAUDE.md, AGENTS.md, .claude/**/*.md, **/agents/*.md, **/commands/*.md, **/skills/**/SKILL.md, **/action.yml, **/action.yaml; added: [Pp]assword|[Ss]ecret|api[_-]?key|API_KEY|[Bb]earer|[Aa]ccess[_ ]?[Tt]oken|[Aa]uthori[sz]|[Aa]uthenticat|\bjwt\b|JWT|[Ss]ession|crypto|bcrypt|hashlib|\bexec\(|execSync|spawn\(|child_process|subprocess|os\.system|\beval\(|innerHTML|dangerouslySetInnerHTML|shell=True|[Cc]ookie|(?:[Ll]og(?:ger)?|logging|console)\.(?:log|info|debug|warn|warning|error)\([^)\n]*\b(?:req|request|body|user|email|password|token)\b|\bIAM\b|AWS::IAM|\biam[:.]|_iam_(?:role|policy|user|group|member|binding|instance_profile)|azurerm_role_|[Pp]olicy[Dd]ocument|SecurityGroup|security_group|0\.0\.0\.0/0|[Dd]eserializ|pickle\.loads?|yaml\.load\(|yaml\.unsafe_load|Marshal\.load|ObjectInputStream
 tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
 readonly: true
+maxTurns: 40
 ---
 
 # Security expert
@@ -47,6 +48,6 @@ readonly: true
    - At the **review** stage: `experts/security/references/review.md`.
    - At review, also `experts/security/references/agent-surface.md`, only if the diff touches instructions or configuration for agents, hooks, MCP servers or CI workflows.
    - At review, also `experts/security/references/dependencies.md`, only if the prompt carries a dependency audit or says it was not provided.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 At review, the workflow gives you the diff as a file and, when one was produced, a dependency audit; use the audit as given. You can read and search the repository, run read-only commands, and look facts up on the web. You cannot change anything.

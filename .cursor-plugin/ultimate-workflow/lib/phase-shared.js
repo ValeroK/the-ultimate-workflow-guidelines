@@ -21,7 +21,7 @@ const agentName = (name) => (String(name).includes(':') ? name : AGENT_NAMESPACE
 // --- reader model (one section, used by plan and harvest) ---
 // The agents that only search and read run on a smaller model, chosen in code. `experts.js
 // script` passes ULTIMATE_WORKFLOW_READER_MODEL as args.readerModel ("inherit" turns it off). A
-// reader that returns nothing with the override is asked once more on the session model, so an
+// reader that returns nothing with the override is asked once more on the agent's default model, so an
 // install without that model loses nothing.
 const READER_MODEL = args && typeof args.readerModel === 'string' && args.readerModel.trim() ? (args.readerModel.trim() === 'inherit' ? '' : args.readerModel.trim()) : 'haiku'
 const asReader = async (prompt, opts) => {
@@ -33,7 +33,7 @@ const asReader = async (prompt, opts) => {
     first = null
   }
   if (first) return first
-  log(`${opts.label}: no answer on ${READER_MODEL}; retried on the session model`)
+  log(`${opts.label}: no answer on ${READER_MODEL}; retried on the agent's default model`)
   return agent(prompt, opts)
 }
 // --- end reader model ---
@@ -64,7 +64,7 @@ const takingPart = (available, selected, stage) =>
 // --- build model ---
 // The agents that write the tests and the code run on Sonnet unless told otherwise, and the
 // diagnosis on the session model. `experts.js script` passes ULTIMATE_WORKFLOW_BUILD_MODEL as
-// args.implementerModel; a build.args.json value wins. "inherit" means the session model. Before
+// args.implementerModel; a build.args.json value wins. "inherit" means the agent's default. Before
 // this, every card needed a hand patch of the agent() options to set the model.
 const MODEL_OK = /^(inherit|sonnet|opus|haiku|claude-[a-z0-9.-]+)$/
 const modelArg = (v, fallback) => (v === undefined || v === null || v === '' ? fallback : v)
@@ -874,15 +874,17 @@ const protocolText = args && args.skills && typeof args.skills === 'object' && t
 // @@end protocol-text
 
 // @@section skills-for
-// The skills code chose for an expert arrive as { <expert>: { skills: [{ name, text }], dropped } }; the text is
-// pasted into the expert's prompt.
+// The skills code chose for an expert arrive as { <expert>: { skills: [{ name, path, when }] } }; the prompt lists
+// each path for the expert to Read.
 const skillsFor = (name) => {
   const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
-  return (entry && Array.isArray(entry.skills) ? entry.skills : []).filter((x) => x && typeof x.name === 'string' && typeof x.text === 'string' && x.text.trim() !== '')
+  return (entry && Array.isArray(entry.skills) ? entry.skills : []).filter((x) => x && typeof x.name === 'string' && typeof x.path === 'string' && x.path !== '' && typeof x.when === 'string')
 }
 // @@end skills-for
 
 // @@section read-first
+// One line for each skill code chose: its name, the path the expert Reads, and when it applies.
+const skillList = (mine) => mine.map((x) => `- ${x.name} (${x.path}): ${x.when}`).join('\n')
 // How an expert is told where its stage reference is: the protocol is pasted in when the command passed it
 // (`protocolText`, declared by the script before this line), else named as a file to read first.
 const readFirst = (dir, name, stage) =>
@@ -942,7 +944,7 @@ const FINDINGS = {
           category: { type: 'string', description: 'Domain experts: the category from your reference, or the owning expert when it is outside your domain' },
           severity: { type: 'string', enum: ['high', 'medium', 'low'], description: 'How bad the failure is. Only high confidence with high severity blocks. Domain experts: by the protocol and your reference' },
           fix: { type: 'string', description: 'Domain experts: the fix in one sentence, smaller than the problem' },
-          basis: { type: 'string', description: 'Domain experts: where this finding came from: "skill:<name>" for a skill pasted into your prompt, "reference:<category>" for your stage reference, or "general" for your own knowledge' },
+          basis: { type: 'string', description: 'Domain experts: where this finding came from: "skill:<name>" for a skill listed in your prompt that you read, "reference:<category>" for your stage reference, or "general" for your own knowledge' },
           basisQuote: { type: 'string', description: 'Domain experts, with a skill basis: the words of the skill row that made you see it, copied exactly' },
         },
       },
@@ -973,12 +975,12 @@ const NO_QUOTA =
   'You have no quota. Zero findings is a correct and common answer, and saying so plainly is more useful than padding. A reviewer who always finds something teaches the reader to skim past the one that mattered.'
 
 const BASIS_RULE =
-  ' For each finding set basis: "skill:<name>" when a row of a skill below is what made you see it, and copy that row\'s words into basisQuote; "reference:<category>" when it comes from your stage reference; "general" when it comes from your own knowledge. Say "general" rather than name a skill that did not lead you to it: the quote is checked against the skill.'
-// `mine` is the skills chosen for this expert: [{ name, text }].
+  ' For each finding set basis: "skill:<name>" when a row of a listed skill that you read is what made you see it, and copy that row\'s words into basisQuote; "reference:<category>" when it comes from your stage reference; "general" when it comes from your own knowledge. Say "general" rather than name a skill that did not lead you to it: the quote is checked against the skill.'
+// `mine` is the skills chosen for this expert: [{ name, path, when }].
 const skillBlock = (mine) => {
   return mine.length === 0
     ? `\n\nNo skill applies to this change by its files and lines. Do not open skill files.${BASIS_RULE}`
-    : `\n\nSKILLS for this change (${mine.map((x) => x.name).join(', ')}), chosen by the workflow from the diff. Read them before you look for findings. Do not open other skill files.${BASIS_RULE}\n\n${mine.map((x) => x.text.trim()).join('\n\n')}`
+    : `\n\nSKILLS for this change (${mine.map((x) => x.name).join(', ')}), chosen by the workflow from the diff. Read each file listed below before you look for findings.${BASIS_RULE}\n\n${skillList(mine)}`
 }
 // @@end review-core
 
@@ -1077,7 +1079,6 @@ async function reviewRange(o) {
   announce(ph.lenses)
 
   const skillsFor = o.skillsFor || (() => [])
-  const droppedFor = o.droppedFor || (() => [])
   // A changed-only review: an expert whose last review covers the previous changes reads only what changed since, and
   // what uses it. Any other expert reads the full diff.
   const deltaArgs = o.delta && o.deltaFile && Array.isArray(o.delta.experts) ? o.delta : null
@@ -1160,7 +1161,6 @@ ${NO_QUOTA}${o.runRecord || ''}`,
     selected: experts,
     ran: reviewingNames.filter((n) => !failedLenses.includes(n)),
     skillsLoaded: Object.fromEntries(reviewingNames.map((n) => [n, skillsFor(n).map((x) => x.name)])),
-    skillsDropped: Object.fromEntries(reviewingNames.map((n) => [n, droppedFor(n)])),
     failed: reviewingNames.filter((n) => failedLenses.includes(n)),
     findings: found,
     concerns: gathered.list,

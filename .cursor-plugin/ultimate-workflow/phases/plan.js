@@ -53,14 +53,14 @@ if (!feature) {
 
 // Skills at the plan stage. No code can see the draft (it exists only in this script), so the
 // selection call is also asked which skills the draft needs, from a list experts.js built:
-// args.skills is { <expert>: [{ name, headline, text }] } from `experts.js skills --stage plan`.
-// The answer can only pick from that list; the chosen text is pasted into the expert's prompt.
+// args.skills is { <expert>: [{ name, headline, path }] } from `experts.js skills --stage plan`.
+// The answer can only pick from that list; the chosen paths are listed in the expert's prompt.
 const offeredSkills = (() => {
   const raw = args && args.skills && typeof args.skills === 'object' && !Array.isArray(args.skills) ? args.skills : {}
   const out = {}
   for (const [expert, list] of Object.entries(raw)) {
     if (expert.startsWith('_')) continue
-    const ok = (Array.isArray(list) ? list : []).filter((x) => x && typeof x.name === 'string' && typeof x.headline === 'string' && typeof x.text === 'string' && x.text.trim() !== '')
+    const ok = (Array.isArray(list) ? list : []).filter((x) => x && typeof x.name === 'string' && typeof x.headline === 'string' && typeof x.path === 'string' && x.path !== '')
     if (ok.length > 0) out[expert] = ok
   }
   return out
@@ -265,7 +265,7 @@ Name every available expert whose domain this work touches, each with one senten
       skillsOnOffer
         ? `
 
-Some experts can also be given skills: short references pasted into the expert's prompt. For every expert you name or that is already selected (${currentExperts.join(', ') || 'none yet'}), name each skill below that your plan needs, in skills, with one sentence tying it to the plan. When unsure, include it: a skill costs a few thousand tokens, a missing one leaves the expert without the check it holds. Name none if none apply.
+Some experts can also be given skills: short references the expert is told to read. For every expert you name or that is already selected (${currentExperts.join(', ') || 'none yet'}), name each skill below that your plan needs, in skills, with one sentence tying it to the plan. When unsure, include it: a skill costs a few thousand tokens, a missing one leaves the expert without the check it holds. Name none if none apply.
 ${describeSkills(available.map((e) => e.name))}`
         : ''
     }`
@@ -294,7 +294,7 @@ ${CARDS_SHAPE}
 Three rules on content. Anchor every claim about the codebase in something a reader actually reported -- do not assert structure nobody observed. Write every file path in the plan's text as a path from the project root, as the cards' paths are, even where the project's own docs name a file from a subfolder: the run reads each cited document from the root, and one it cannot find stops every card. And leave the Tests section out entirely; it is written and confirmed separately, after this plan is.
 
 If the work is split into cards and a check needs the running system (a browser capture, an integration or end-to-end harness, a load run), that harness is the first card, and later cards are built and verified against it: built last, it finds defects the earlier cards already committed.${expertsAsk}`,
-  { agentType: agentName('uw-explorer'), label: 'synthesise', phase: 'Synthesise', schema: planSchema }
+  { agentType: agentName('uw-planner'), label: 'synthesise', phase: 'Synthesise', schema: planSchema }
 )
 
 if (!plan || typeof plan.planMarkdown !== 'string') {
@@ -324,7 +324,7 @@ ${planMarkdown}
 The two sections must have this form.
 ${NEEDS_SHAPE}
 ${CARDS_SHAPE}`,
-    { agentType: agentName('uw-explorer'), label: repairs === 1 ? 'repair-plan' : `repair-plan-${repairs}`, phase: 'Synthesise', schema: { type: 'object', required: ['planMarkdown'], properties: { planMarkdown: { type: 'string' } } } }
+    { agentType: agentName('uw-planner'), label: repairs === 1 ? 'repair-plan' : `repair-plan-${repairs}`, phase: 'Synthesise', schema: { type: 'object', required: ['planMarkdown'], properties: { planMarkdown: { type: 'string' } } } }
   )
   // A repair that drops every card and need would pass the check and repair nothing.
   if (!fixed || typeof fixed.planMarkdown !== 'string' || !hasParts(fixed.planMarkdown)) continue
@@ -368,7 +368,7 @@ if (laneSkipped) {
   {
     const merged = addOnly(currentExperts, ask.experts, available)
     const taking = takingPart(available, merged.experts, 'plan')
-    // Only a skill on offer for that expert is applied; anything else is reported, never pasted.
+    // Only a skill on offer for that expert is applied; anything else is reported, never listed.
     const chosenSkills = {}
     const ignoredSkills = []
     for (const c of Array.isArray(ask.skills) ? ask.skills : []) {
@@ -380,7 +380,7 @@ if (laneSkipped) {
     }
     const skillBlock = (name) => {
       const mine = chosenSkills[name] || []
-      if (mine.length > 0) return `\n\nSKILLS for this plan (${mine.map((x) => x.name).join(', ')}), chosen for this draft. Read them before you answer. Do not open other skill files.\n\n${mine.map((x) => x.text).join('\n\n')}`
+      if (mine.length > 0) return `\n\nSKILLS for this plan (${mine.map((x) => x.name).join(', ')}), chosen for this draft. Read each file listed below before you answer.\n\n${mine.map((x) => `- ${x.name} (${x.path}): ${x.headline}`).join('\n')}`
       return offeredSkills[name] ? '\n\nNo skill was chosen for this draft. Do not open skill files.' : ''
     }
     const results = await parallel(

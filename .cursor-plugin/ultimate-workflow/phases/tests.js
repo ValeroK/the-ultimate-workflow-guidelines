@@ -215,7 +215,7 @@ if (!args || args.available === undefined || args.available === null) {
     const mine = skillsFor(name)
     return mine.length === 0
       ? ''
-      : `\n\nSKILLS for this plan (${mine.map((x) => x.name).join(', ')}), chosen by the workflow from the plan. Read them before you add cases. Do not open other skill files.\n\n${mine.map((x) => x.text.trim()).join('\n\n')}`
+      : `\n\nSKILLS for this plan (${mine.map((x) => x.name).join(', ')}), chosen by the workflow from the plan. Read each file listed below before you add cases.\n\n${skillList(mine)}`
   }
   if (taking.length > 0) phase('Experts')
   const results = await parallel(

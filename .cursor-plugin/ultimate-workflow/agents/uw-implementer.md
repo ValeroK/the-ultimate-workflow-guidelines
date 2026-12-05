@@ -2,6 +2,8 @@
 name: uw-implementer
 description: Writes tests and the minimal implementation to pass them, against a confirmed plan. The only ultimate-workflow agent that edits the project's code and tests.
 tools: Read, Write, Edit, Glob, Grep, Bash
+model: sonnet
+maxTurns: 80
 ---
 
 # Implementer

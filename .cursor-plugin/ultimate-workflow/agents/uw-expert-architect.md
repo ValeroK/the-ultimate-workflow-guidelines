@@ -6,6 +6,7 @@ stages: [plan, review]
 review-when: files: template.yaml, template.yml, serverless.yml, cdk.json, *.tf, *.asl.json; added: SQS|SNS|EventBridge|Kinesis|StepFunctions|Step Functions|AWS::Lambda|AWS::SQS|AWS::SNS|AWS::Events|AWS::DynamoDB|AWS::StepFunctions|@aws-sdk/client-|boto3\.(client|resource)|[Kk]afka|amqp|[Rr]abbit[Mm][Qq]|\bgrpc\b|gRPC
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # System architect expert
@@ -45,6 +46,6 @@ readonly: true
 2. Your stage's reference:
    - At the **plan** stage: `experts/architect/references/plan.md`.
    - At the **review** stage: `experts/architect/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You have no shell: you cannot run code or call AWS, and you change nothing.

@@ -35,9 +35,27 @@ test('card-add on the real Run 3 plan exits 0 and the plan gains the card with n
   assert.ok(!/experts:/.test(block), `no experts line in the new card:\n${block}`);
 });
 
-test('after that card-add, only the new card is added and every existing card hashes as at its confirmation', () => {
-  const { text } = addExtra();
-  assert.deepStrictEqual(experts.cardsChanged(text), { added: ['extra'], changed: [] });
+test('the per-section and per-card comparison is gone: no partsOf, partChanges or cardsChanged export', () => {
+  const confirmLib = require(path.join(h.PLUGIN, 'lib', 'confirm.js'));
+  for (const name of ['partsOf', 'partChanges']) assert.strictEqual(confirmLib[name], undefined, `confirm.js exports ${name}`);
+  assert.strictEqual(experts.cardsChanged, undefined, 'experts.js exports cardsChanged');
+});
+
+test('rule 8 in holds.js and in holds.md names no cards notice and no changed-since report', () => {
+  const { rowOf } = require(path.join(h.PLUGIN, 'lib', 'holds.js'));
+  const md = fs.readFileSync(path.join(h.PLUGIN, 'memory', 'holds.md'), 'utf8');
+  const cell = md.split('\n').filter((l) => /^\| 8 \|/.test(l));
+  assert.strictEqual(cell.length, 1, 'one rule 8 row in holds.md');
+  const fromMd = cell[0].replace(/^\| 8 \| /, '').replace(/ \|$/, '');
+  const row = rowOf(8);
+  const banned = /\bcards?\b|changed since|lists other plan changes|The report lists/i;
+  assert.doesNotMatch(row.agent, banned, 'holds.js agent text');
+  assert.doesNotMatch(row.user, banned, 'holds.js user text');
+  assert.doesNotMatch(fromMd, banned, 'holds.md rule 8 text');
+  // Both still say what stops: goals, needs, a command the run executes, or a big question.
+  for (const text of [row.agent, fromMd]) assert.match(text, /goals/);
+  for (const text of [row.agent, fromMd]) assert.match(text, /needs/);
+  for (const text of [row.agent, fromMd]) assert.match(text, /big question/);
 });
 
 test('plan.md names planNameOf, and plan-confirm.js exports one that names the Run 3 title plan file', () => {

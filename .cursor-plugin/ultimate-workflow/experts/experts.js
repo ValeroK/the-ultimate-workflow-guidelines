@@ -26,6 +26,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
@@ -38,7 +39,7 @@ const { rowOf } = require('../lib/holds.js');
 const { fullRunCovers, OVERRIDE_FILE } = require('../lib/coverage.js');
 const { blocking } = require('../lib/blocking.js');
 const { globToRegExp } = require('./cards.js');
-const { basisKind, basisSkill, readJsonFile } = require('./ledger.js');
+const { basisKind, basisSkill, readJsonFile, measure, isPasteEra } = require('./ledger.js');
 
 const PLUGIN_ROOT = path.join(__dirname, '..');
 const STAGES = ['plan', 'tests', 'review'];
@@ -153,11 +154,11 @@ function briefs(pluginRoot = PLUGIN_ROOT, { planText = null } = {}) {
     } else {
       const sel = selectSkills(pluginRoot, e.name, BUILD, change);
       problems.push(...sel.problems);
-      if (conditional && sel.skills.length === 0 && sel.dropped.length === 0) {
+      if (conditional && sel.skills.length === 0) {
         skipped.push(e.name);
         continue;
       }
-      out.push({ name: e.name, text, role: roleOf(e.name), skills: sel.skills, dropped: sel.dropped });
+      out.push({ name: e.name, text, role: roleOf(e.name), skills: sel.skills });
     }
   }
   const note = change === null ? 'no plan given, so no skills were selected' : change.files.length === 0 ? 'the plan names no file, so only skills marked always were selected' : '';
@@ -265,9 +266,12 @@ function skillsAt(pluginRoot, expert, stage) {
   return { skills: parsed.stages[stage] || [], problems: parsed.problems.map((p) => `${expert}/skills.md: ${p}`) };
 }
 
+/** The absolute path of a skill file, with forward slashes, as a prompt names it for the expert to Read. */
+const skillPath = (pluginRoot, name) => path.resolve(pluginRoot, 'experts', 'skills', name, 'skill.md').replace(/\\/g, '/');
+
 /**
- * A skill's frontmatter fields and its body. The frontmatter is read here and never pasted: the
- * `description` is the cue and the plan-stage headline, the body is what the expert reads.
+ * A skill's frontmatter fields and its body. The `description` is the cue, the plan-stage headline and
+ * the when-line of a pointer; the body is what the expert reads and what checkBasis quotes against.
  */
 function readSkill(pluginRoot, name) {
   const raw = fs.readFileSync(path.join(pluginRoot, 'experts', 'skills', name, 'skill.md'), 'utf8');
@@ -326,27 +330,18 @@ function reviewExperts(available, change) {
 
 /**
  * The skills one expert gets at one stage, for one change: those its stage reference lists whose
- * selector matches, in list order. There is no cap by default; `cap` (bytes) exists for tests, and
- * what does not fit under one is returned in `dropped`, by name.
+ * selector matches, in list order, each as { name, path, when }: where to read it and its own description.
+ * The text is not returned; the expert reads the file.
  */
-function selectSkills(pluginRoot, expert, stage, change, cap = Infinity) {
-  const out = { skills: [], dropped: [], problems: [] };
+function selectSkills(pluginRoot, expert, stage, change) {
+  const out = { skills: [], problems: [] };
   const listed = skillsAt(pluginRoot, expert, stage);
   out.problems.push(...listed.problems);
-  let used = 0;
   for (const s of listed.skills.filter((x) => matches(x.selector, change))) {
-    let text = '';
     try {
-      text = readSkill(pluginRoot, s.name).text;
+      out.skills.push({ name: s.name, path: skillPath(pluginRoot, s.name), when: readSkill(pluginRoot, s.name).meta.description });
     } catch {
       out.problems.push(`${expert}/skills.md names ${s.name}, which cannot be read`);
-      continue;
-    }
-    const bytes = Buffer.byteLength(text);
-    if (used + bytes > cap) out.dropped.push(s.name);
-    else {
-      used += bytes;
-      out.skills.push({ name: s.name, text });
     }
   }
   return out;
@@ -355,7 +350,7 @@ function selectSkills(pluginRoot, expert, stage, change, cap = Infinity) {
 /**
  * The skills a model may choose from at the plan stage, where no code can see the draft: for each
  * expert that plans, every skill its skills file lists at plan, with the skill's own description
- * as the headline and the text the workflow pastes in for the ones chosen. Code still decides
+ * as the headline and the path the expert reads for the ones chosen. Code still decides
  * what can be chosen.
  */
 function planSkills(pluginRoot = PLUGIN_ROOT) {
@@ -369,7 +364,7 @@ function planSkills(pluginRoot = PLUGIN_ROOT) {
       if (offered.some((x) => x.name === name)) continue;
       try {
         const sk = readSkill(pluginRoot, name);
-        offered.push({ name, headline: sk.meta.description || name, text: sk.text });
+        offered.push({ name, headline: sk.meta.description || name, path: skillPath(pluginRoot, name) });
       } catch {
         problems.push(`${e.name}/skills.md names ${name}, which cannot be read`);
       }
@@ -390,7 +385,7 @@ function testsSkills(pluginRoot, planText) {
   for (const e of list(pluginRoot).experts.filter((x) => (x.always || []).includes('tests'))) {
     const sel = selectSkills(pluginRoot, e.name, 'tests', change);
     problems.push(...sel.problems);
-    if (sel.skills.length > 0 || sel.dropped.length > 0) out[e.name] = { skills: sel.skills, dropped: sel.dropped };
+    if (sel.skills.length > 0) out[e.name] = { skills: sel.skills };
   }
   return { skills: out, problems };
 }
@@ -484,7 +479,6 @@ function settingsNow(text) {
   const data = stateLib.parseFrontMatter(text).data || {};
   const out = {};
   for (const k of SETTING_KEYS) out[k] = sha8(data[k]);
-  out.cards = cardsNow(text);
   // The setup command, the check command and the commands of each other repository are recorded only when the plan has them.
   if (String(data.setup || '').trim()) out.setup = sha8(data.setup);
   if (String(data.check_command || '').trim()) out.check_command = sha8(data.check_command);
@@ -492,27 +486,6 @@ function settingsNow(text) {
   for (const k of Object.keys(data)) if (PER_REPO_KEY.test(k)) perRepo[k] = sha8(data[k]);
   if (Object.keys(perRepo).length > 0) out.perRepo = perRepo;
   return out;
-}
-
-/** Each plan card (not the ones a run adds) with a short hash of its paths and experts, so a later change can be named. */
-function cardsNow(text) {
-  const out = {};
-  for (const c of require('./cards.js').parseCards(text)) {
-    if (runRules.RUN_ADDED.test(c.name)) continue;
-    out[c.name] = sha8(`${(c.paths || []).join(',')}|${(c.experts || []).join(',')}`);
-  }
-  return out;
-}
-
-/** The cards added since the confirmation and the cards whose paths or experts changed. A plan with no card record names none. */
-function cardsChanged(text) {
-  const was = confirmedSettings(text);
-  if (!was || !was.cards || typeof was.cards !== 'object') return { added: [], changed: [] };
-  const now = cardsNow(text);
-  return {
-    added: Object.keys(now).filter((n) => !(n in was.cards)),
-    changed: Object.keys(now).filter((n) => n in was.cards && was.cards[n] !== now[n]),
-  };
 }
 
 /** Which recorded settings differ from now. A plan with no record (confirmed before this) names none. */
@@ -580,7 +553,7 @@ const readerIn = (cwd) => (rel) => {
  * Larger work needs the user's confirmation of the plan; a plan that says `tier: light` does not. The tests need a
  * confirmation and its hash. A plan that changed since is refused only for what is the user's (`userStanding`), or for
  * changed tests that fail the tests check. Otherwise the run answers `stale: true`, and code confirms it again; a commit
- * (`{ atCommit: true }`) answers `changedSince: true`, so the commit check can list what changed.
+ * (`{ atCommit: true }`) answers ok.
  */
 function checkConfirmed(text, { atCommit = false, readFile = () => null } = {}) {
   const data = stateLib.parseFrontMatter(text).data || {};
@@ -607,7 +580,7 @@ function checkConfirmed(text, { atCommit = false, readFile = () => null } = {}) 
     if (!tests.ok) return { ok: false, missing: 'tests', reason: `the plan changed after its tests were confirmed, and the tests check does not pass, so code cannot confirm them again: ${tests.reasons.join('; ')}` };
   }
   if (!atCommit) return { ok: true, hash: have, stale: true, settingsChanged: settingsChanged(text) };
-  return { ok: true, hash: have, changedSince: true, settingsChanged: settingsChanged(text), cards: cardsChanged(text) };
+  return { ok: true, hash: have, settingsChanged: settingsChanged(text) };
 }
 
 /**
@@ -691,12 +664,12 @@ function setConfirmed(text, key, { byCode = false } = {}) {
   // the open questions and the settings. `setup:` and each `setup@<folder>:` run on the user's machine, so their hashes
   // are recorded only here.
   if (key === 'plan_confirmed') {
-    const record = { ...(was || {}), ...settingsNow(next), user: confirmLib.userNow(next, lines), parts: confirmLib.partsOf(lines), lines: confirmLib.packed(confirmLib.lineHashes(lines)) };
+    const record = { ...(was || {}), ...settingsNow(next), user: confirmLib.userNow(next, lines), lines: confirmLib.packed(confirmLib.lineHashes(lines)) };
     const now = settingsNow(next);
     if (!('setup' in now)) delete record.setup;
     if (!('check_command' in now)) delete record.check_command;
     if (!('perRepo' in now)) delete record.perRepo;
-    delete record.testsSeen;
+    for (const k of ['parts', 'cards', 'testsSeen']) delete record[k];
     return setFrontLine(next, 'confirmed_settings', recordLine(record));
   }
   // The test plan: what stood at this confirmation is what the run builds. The settings the hash leaves out are
@@ -724,9 +697,7 @@ function setConfirmed(text, key, { byCode = false } = {}) {
   }
   const tests = confirmLib.testsHash(lines);
   if (was && was.user) record.user = was.user;
-  record.parts = (byCode && was && was.parts) || confirmLib.partsOf(lines);
   record.tests = tests;
-  record.testsSeen = (byCode && was && was.testsSeen) || tests;
   // What approves a stop of a card: only what the user saw. Code adds none; the user's yes adds the Tests section.
   const seen = [...confirmLib.unpacked(was && was.lines), ...(byCode ? [] : confirmLib.lineHashes(confirmLib.testLines(lines)))];
   if (seen.length > 0) record.lines = confirmLib.packed(seen);
@@ -1543,6 +1514,8 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   // The experts are chosen from the diff alone, and get the skills it selects.
   const change = parseDiff(diff);
   const experts = reviewExperts(available, change);
+  // What the review-when selectors chose, before the security add: review.md names /code-review only when it is empty.
+  const reviewSelected = [...experts];
   // A final review (any prepare that is not the check before a commit, `--delta`) always has security (the user,
   // 2026-12-02); the checks before a commit keep the selectors.
   if (!delta && !experts.includes('security') && available.some((e) => e.name === 'security' && e.stages.includes('review'))) experts.push('security');
@@ -1551,14 +1524,14 @@ function prepare(cwd, range = 'working', pluginRoot = PLUGIN_ROOT, { delta = fal
   for (const name of experts) {
     const sel = selectSkills(pluginRoot, name, 'review', change);
     skillProblems.push(...sel.problems);
-    if (sel.skills.length > 0 || sel.dropped.length > 0) skills[name] = { skills: sel.skills, dropped: sel.dropped };
+    if (sel.skills.length > 0) skills[name] = { skills: sel.skills };
   }
   // The shared rules ride with the skills, because the workflow cannot read files (see protocolText).
   const changedLines = countChangedLines(range === 'working' ? changes.diff : diff);
   return {
     changedLines,
     // The files of the diff that was saved: for a range, the range's files, not whatever the working tree holds.
-    hash, marker, range, diffFile, files: range === 'working' ? changes.files : change.files, available, experts, skills: { ...skills, _protocol: protocolText(pluginRoot) },
+    hash, marker, range, diffFile, files: range === 'working' ? changes.files : change.files, available, experts, reviewSelected, codeReviewPointer: reviewSelected.length === 0, skills: { ...skills, _protocol: protocolText(pluginRoot) },
     ...(skillProblems.length > 0 ? { skillProblems } : {}),
     ...(d && d.delta ? { delta: d.delta, deltaFile: d.deltaFile } : {}),
     ...(d && d.refused ? { deltaRefused: d.refused } : {}),
@@ -1600,12 +1573,70 @@ function checkBasis(f, loaded, pluginRoot = PLUGIN_ROOT) {
 }
 
 
+// ---- which skill files an agent opened ----
+
+const slashed = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+const SKILL_NAME = '([a-z0-9][a-z0-9-]*)';
+
+/** The skill a file path names: its last part is `experts/skills/<name>/skill.md`, with either slash and in any case. */
+function skillOfPath(p) {
+  const m = new RegExp(`(?:^|/)experts/skills/${SKILL_NAME}/skill\\.md$`).exec(slashed(p));
+  return m ? m[1] : null;
+}
+
+/** This project's own transcripts: Claude Code's folder for the project under the user's `.claude/projects`. */
+const transcriptRoot = (cwd) => path.join(os.homedir(), '.claude', 'projects', require('./usage.js').projectFolder(cwd));
+
+/**
+ * For each offer { expert, stage, skills }, the Reads of its skill files in the transcript of the agent that was
+ * offered them: { expert, stage, reads: { <skill>: 0 or 1 } }, or `reads: null` when no transcript is linked. The root
+ * is a parameter. A transcript is linked by its agent type and stage (the `.meta.json` beside it) and by the skills
+ * its prompt names, in a `SKILLS for this ...` header or as skill file paths, which must be the offered ones; a
+ * transcript links to one offer only, and an offer that two transcripts fit gets null. A skill is read when any Read
+ * names its file, however many times. Only offered skills are counted, and a file path is compared as text, never
+ * opened.
+ */
+function scanReads(root, offers) {
+  const audit = require('./audit.js');
+  const { taskText } = require('./usage.js');
+  const agents = audit.jsonlFiles(root).flatMap((file) => {
+    const meta = readJson(file.replace(/\.jsonl$/, '.meta.json'));
+    if (!meta || !meta.agentType) return [];
+    const lines = audit.readLines(file).map((x) => x.j);
+    const firstReply = lines.findIndex((j) => j.type === 'assistant');
+    const prompts = lines.slice(0, firstReply < 0 ? lines.length : firstReply).filter((j) => j.type === 'user' && typeof (j.message && j.message.content) === 'string');
+    if (prompts.length === 0) return [];
+    const prompt = taskText(prompts[prompts.length - 1].message.content);
+    const header = /SKILLS for this \w+ \(([^)]*)\)/.exec(prompt);
+    const named = [...(header ? header[1].split(',').map((n) => n.trim().toLowerCase()) : []), ...[...slashed(prompt).matchAll(new RegExp(`experts/skills/${SKILL_NAME}/skill\\.md`, 'g'))].map((m) => m[1])];
+    const read = new Set();
+    for (const j of lines) {
+      for (const t of audit.toolUses(j)) {
+        const skill = t.name === 'Read' && t.input ? skillOfPath(t.input.file_path || '') : null;
+        if (skill) read.add(skill);
+      }
+    }
+    return [{ type: String(meta.agentType).replace(/^.*:/, ''), stage: String(meta.description || '').split(':')[0], named: new Set(named), read, used: false }];
+  });
+  return offers.map((o) => {
+    const type = o.expert.startsWith('uw-') ? o.expert : `uw-expert-${o.expert}`;
+    const fits = agents.filter((a) => !a.used && a.type === type && a.stage === o.stage && a.named.size === o.skills.length && o.skills.every((s) => a.named.has(s)));
+    const hit = fits.length === 1 ? fits[0] : null;
+    if (hit) hit.used = true;
+    return { expert: o.expert, stage: o.stage, reads: hit ? Object.fromEntries(o.skills.map((s) => [s, hit.read.has(s) ? 1 : 0])) : null };
+  });
+}
+
 /**
  * Per expert, from the review records: the skills loaded, the findings by basis, the findings
  * each skill led to, the skills loaded and never cited, and every basis that failed its check.
+ * Also, for each expert and each skill, offered, read, cited and the rates (ledger.js measure). `reads` is the scan of
+ * the offers (scanReads); with `root` the transcripts there are scanned; with neither, read is unknown. The skills
+ * offered to the implementer, from the ledger's build rows, get a row beside the experts.
  */
-function attribution(cwd, pluginRoot = PLUGIN_ROOT) {
+function attribution(cwd, pluginRoot = PLUGIN_ROOT, { reads, root } = {}) {
   const experts = [];
+  const offers = [];
   for (const { name } of list(pluginRoot).experts) {
     const r = readJson(evidenceFile(cwd, 'review', name));
     if (!r) continue;
@@ -1627,8 +1658,27 @@ function attribution(cwd, pluginRoot = PLUGIN_ROOT) {
       if (e && Array.isArray(e.skills)) loadedAt[st] = e.skills;
     }
     experts.push({ expert: name, at: r.at, hash: r.hash, skillsLoaded: loaded, loadedAt, findings: findings.length, byBasis, bySkill, uncited: loaded.filter((s) => !bySkill[s]), problems });
+    offers.push({ expert: name, stage: 'review', skills: loaded, cited: new Set(loaded.filter((s) => bySkill[s] > 0)) });
   }
-  return { experts };
+  for (const row of require('./ledger.js').readAll(cwd)) {
+    const skills = row.kind === 'run' && row.phase === 'build' && !isPasteEra(row.pluginVersion) && row.skillsLoaded ? row.skillsLoaded.build : null;
+    if (Array.isArray(skills) && skills.length > 0) offers.push({ expert: 'uw-implementer', stage: 'build', skills, cited: new Set() });
+  }
+  const scanned = reads || (root ? scanReads(root, offers) : []);
+  const taken = new Set();
+  const measured = measure(offers.map((o) => {
+    const i = scanned.findIndex((x, k) => !taken.has(k) && x.expert === o.expert && x.stage === o.stage);
+    if (i >= 0) taken.add(i);
+    return { ...o, reads: i >= 0 ? scanned[i].reads : null };
+  }));
+  const measuredRow = (name) => ({
+    skills: Object.fromEntries(measured.skills.filter((m) => m.expert === name).map(({ expert, skill, ...counts }) => [skill, counts])),
+    ...measured.experts[name],
+    neverRead: measured.neverRead.filter((n) => n.expert === name).map((n) => n.skill),
+  });
+  const rows = experts.map((e) => ({ ...e, ...measuredRow(e.expert) }));
+  if (measured.experts['uw-implementer']) rows.push({ expert: 'uw-implementer', skillsLoaded: offers.filter((o) => o.expert === 'uw-implementer').flatMap((o) => o.skills), ...measuredRow('uw-implementer') });
+  return { experts: rows, perSkill: measured.perSkill };
 }
 
 /**
@@ -1888,15 +1938,6 @@ function handTests(cwd, command, planFile) {
   return { related: readRelatedRecord(cwd), ...(applies && record.failures.length > 0 ? { old: record.failures } : {}) };
 }
 
-/** The sections and cards that changed since the confirmation, by name, for the commit by hand (rule 8). */
-function changedParts(text) {
-  const record = confirmLib.recordOf(text);
-  const lines = confirmedLines(text);
-  if (!record || !record.parts) return [];
-  const tests = record.testsSeen && record.testsSeen !== confirmLib.testsHash(lines) ? ['the test plan changed'] : [];
-  return [...confirmLib.partChanges(record.parts, confirmLib.partsOf(lines)), ...tests];
-}
-
 /** The confirmation part: the confirmation still stands for the plan (feature work, the plan it was given). */
 function confirmationPart(cwd, planFile, options) {
   if (options.stage !== 'feature' || !planFile) return undefined;
@@ -1906,7 +1947,7 @@ function confirmationPart(cwd, planFile, options) {
     if (!c.ok) return { ok: false, missing: c.missing, reason: c.reason };
     // Rule 1: the commit shows that the agent judged the work small, and whether the user was asked.
     const light = confirmLib.isLight(text) ? { light: { asked: stateLib.parseFrontMatter(text).data.plan_confirmed === true } } : {};
-    return { ok: true, settingsChanged: c.settingsChanged || [], ...light, ...(c.changedSince ? { changedSince: true, cards: c.cards, parts: changedParts(text) } : {}) };
+    return { ok: true, settingsChanged: c.settingsChanged || [], ...light };
   } catch (err) {
     return { error: `the plan could not be read (${err.code || err.message})` };
   }
@@ -2169,7 +2210,7 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
  * For each card of the plan: its fields, its context pack and preflight
  * (`pack`), its build briefs and the review skills of the experts that may check it, both chosen
  * from the card's planned files and text (the card's diff does not exist yet), and the experts it is
- * held to. Skill texts go once into `skillTexts`; cards name them. `args` holds plan, feature and
+ * held to. Skill paths go once into `skillPointers` and their when-lines into `skillWhen`; cards name them. `args` holds plan, feature and
  * an optional resume ({ card, testFiles, reason } or { all: true }).
  */
 function runArgs(pluginRoot, cwd, args) {
@@ -2197,9 +2238,11 @@ function runArgs(pluginRoot, cwd, args) {
     // What run-start recorded there (the other repositories of the plan and their bases) is kept.
     fs.writeFileSync(runFile, `${JSON.stringify({ ...runSaved, base, plan: args.plan, feature: args.feature, at: new Date().toISOString() }, null, 2)}\n`);
   }
-  const skillTexts = {};
+  const skillPointers = {};
+  const skillWhen = {};
   const keep = (skills) => skills.map((s) => {
-    skillTexts[s.name] = s.text;
+    skillPointers[s.name] = s.path;
+    skillWhen[s.name] = s.when;
     return s.name;
   });
   // A card run again within the plan (--resume without --accept on a held card) starts from its
@@ -2234,7 +2277,8 @@ function runArgs(pluginRoot, cwd, args) {
   return {
     base,
     cards,
-    skillTexts,
+    skillPointers,
+    skillWhen,
     available,
     protocol: protocolText(pluginRoot),
     cli: `node "${fwdPath(path.join(pluginRoot, 'experts', 'experts.js'))}"`,
@@ -2427,7 +2471,7 @@ function main(argv) {
       return out({ findings: allFindings(o.cwd, fingerprint(o.cwd), names).filter((f) => blocking(f)) });
     }
     if (o.cmd === 'resolve') return out(resolve(o.cwd, o.id, o.reason, o.pluginRoot));
-    if (o.cmd === 'attribution') return out(attribution(o.cwd, o.pluginRoot));
+    if (o.cmd === 'attribution') return out(attribution(o.cwd, o.pluginRoot, { root: transcriptRoot(o.cwd) }));
     if (o.cmd === 'script') {
       if (!o.phase) fail('script needs --phase <plan|tests|build|review|harvest>');
       return out(stageScript(o.pluginRoot, o.cwd, o.phase, { argsFile: o.argsFile, files: o.files, merges: o.merges }));
@@ -2477,7 +2521,6 @@ module.exports = {
   codeConfirm,
   setConfirmed,
   settingsChanged,
-  cardsChanged,
   rangeCheck,
   SETTING_KEYS,
   setFrontLine,
@@ -2532,6 +2575,9 @@ module.exports = {
   allFindings,
   checkBasis,
   attribution,
+  skillOfPath,
+  scanReads,
+  transcriptRoot,
 };
 
 if (require.main === module) main(process.argv.slice(2));

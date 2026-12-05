@@ -76,26 +76,24 @@ test('review: an added except line selects failure-handling; the same word in a 
   assert.ok(!names(ex.selectSkills(PLUGIN, 'developer', 'review', removedOnly)).includes('failure-handling'));
 });
 
-test('build: skills come in list order, and what does not fit under the cap is named in dropped', () => {
+test('build: skills come in list order', () => {
   const change = ex.parseDiff(diffOf({ 'a.py': ['try:', 'except ValueError:'], 'b.go': ['x'] }));
   const all = ex.selectSkills(PLUGIN, 'developer', 'build', change);
   assert.deepEqual(names(all), ['failure-handling', 'python-craft', 'go-craft', ...ALWAYS]);
-  const first = Buffer.byteLength(all.skills[0].text);
-  const capped = ex.selectSkills(PLUGIN, 'developer', 'build', change, first + 10);
-  assert.deepEqual(names(capped), ['failure-handling']);
-  assert.ok(capped.dropped.includes('python-craft') && capped.dropped.includes('engineering-principles'));
 });
 
-test('build: the injected text is the skill file itself, not a summary of it', () => {
+test('build: the pointer names the skill file itself, and readSkill still reads its body for the quote check', () => {
   const go = build({ 'x.go': ['x'] }).skills.find((s) => s.name === 'go-craft');
-  const raw = fs.readFileSync(path.join(PLUGIN, 'experts', 'skills', 'go-craft', 'skill.md'), 'utf8');
-  assert.equal(go.text, raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim(), 'the body, without the frontmatter that only code reads');
-  assert.ok(!go.text.startsWith('---') && go.text.startsWith('# '));
+  const file = path.join(PLUGIN, 'experts', 'skills', 'go-craft', 'skill.md');
+  assert.equal(path.resolve(go.path), path.resolve(file));
+  const body = ex.readSkill(PLUGIN, 'go-craft').text;
+  assert.equal(body, fs.readFileSync(file, 'utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim(), 'the body, without the frontmatter that only code reads');
+  assert.ok(!body.startsWith('---') && body.startsWith('# '));
 });
 
 test('review: an expert with no skills list gets none, and no problem', () => {
   const sel = ex.selectSkills(PLUGIN, 'security', 'review', ex.parseDiff(diffOf({ 'a.go': ['x'] })));
-  assert.deepEqual(sel, { skills: [], dropped: [], problems: [] });
+  assert.deepEqual(sel, { skills: [], problems: [] });
 });
 
 // ---- prepare reads the saved diff, so a committed range selects too ---------------
@@ -158,9 +156,9 @@ test('parseSkillsFile: stages in order, selectors parsed, plan lines bare, probl
   assert.ok(r.problems.some((p) => /review: c has no/.test(p)) && r.problems.some((p) => /"## nonsense" is not a stage/.test(p)));
 });
 
-// ---- the workflows paste what they were given ------------------------------------
+// ---- the workflows list the pointers they were given ------------------------------------
 
-const SKILL = { name: 'go-craft', text: '# Go craft\n\nMARKER-GO-SKILL' };
+const SKILL = { name: 'go-craft', path: '/p/experts/skills/go-craft/skill.md', when: 'MARKER-GO-WHEN' };
 
 test('build.js: skills on a brief reach the prompts after the brief, and the result names them', async () => {
   const responder = (call) =>
@@ -168,7 +166,8 @@ test('build.js: skills on a brief reach the prompts after the brief, and the res
   const { result, calls } = await loadWorkflow(path.join(PLUGIN, 'phases', 'build.js'))({ plan: 'PLAN-x.md', briefs: [{ name: 'developer', text: 'Brief body.', skills: [SKILL, { name: 'bad' }] }] }, responder);
   assert.deepEqual(result.skillsLoaded, ['go-craft']);
   for (const c of calls) {
-    assert.ok(c.prompt.indexOf('MARKER-GO-SKILL') > c.prompt.indexOf('Brief body.'), c.label);
+    assert.ok(c.prompt.indexOf(SKILL.path) > c.prompt.indexOf('Brief body.'), c.label);
+    assert.ok(c.prompt.includes('MARKER-GO-WHEN'), c.label);
     assert.match(c.prompt, /SKILLS for this change \(go-craft\)/);
   }
   const none = await loadWorkflow(path.join(PLUGIN, 'phases', 'build.js'))({ plan: 'PLAN-x.md', briefs: [{ name: 'developer', text: 'Brief body.' }] }, responder);
@@ -176,15 +175,15 @@ test('build.js: skills on a brief reach the prompts after the brief, and the res
   for (const c of none.calls) assert.ok(!c.prompt.includes('SKILLS for this change'));
 });
 
-test('review.js: the expert gets its own skills pasted in, the lane records them, and an expert without any is told not to look', async () => {
+test('review.js: the expert gets its own skill pointers listed, the lane records them, and an expert without any is told not to look', async () => {
   const available = ex.list(PLUGIN).experts;
-  const args = { available, experts: ['developer', 'security'], diffFile: '.ultimate-workflow/review.diff', expertsDir: '/p/experts', skills: { developer: { skills: [SKILL], dropped: [] } } };
+  const args = { available, experts: ['developer', 'security'], diffFile: '.ultimate-workflow/review.diff', expertsDir: '/p/experts', skills: { developer: { skills: [SKILL] } } };
   const clean = (call) => (call.label === 'recheck' ? { experts: [] } : { findings: [], lensVerdict: `clean through ${call.label}` });
   const { result, calls } = await loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'))(args, clean);
   const dev = calls.find((c) => c.label === 'developer');
   const sec = calls.find((c) => c.label === 'security');
-  assert.match(dev.prompt, /SKILLS for this change \(go-craft\)[\s\S]*MARKER-GO-SKILL/);
-  assert.ok(!sec.prompt.includes('MARKER-GO-SKILL'));
+  assert.match(dev.prompt, /SKILLS for this change \(go-craft\)[\s\S]*\/p\/experts\/skills\/go-craft\/skill\.md/);
+  assert.ok(!sec.prompt.includes(SKILL.path));
   assert.match(sec.prompt, /No skill applies to this change/);
   assert.ok(!calls.find((c) => c.label === 'correctness').prompt.includes('SKILLS for this change'), 'core lenses get no skills');
   assert.deepEqual(result.expertLane.skillsLoaded, { developer: ['go-craft'], security: [] });
@@ -208,7 +207,7 @@ test('prepare: a user git config with no diff prefixes or forced colour still se
   }
 });
 
-test('review: a change that matches every developer skill gets all of them, and the lane carries none left out', async () => {
+test('review: a change that matches every developer skill gets all of them', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-skills-'));
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.com');
@@ -220,7 +219,6 @@ test('review: a change that matches every developer skill gets all of them, and 
   for (const f of ['a.py', 'b.tsx', 'c.go', 'd.rs', 'e.java']) fs.writeFileSync(path.join(dir, f), 'try { x } catch (e) {}\n');
   fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
   const p = ex.prepare(dir, 'working', PLUGIN);
-  assert.deepEqual(p.skills.developer.dropped, []);
   assert.ok(!(p.skillProblems || []).some((m) => /left out/.test(m)), JSON.stringify(p.skillProblems));
   const names = p.skills.developer.skills.map((s) => s.name);
   for (const n of ['failure-handling', 'dependency-discipline']) assert.ok(names.includes(n), n);
@@ -229,24 +227,25 @@ test('review: a change that matches every developer skill gets all of them, and 
     { available: ex.list(PLUGIN).experts, experts: ['developer'], diffFile: 'd', expertsDir: '/p', skills: p.skills },
     clean
   );
-  assert.deepEqual(result.expertLane.skillsDropped.developer, p.skills.developer.dropped);
+  assert.deepEqual(result.expertLane.skillsLoaded.developer, names);
 });
 
 // ---- plan: a selection question, because no code can see the draft --------------
 
-test('skills --stage plan: each planning expert offers the skills its plan.md lists, with a headline and the text', () => {
+test('skills --stage plan: each planning expert offers the skills its plan.md lists, with a headline and the path', () => {
   const k = ex.planSkills(PLUGIN);
   assert.deepEqual(k.problems, []);
   assert.deepEqual(k.skills.developer.map((s) => s.name), ['engineering-principles', 'telemetry-in-code', 'web-performance', 'dependency-discipline', 'failure-handling']);
   for (const s of k.skills.developer) {
     assert.equal(s.headline, ex.readSkill(PLUGIN, s.name).meta.description, 'the headline is the skill\'s own description');
-    assert.ok(s.text.startsWith('# ') && !s.text.includes('\ndescription: '));
+    assert.equal(s.path, path.join(PLUGIN, 'experts', 'skills', s.name, 'skill.md').replace(/\\/g, '/'));
+    assert.equal('text' in s, false);
   }
   assert.deepEqual(k.skills.security.map((s) => s.name), ['personal-data-exposure']);
 });
 
 const PLAN_MD = '---\nplan_confirmed: false\n---\n# Plan\n\nAdd a retry around the payment call.\n';
-const OFFER = { developer: [{ name: 'failure-handling', headline: 'load when the plan adds retries', text: '# Failure\n\nMARKER-FAILURE' }, { name: 'dependency-discipline', headline: 'load when deps change', text: '# Deps\n\nMARKER-DEPS' }] };
+const OFFER = { developer: [{ name: 'failure-handling', headline: 'load when the plan adds retries', path: '/p/experts/skills/failure-handling/skill.md' }, { name: 'dependency-discipline', headline: 'load when deps change', path: '/p/experts/skills/dependency-discipline/skill.md' }] };
 const planRun = (args, select) =>
   loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
     { feature: 'retry payments', available: ex.list(PLUGIN).experts, expertsDir: '/p/experts', ...args },
@@ -257,7 +256,7 @@ const planRun = (args, select) =>
     }
   );
 
-test('plan: the synthesis call is offered the skills with headlines, and only the chosen text reaches the expert', async () => {
+test('plan: the synthesis call is offered the skills with headlines, and only the chosen path reaches the expert', async () => {
   let asked = null;
   const { result, calls } = await planRun({ skills: OFFER }, (call) => {
     asked = call;
@@ -266,13 +265,13 @@ test('plan: the synthesis call is offered the skills with headlines, and only th
   assert.match(asked.prompt, /expert developer, skill failure-handling: load when the plan adds retries/);
   assert.ok(asked.schema.required.includes('skills'));
   const dev = calls.find((c) => c.label === 'plan:developer');
-  assert.match(dev.prompt, /SKILLS for this plan \(failure-handling\)[\s\S]*MARKER-FAILURE/);
-  assert.ok(!dev.prompt.includes('MARKER-DEPS'));
+  assert.match(dev.prompt, /SKILLS for this plan \(failure-handling\)[\s\S]*\/p\/experts\/skills\/failure-handling\/skill\.md/);
+  assert.ok(!dev.prompt.includes('dependency-discipline/skill.md'));
   assert.deepEqual(result.expertLane.skillsLoaded.developer, ['failure-handling']);
   assert.equal(result.expertLane.skillReasons.length, 1);
 });
 
-test('plan: a skill not on offer, or for an expert that does not take part, is reported and never pasted', async () => {
+test('plan: a skill not on offer, or for an expert that does not take part, is reported and never listed', async () => {
   const { result, calls } = await planRun({ skills: OFFER }, () => ({
     experts: [{ name: 'developer', why: 'x' }],
     skills: [{ expert: 'developer', name: 'go-craft', why: 'x' }, { expert: 'security', name: 'failure-handling', why: 'x' }],
@@ -327,7 +326,8 @@ test('build.js: test-craft reaches the test-writing prompt once, with both brief
   const { result, calls } = await loadWorkflow(path.join(PLUGIN, 'phases', 'build.js'))({ plan: 'PLAN-x.md', briefs: b }, responder);
   const w = calls.find((c) => c.label === 'write-tests');
   assert.match(w.prompt, /STANDING BRIEF, from developer, quality/);
-  assert.equal((w.prompt.match(/^# Test craft$/gm) || []).length, 1);
+  const craft = b.flatMap((x) => x.skills).find((x) => x.name === 'test-craft');
+  assert.equal(w.prompt.split(craft.path).length - 1, 1, 'the test-craft pointer is listed once');
   assert.ok(result.skillsLoaded.includes('test-craft') && result.skillsLoaded.includes('python-craft'));
 });
 
@@ -434,10 +434,10 @@ test('architect review: a change touching many AWS areas gets every matching ski
   const sel = ex.selectSkills(PLUGIN, 'architect', 'review', ex.parseDiff(diffOf({ 'a.tf': [
     'resource "aws_lambda_event_source_mapping" "x" {', 'resource "aws_sqs_queue" "q" {', 'resource "aws_sfn_state_machine" "y" {',
     'resource "aws_apigatewayv2_api" "z" {', 'tenant_id = var.t', 'resource "aws_elasticache_cluster" "c" {'] })));
-  const total = sel.skills.reduce((n, s) => n + Buffer.byteLength(s.text), 0);
+  const total = sel.skills.reduce((n, s) => n + Buffer.byteLength(ex.readSkill(PLUGIN, s.name).text), 0);
   assert.ok(total > 40 * 1024, `${total} bytes: past the old 40 KB cap`);
   assert.equal(sel.skills[0].name, 'lambda-event-sources', 'the most specific first');
-  assert.deepEqual(sel.dropped, [], 'nothing is left out');
+  assert.equal('dropped' in sel, false, 'there is no cap, so nothing is left out');
 });
 
 // ---- devops: skills by file type and construct; the build brief only for infrastructure work ----
@@ -586,7 +586,7 @@ test('frontend review: a change that matches every review skill gets all six, wi
     ],
   });
   assert.deepEqual(names(sel), ['semantics-and-aria', 'visual-accessibility', 'ui-on-real-data', 'responsive-and-devices', 'rtl-and-direction', 'motion']);
-  assert.deepEqual(sel.dropped, []);
+  assert.equal('dropped' in sel, false);
 });
 
 test('frontend review: a Go or Python change with words like "shortly", "transition" or "fixed" selects no frontend skill', () => {
@@ -632,7 +632,7 @@ test('genai review: each skill is chosen by its own code, and all four together 
     'agent/run.py': ['from anthropic import Anthropic', 'if block.type == "tool_use":', 'q = embed_query(text)', "rt = boto3.client('bedrock-runtime')"],
   })));
   assert.deepEqual(names(all), ['agent-loops-and-tools', 'model-calls', 'bedrock-and-agentcore', 'rag-retrieval']);
-  assert.deepEqual(all.dropped, []);
+  assert.equal('dropped' in all, false);
 });
 
 test('genai review: ordinary application code, and a link to the vendor docs, select no genai skill', () => {
@@ -662,7 +662,7 @@ test('developer review: a lazy main image selects web-performance; a backend fil
 
 test('developer review: a React diff with a catch, an image and telemetry setup gets every matching skill', () => {
   const sel = review({ 'app/page.tsx': ['try { load() } catch (e) { throw e }', '<img src={hero} loading="lazy" />', "import { trace } from '@opentelemetry/api';"] });
-  assert.deepEqual(sel.dropped, []);
+  assert.equal('dropped' in sel, false);
   assert.ok(names(sel).includes('web-performance') && names(sel).includes('telemetry-in-code'));
   assert.ok(names(sel).includes('failure-handling'));
 });
@@ -689,7 +689,7 @@ test('data review: soft deletes, lifecycle rules and a new personal column selec
 test('architect review: on a mixed serverless change, alarms-and-slos loads after the serverless skills and aws-well-architected is no longer left out', () => {
   const sel = ex.selectSkills(PLUGIN, 'architect', 'review', ex.parseDiff(diffOf({ 'infra/main.tf': ['resource "aws_cloudwatch_metric_alarm" "x" {', 'resource "aws_sqs_queue" "q" {', 'resource "aws_lambda_event_source_mapping" "m" {', 'resource "aws_sfn_state_machine" "s" {'] })));
   assert.deepEqual(names(sel), ['lambda-event-sources', 'aws-messaging', 'step-functions', 'alarms-and-slos', 'aws-well-architected']);
-  assert.deepEqual(sel.dropped, []);
+  assert.equal('dropped' in sel, false);
 });
 
 test('review workflow: an expert finding keeps its basis and quote in the lane, and the prompt asks for them', async () => {
@@ -711,4 +711,95 @@ test('review workflow: an expert finding keeps its basis and quote in the lane, 
   assert.strictEqual(f.basisQuote, 'quoted words');
   const asked = prompts.find((c) => c.label === 'developer');
   assert.match(JSON.stringify(asked), /basisQuote/, 'the expert is told to give the basis and quote');
+});
+
+// ---- skills are pointers: { name, path, when } and a Read, never the text ------------------------
+
+const SKILLS_DIR = path.join(PLUGIN, 'experts', 'skills');
+const sentences = (text) => String(text).replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/);
+const slices80 = (body) => {
+  const out = [];
+  for (let i = 0; i + 80 <= body.length; i += 80) out.push(body.slice(i, i + 80));
+  return out;
+};
+
+test('selectSkills returns exactly { name, path, when }: an absolute forward-slash path that exists, and the skill\'s own description', () => {
+  const sel = build({ 'cmd/server/main.go': ['func main() {}'] });
+  assert.ok(sel.skills.length > 0, 'the change matches real selectors');
+  for (const s of sel.skills) {
+    assert.deepEqual(Object.keys(s).sort(), ['name', 'path', 'when'], s.name);
+    assert.ok(path.isAbsolute(s.path) && !s.path.includes('\\'), `${s.name}: ${s.path}`);
+    assert.ok(s.path.endsWith(`experts/skills/${s.name}/skill.md`), s.path);
+    assert.ok(fs.existsSync(s.path), `${s.path} exists`);
+    assert.equal(s.when, ex.readSkill(PLUGIN, s.name).meta.description);
+  }
+});
+
+test('selectSkills names are those of today for a files: change, an added: change and an always-only change', () => {
+  const table = {
+    files: [{ 'cmd/main.go': ['x'] }, ['go-craft', ...ALWAYS]],
+    added: [{ 'a.py': ['try:', 'except ValueError:'] }, ['failure-handling', 'python-craft', ...ALWAYS]],
+    always: [{ 'README.md': ['x'] }, [...ALWAYS]],
+  };
+  for (const [kind, [files, expected]] of Object.entries(table)) assert.deepEqual(names(build(files)), expected, kind);
+});
+
+test('selectSkills: an unreadable skill stays in problems; there is no dropped field and no byte cap', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-skills-root-'));
+  fs.mkdirSync(path.join(root, 'experts', 'developer'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'experts', 'skills', 'go-craft'), { recursive: true });
+  fs.copyFileSync(path.join(SKILLS_DIR, 'go-craft', 'skill.md'), path.join(root, 'experts', 'skills', 'go-craft', 'skill.md'));
+  fs.writeFileSync(path.join(root, 'experts', 'developer', 'skills.md'), '# Skills: developer\n\n## build\n\n- missing-skill (files: *.go)\n- go-craft (files: *.go)\n');
+  const change = ex.parseDiff(diffOf({ 'a.go': ['x'] }));
+  const sel = ex.selectSkills(root, 'developer', 'build', change, 1);
+  assert.deepEqual(sel.skills.map((s) => s.name), ['go-craft'], 'a cap of one byte drops nothing');
+  assert.equal('dropped' in sel, false);
+  assert.deepEqual(sel.problems, ['developer/skills.md names missing-skill, which cannot be read']);
+});
+
+test('skillBlock: the review prompt lists each pointer once with its when-line, tells the agent to Read them, and holds no skill text', async () => {
+  const sel = ex.selectSkills(PLUGIN, 'developer', 'review', ex.parseDiff(diffOf({ 'package-lock.json': ['x'] })));
+  assert.ok(sel.skills.length > 0);
+  const args = { available: ex.list(PLUGIN).experts, experts: ['developer'], diffFile: '.ultimate-workflow/review.diff', expertsDir: '/p/experts', skills: { developer: { skills: sel.skills } } };
+  const clean = (call) => (call.label === 'recheck' ? { experts: [] } : { findings: [], lensVerdict: `clean through ${call.label}` });
+  const { result, calls } = await loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'))(args, clean);
+  const prompt = calls.find((c) => c.label === 'developer').prompt;
+  assert.deepEqual(result.expertLane.skillsLoaded.developer, sel.skills.map((s) => s.name), 'the pointers are not dropped');
+  for (const s of sel.skills) {
+    assert.equal(prompt.split(s.path).length - 1, 1, `${s.path} appears once`);
+    assert.ok(prompt.includes(s.when), `${s.name} has its when-line`);
+    for (const slice of slices80(ex.readSkill(PLUGIN, s.name).text)) assert.ok(!prompt.includes(slice), `${s.name} body is not in the prompt`);
+  }
+  assert.ok(sentences(prompt).some((t) => /\bRead\b/.test(t) && /before/i.test(t) && /finding/i.test(t)), 'a sentence tells the agent to Read the paths before it looks for findings');
+  assert.ok(!/do not open other skill files/i.test(prompt), 'the prompt does not ban opening the listed files');
+});
+
+test('plan.js: the expert prompt holds each chosen path and no ban on opening skill files', async () => {
+  const picked = ['failure-handling', 'dependency-discipline'].map((name) => ({ name, headline: ex.readSkill(PLUGIN, name).meta.description, when: ex.readSkill(PLUGIN, name).meta.description, path: path.join(SKILLS_DIR, name, 'skill.md').replace(/\\/g, '/') }));
+  const { calls } = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
+    { feature: 'retry payments', available: ex.list(PLUGIN).experts, expertsDir: '/p/experts', skills: { developer: picked } },
+    (call) => {
+      if (call.label.startsWith('plan:')) return { summary: 's', constraints: [], risks: [], questions: [] };
+      if (call.label === 'synthesise') {
+        return { planMarkdown: '---\nplan_confirmed: false\n---\n# Plan\n', openQuestions: [], deviations: [], experts: [{ name: 'developer', why: 'new retry' }], skills: picked.map((p) => ({ expert: 'developer', name: p.name, why: 'x' })) };
+      }
+      return { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' };
+    }
+  );
+  const dev = calls.find((c) => c.label === 'plan:developer');
+  for (const p of picked) {
+    assert.ok(dev.prompt.includes(p.path), `${p.name} path is in the prompt`);
+    for (const slice of slices80(ex.readSkill(PLUGIN, p.name).text)) assert.ok(!dev.prompt.includes(slice), `${p.name} body is not in the prompt`);
+  }
+  assert.ok(!/do not open other skill files/i.test(dev.prompt), 'the prompt does not ban opening the listed files');
+});
+
+test('the eval harness still pastes: an expert arm task holds the body of each selected skill, and never undefined', () => {
+  const run = require('./eval/lib/run.js');
+  const diff = diffOf({ 'package-lock.json': ['x'] });
+  const sel = ex.selectSkills(PLUGIN, 'developer', 'review', ex.parseDiff(diff));
+  assert.ok(sel.skills.length > 0);
+  const task = run.reviewerTask({ arm: { kind: 'expert', expert: 'developer', label: 'dev' }, run: 1, cases: [{ id: 'c1', summary: 's', diff }], diffDir: '/d', resultFile: '/r.json', ctx: { plugin: PLUGIN } });
+  for (const s of sel.skills) assert.ok(task.includes(ex.readSkill(PLUGIN, s.name).text), `${s.name} body is pasted`);
+  assert.ok(!task.includes('undefined'));
 });

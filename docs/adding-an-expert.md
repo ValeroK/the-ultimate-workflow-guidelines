@@ -32,7 +32,7 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
  /plan      draft the plan
             ask (model): "which of these experts apply, and which of their offered
             skills does this draft need?"           <- both lists are found in code
-            each selected expert with a plan stage gets its chosen skills pasted in and
+            each selected expert with a plan stage gets its chosen skills listed as paths to read, and
             adds constraints, risks, questions
             the input is written into the plan under "Expert input"; you confirm the plan
             of larger work
@@ -64,9 +64,9 @@ An expert added at the commit check was never consulted at planning. It reviews,
 
 ## Shared skills
 
-A skill is knowledge an expert needs only when the change calls for it: a principles reference, a failure-handling checklist, a language's idioms, how to write a test. It is not an expert and is never selected on its own. It is also not the same thing as the payload's `skills/` folder: those are `SKILL.md` guideline skills the host loads by itself; these are `skill.md` files that code pastes into an expert's prompt.
+A skill is knowledge an expert needs only when the change calls for it: a principles reference, a failure-handling checklist, a language's idioms, how to write a test. It is not an expert and is never selected on its own. It is also not the same thing as the payload's `skills/` folder: those are `SKILL.md` guideline skills the host loads by itself; these are `skill.md` files that code lists in an expert's prompt.
 
-**Where.** `.cursor-plugin/ultimate-workflow/experts/skills/<name>/skill.md`, with a `NOTICE.md` beside it. The file is `skill.md`, not `SKILL.md`, so no host loads it on every turn. At most 16 KB. It opens with frontmatter that code reads and never pastes:
+**Where.** `.cursor-plugin/ultimate-workflow/experts/skills/<name>/skill.md`, with a `NOTICE.md` beside it. The file is `skill.md`, not `SKILL.md`, so no host loads it on every turn. At most 16 KB. It opens with frontmatter that code reads:
 
 ```
 ---
@@ -89,11 +89,11 @@ No reference lists skills; the contract refuses one that does, so a selector has
 
 The part in parentheses is the selector: `files:` globs, `added:` a regular expression, or `always`. A glob without a `/` matches the file's base name at any depth (`*.tf`); one with a `/` matches the whole path from the repository root, with `*` inside one directory and `**/` across any number (`.github/workflows/*.yml`, `**/templates/*.yaml`). Join a `files:` and an `added:` part with `; ` to match when either does, as the architect does for AWS infrastructure: `(files: *.tf, template.yaml; added: AWS::|boto3)`. At plan a line is the skill's name alone: the model chooses by the skill's `description`.
 
-**Who chooses: code, not the expert.** In two smoke runs an expert told to "read the skill whose cue matches" opened none. So the choice is made before the agent runs and the text is pasted into its prompt:
+**Who chooses: code, not the expert.** In two smoke runs an expert told to "read the skill whose cue matches" opened none. So the choice is made before the agent runs and the prompt lists the path of each chosen skill for the expert to Read:
 
 | Stage | Chosen by | Matched against | Lane fields |
 |---|---|---|---|
-| review | `experts.js prepare` | the saved diff: changed file names and added lines (read with fixed `a/` `b/` prefixes, so any range and any git config work) | `skillsLoaded`, `skillsDropped` (kept in the evidence) |
+| review | `experts.js prepare` | the saved diff: changed file names and added lines (read with fixed `a/` `b/` prefixes, so any range and any git config work) | `skillsLoaded` (kept in the evidence) |
 | build | `experts.js brief --plan <plan>` | file names the plan mentions (in backticks, or with a slash) and the plan's text | `skillsLoaded` |
 | tests | `experts.js skills --stage tests --plan <plan>` | the same as build | `skillsLoaded` |
 | plan | a model: the call that chooses the experts must also name the skills the draft needs, from the list `experts.js skills --stage plan` prints | the draft, by the model | `skillsLoaded`, `skillReasons`, `ignoredSkills` |
@@ -194,7 +194,7 @@ readonly: true
    - At the **tests** stage (only with `always: [tests]`; keep this line only then): `experts/{{name}}/references/tests.md`.
    - At the **build** stage you are not run: `experts/{{name}}/references/build.md` is a brief the implementer gets while it writes.
    - At the **review** stage: `experts/{{name}}/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository. You have no shell: you cannot run anything, and you change nothing.
 ```
@@ -386,7 +386,7 @@ Claude Code takes bare tool names in `tools:`; it cannot restrict `WebFetch` to 
 
 - That the model recalls well enough *with the real repository in front of it and with more than one expert to choose between*. The check below had only the diff, and a single expert.
 - That experts taking part at plan and tests time improves the plan and the tests. Five experts exist and none of their plan or tests input has been measured; only review has (`evals/experts/results/README.md`).
-- That skills pasted at build, tests and plan change what gets written. Unmeasured; at review, on a saturated corpus, they caused no loss and showed no gain.
+- That skills given at build, tests and plan change what gets written. Unmeasured; at review, on a saturated corpus, they caused no loss and showed no gain.
 - That a commit gate stops a forgotten check. The gate predicates are unit-tested; whether a host fires the hook reliably is measured only for Claude Code, and only for edits, not yet for `Bash`.
 - That the plan-time expert input is read and honoured by the implementer. The workflow tells it to; nothing checks the result except the experts' own review.
 
@@ -394,7 +394,7 @@ Claude Code takes bare tool names in `tools:`; it cannot restrict `WebFetch` to 
 
 **Did the skills come into play? Two records answer it on every run, before any eval.**
 
-- **What was loaded.** Each stage's record (`.ultimate-workflow/experts/<stage>/<expert>.json`) keeps `skills`: the skills pasted into that expert's prompt at plan, tests and review. A skill not listed did not contribute to that run. The build stage reports `skillsLoaded` in its result and keeps no record.
+- **What was loaded.** Each stage's record (`.ultimate-workflow/experts/<stage>/<expert>.json`) keeps `skills`: the skills listed in that expert's prompt at plan, tests and review. A skill not listed did not contribute to that run. The build stage reports `skillsLoaded` in its result and keeps no record.
 - **Where each finding came from.** At review every expert finding carries `basis`: `skill:<name>` with `basisQuote` (the skill row's words, copied), `reference:<category>`, or `general` for the model's own knowledge. `record` checks a skill basis: the skill exists, it was loaded for that expert in that run, and the quote is in its text (case, markdown and source tags ignored). A failed check is kept on the finding as `basisCheck` and listed in `basisProblems`; it does not block the commit.
 - **The report.** `/ultimate-workflow:expert-attribution` (or `node experts/experts.js attribution`) gives, per expert: the skills loaded at each stage, the findings by basis, the findings each skill led to, the skills loaded and never cited, and every basis that failed its check.
 

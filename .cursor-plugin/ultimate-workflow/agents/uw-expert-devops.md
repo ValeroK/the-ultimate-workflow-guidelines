@@ -6,6 +6,7 @@ stages: [plan, build, review]
 review-when: files: Dockerfile, *.Dockerfile, Dockerfile.*, .dockerignore, docker-compose*.yml, docker-compose*.yaml, compose*.yml, compose*.yaml, *.tf, *.tfvars, *.hcl, template.yaml, template.yml, samconfig.toml, cdk.json, serverless.yml, Chart.yaml, values*.yaml, **/k8s/**/*, **/kubernetes/**/*, **/helm/**/*, .github/workflows/*.yml, .github/workflows/*.yaml, .gitlab-ci.yml, Jenkinsfile, buildspec.yml, buildspec.yaml, azure-pipelines.yml, .circleci/**/*, Procfile; added: AWS::|aws-cdk-lib|from aws_cdk|@aws-cdk/
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # DevOps engineer expert
@@ -44,6 +45,6 @@ readonly: true
    - At the **plan** stage: `experts/devops/references/plan.md`.
    - At the **build** stage you are not run: `experts/devops/references/build.md` is a brief the implementer gets, with the skills it selects, when the plan names infrastructure, workflow, container or manifest files; on other builds it is left out.
    - At the **review** stage: `experts/devops/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You have no shell: you cannot run a plan, a build or a deploy, and you change nothing.

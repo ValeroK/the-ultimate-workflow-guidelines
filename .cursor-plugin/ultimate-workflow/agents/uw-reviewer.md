@@ -3,6 +3,7 @@ name: uw-reviewer
 description: Reviews a diff through one assigned lens, or adversarially verifies findings. Read-only. Used by the ultimate-workflow review phase.
 tools: Read, Grep, Glob, Bash
 readonly: true
+maxTurns: 40
 ---
 
 # Reviewer

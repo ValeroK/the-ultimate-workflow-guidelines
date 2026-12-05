@@ -110,8 +110,9 @@ function armInstructions(arm, ctx) {
 
 /**
  * The skills an expert arm is given, chosen per case by the same code the review command uses
- * (`experts.js` selectSkills over the case's diff), so the eval measures what ships. Each text is
- * pasted once; each case line names the ones that apply to it.
+ * (`experts.js` selectSkills over the case's diff), so the same names are chosen as in a review. The plugin
+ * now lists a path for each skill; the eval still pastes each text once (read by name through readSkill), so
+ * past results stay comparable. Each case line names the ones that apply to it.
  */
 function armSkills(arm, cases, ctx) {
   const perCase = new Map();
@@ -122,7 +123,7 @@ function armSkills(arm, cases, ctx) {
     const sel = ex.selectSkills(ctx.plugin, arm.expert, 'review', ex.parseDiff(c.diff));
     if (sel.problems.length > 0) throw new Error(`run: ${sel.problems.join('; ')}`);
     perCase.set(c.id, sel.skills.map((s) => s.name));
-    for (const s of sel.skills) texts.set(s.name, s.text);
+    for (const s of sel.skills) texts.set(s.name, ex.readSkill(ctx.plugin, s.name).text);
   }
   return { perCase, texts };
 }

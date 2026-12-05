@@ -102,7 +102,7 @@ test('T2b the harvest gatherers run on Haiku; the router does not', async () => 
   for (const c of calls.filter((c) => !['plan', 'history', 'existing'].includes(c.label))) assert.equal(c.model, undefined, c.label);
 });
 
-test('T2c a reader that returns nothing on Haiku is retried once on the session model; the override changes readers only', async () => {
+test('T2c a reader that returns nothing on Haiku is retried once on the default model of the agent; the override changes readers only', async () => {
   const { calls, logs } = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
     { feature: 'x', areas: ['a.ts'], available: [], skills: {} },
     async (c) => (c.label === 'synthesise' ? null : c.model === 'haiku' ? null : SLICE)
@@ -111,7 +111,7 @@ test('T2c a reader that returns nothing on Haiku is retried once on the session 
   assert.equal(a.length, 2);
   assert.equal(a[0].model, 'haiku');
   assert.equal(a[1].model, undefined);
-  assert.ok(logs.some((l) => /retried on the session model/.test(l)));
+  assert.ok(logs.some((l) => /retried on the agent's default model/.test(l)));
   const off = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
     { feature: 'x', areas: ['a.ts'], available: [], skills: {}, readerModel: 'inherit' },
     async (c) => (c.label === 'synthesise' ? null : SLICE)
@@ -203,4 +203,63 @@ test('T9 usage reports which model ran each role and each phase, by tokens', () 
   assert.deepEqual(s.phases.expertsCheck.models, { 'claude-opus-5-5': 1000, 'claude-sonnet-5-5': 100 });
   assert.deepEqual(s.main.models, { 'claude-opus-5-5': 9200 });
   assert.equal(usage.role('Inventory what this repository has ALREADY recorded, so a later step'), 'harvest-reader');
+});
+
+// --- plan writer and repair stay on the session model (card 1 of PLAN-host-practice-four-changes.md) ---------------
+
+const PLANNER = 'uw-planner';
+const PLAN_OK = `---\nphase: plan\n---\n\n# Plan: x\n\n## Goal\n\n- G1. x works.\n\n## Needs\n\n- N1: the user reads two\n  tasks: a\n  verify: v\n\n## Situation\n\nchange: the value changes\n\n## Cards\n\n- a: the value\n  paths: src/a.js, test/a.test.js\n- v: the proof\n  paths: test/v.test.js\n  depends: a\n`;
+const PLAN_BAD = PLAN_OK.replace('  tasks: a\n', '  tasks: zz\n');
+
+async function planWithRepairs(readerModel, repairs) {
+  let n = 0;
+  const args = { feature: 'x', areas: ['a.ts'], available: [], skills: {} };
+  if (readerModel !== undefined) args.readerModel = readerModel;
+  return loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(args, async (c) => {
+    if (c.label === 'synthesise') return { planMarkdown: PLAN_BAD, openQuestions: [], deviations: [], experts: [] };
+    if (/^repair-plan/.test(c.label)) return { planMarkdown: repairs[Math.min(n++, repairs.length - 1)] };
+    return SLICE;
+  });
+}
+const frontmatterOf = (agentType) => {
+  const all = fs.readFileSync(path.join(PLUGIN, 'agents', `${agentType}.md`), 'utf8').split(/\r?\n/);
+  return all.slice(1, all.indexOf('---', 1));
+};
+function assertSessionModelAgent(call, label) {
+  assert.equal(call.model, undefined, `${label}: effective model`);
+  assert.equal(call.agentType, PLANNER, `${label}: agentType`);
+  const fm = frontmatterOf(call.agentType);
+  assert.ok(fm.includes('readonly: true'), `${label}: the agent is read-only`);
+  assert.ok(!fm.some((l) => /^model:/.test(l)), `${label}: the agent file has no model: line`);
+}
+
+test('T2e synthesise and repair-plan run as one read-only agent with no model, whatever the reader model is', async () => {
+  for (const readerModel of [undefined, 'inherit', 'haiku', 'sonnet']) {
+    const { calls } = await planWithRepairs(readerModel, [PLAN_OK]);
+    const synth = calls.filter((c) => c.label === 'synthesise');
+    const repair = calls.filter((c) => /^repair-plan(-\d+)?$/.test(c.label));
+    assert.equal(synth.length, 1, `${readerModel}: one synthesise call`);
+    assert.equal(repair.length, 1, `${readerModel}: one repair-plan call`);
+    assertSessionModelAgent(synth[0], `${readerModel} synthesise`);
+    assertSessionModelAgent(repair[0], `${readerModel} ${repair[0].label}`);
+  }
+});
+
+test('T2f a second repair (repair-plan-2) runs on the same agent with no model', async () => {
+  const { calls } = await planWithRepairs(undefined, [PLAN_BAD, PLAN_BAD]);
+  const second = calls.filter((c) => c.label === 'repair-plan-2');
+  assert.equal(second.length, 1);
+  assertSessionModelAgent(second[0], 'repair-plan-2');
+});
+
+test('T2g the retry of a reader that returned nothing says it ran on the default model of the agent', async () => {
+  const { calls, logs } = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
+    { feature: 'x', areas: ['a.ts'], available: [], skills: {} },
+    async (c) => (c.label === 'synthesise' ? null : c.model === 'haiku' ? null : SLICE)
+  );
+  assert.equal(calls.filter((c) => c.label === 'a.ts').length, 2, 'one retry');
+  const line = logs.filter((l) => /^a\.ts: no answer/.test(l));
+  assert.equal(line.length, 1);
+  assert.match(line[0], /agent'?s default/);
+  assert.doesNotMatch(line[0], /session model/);
 });

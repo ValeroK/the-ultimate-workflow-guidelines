@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.0] - 2026-12-04
+
+Four changes from the host-practice review.
+
+- **Agent frontmatter.** Every agent has `maxTurns`. uw-runner and uw-explorer run on Haiku, and uw-implementer on Sonnet. The routing in code stays as the override.
+- **Expert skills as pointers.** A phase prompt lists each chosen skill as its path and one line on when to read it, and no longer pastes its text. `experts.js attribution`, the `expert-attribution` command and the ledger report give, for each expert and skill, offered, read (a Read of the pointer path in the agent's own transcript) and cited (a basis that passes its check), the offered-to-read and read-to-cited rates, and the skills never read. Rows of earlier versions are listed apart as paste-era.
+
 ## [5.7.2] - 2026-12-02
 
 Fixes from the real run on scrapper-tool (a dependency update, light tier on 5.7.1, audit clean).

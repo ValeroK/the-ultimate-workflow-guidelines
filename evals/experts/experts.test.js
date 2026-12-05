@@ -246,9 +246,9 @@ test('prepare gives each expert every matching review skill, with none left out'
   const got = fe.skills.map((s) => s.name);
   assert.deepStrictEqual(got.slice(0, 2), ['semantics-and-aria', 'visual-accessibility'], 'still in skills.md order');
   assert.ok(got.includes('ui-on-real-data') && got.includes('motion'), got.join(','));
-  assert.deepStrictEqual(fe.dropped, []);
+  assert.equal('dropped' in fe, false);
   assert.ok(!(p.skillProblems || []).some((x) => /left out/.test(x)), JSON.stringify(p.skillProblems));
-  for (const [name, v] of Object.entries(p.skills)) if (name !== '_protocol') assert.deepStrictEqual(v.dropped, [], name);
+  for (const [name, v] of Object.entries(p.skills)) if (name !== '_protocol') assert.equal('dropped' in v, false, name);
 });
 
 test('prepare with a git range saves that range, while the fingerprint stays the working tree', () => {
@@ -709,4 +709,120 @@ test('reference and general bases are counted, not checked against a skill', () 
   const { report } = attributed([found({ what: 'one', basis: 'reference:Data exposure' }), found({ what: 'two', basis: 'general' })], []);
   assert.deepEqual(report.byBasis, { skill: 0, reference: 1, general: 1, missing: 0 });
   assert.deepEqual(report.problems, []);
+});
+
+// ---- offered, read and cited (PLAN-host-practice-four-changes.md, card 3) ---------------------------------------
+
+// A review that offered `skillsLoaded` to each expert, with `findings`, and the transcript results `reads` (the scan's output).
+function measured(findings, skillsLoaded, reads) {
+  const { dir } = ready();
+  ex.prepare(dir, 'working', PLUGIN);
+  ex.record(dir, 'review', reviewResult({ findings, skillsLoaded }), { pluginRoot: PLUGIN });
+  return ex.attribution(dir, PLUGIN, { reads });
+}
+const rowOf = (r, name) => r.experts.find((e) => e.expert === name);
+const A = 'failure-handling';
+const B = 'go-craft';
+const C = 'test-craft';
+
+test('rates from records: offered, read, cited, both rates and the never-read skills, for each expert and for each skill', () => {
+  const r = measured(
+    [found({ what: 'one', basis: `skill:${A}`, basisQuote: quoteOf(A) })],
+    { security: [A, B, C], developer: [A] },
+    [
+      { expert: 'security', stage: 'review', reads: { [A]: 1, [B]: 4 } },
+      { expert: 'developer', stage: 'review', reads: {} },
+    ]
+  );
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual(Object.fromEntries(Object.entries(x.skills).map(([s, v]) => [s, [v.offered, v.read, v.cited]])), { [A]: [1, 1, 1], [B]: [1, 1, 0], [C]: [1, 0, 0] });
+  assert.strictEqual(x.offeredToRead, 2 / 3);
+  assert.strictEqual(x.readToCited, 1 / 2);
+  assert.deepStrictEqual(x.neverRead, [C]);
+  const y = rowOf(r, 'developer');
+  assert.deepStrictEqual([y.skills[A].offered, y.skills[A].read], [1, 0]);
+  assert.deepStrictEqual(y.neverRead, [A]);
+  const across = r.perSkill[A];
+  assert.deepStrictEqual([across.offered, across.read, across.cited, across.offeredToRead], [2, 1, 1, 1 / 2]);
+});
+
+test('a Read of a skill that was not offered does not count, and no rate is above 1', () => {
+  const r = measured([], { security: [A], developer: [] }, [{ expert: 'security', stage: 'review', reads: { [A]: 1, [B]: 2 } }]);
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual(Object.keys(x.skills), [A]);
+  assert.deepStrictEqual([x.skills[A].offered, x.skills[A].read], [1, 1]);
+  assert.strictEqual(x.offeredToRead, 1);
+  assert.strictEqual(r.perSkill[B], undefined);
+  for (const v of [...Object.values(x.skills), ...Object.values(r.perSkill), x]) for (const k of ['offeredToRead', 'readToCited']) assert.ok(v[k] === null || v[k] <= 1, `${k} is ${v[k]}`);
+});
+
+test('a skill that is cited but not read is its own count, outside read-to-cited', () => {
+  const q = quoteOf(A);
+  const r = measured(
+    [found({ what: 'one', basis: `skill:${A}`, basisQuote: q }), found({ expert: 'developer', what: 'two', basis: `skill:${A}`, basisQuote: q })],
+    { security: [A], developer: [A] },
+    [
+      { expert: 'security', stage: 'review', reads: {} },
+      { expert: 'developer', stage: 'review', reads: { [A]: 1 } },
+    ]
+  );
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual([x.skills[A].cited, x.skills[A].citedNotRead, x.readToCited], [1, 1, null]);
+  assert.strictEqual(r.perSkill[A].cited, 2);
+  assert.strictEqual(r.perSkill[A].citedNotRead, 1);
+  assert.strictEqual(r.perSkill[A].readToCited, 1);
+});
+
+test('cited counts only a basis that passes checkBasis: a quote that is not in the skill is not cited', () => {
+  const r = measured(
+    [found({ what: 'one', basis: `skill:${A}`, basisQuote: quoteOf(A) }), found({ what: 'two', basis: `skill:${B}`, basisQuote: 'a rule that this skill has never said anywhere at all' })],
+    { security: [A, B], developer: [] },
+    [{ expert: 'security', stage: 'review', reads: { [A]: 1, [B]: 1 } }]
+  );
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual([x.skills[A].cited, x.skills[B].cited], [1, 0]);
+  assert.strictEqual(x.readToCited, 1 / 2);
+});
+
+test('no transcript means read unknown: read is null, and the offer is left out of both rates and of never-read', () => {
+  const r = measured([], { security: [A, B], developer: [A] }, [{ expert: 'developer', stage: 'review', reads: { [A]: 1 } }, { expert: 'security', stage: 'review', reads: null }]);
+  const x = rowOf(r, 'security');
+  assert.strictEqual(x.skills[A].read, null);
+  assert.strictEqual(x.skills[A].offered, 1);
+  assert.deepStrictEqual([x.offeredToRead, x.readToCited, x.neverRead], [null, null, []]);
+  assert.strictEqual(r.perSkill[A].read, 1, 'only the offer with a transcript is read');
+  assert.strictEqual(r.perSkill[A].offeredToRead, 1, 'the unlinked offer is not in the denominator');
+  const none = ex.attribution(measuredDir(), PLUGIN);
+  assert.strictEqual(rowOf(none, 'security').skills[A].read, null, 'with no scan at all, read is unknown');
+});
+
+function measuredDir() {
+  const { dir } = ready();
+  ex.prepare(dir, 'working', PLUGIN);
+  ex.record(dir, 'review', reviewResult({ skillsLoaded: { security: [A], developer: [] } }), { pluginRoot: PLUGIN });
+  return dir;
+}
+
+test('the skills offered to the implementer get a report row beside the experts', () => {
+  const dir = measuredDir();
+  const led = require(path.join(PLUGIN, 'experts', 'ledger.js'));
+  led.addRun(dir, 'build', { runId: 'wf_b', tokens: 10 }, { ok: true, green: true, skillsLoaded: [C] });
+  const r = ex.attribution(dir, PLUGIN, { reads: [{ expert: 'uw-implementer', stage: 'build', reads: { [C]: 3 } }] });
+  const impl = rowOf(r, 'uw-implementer');
+  assert.ok(impl, 'a row for the implementer');
+  assert.deepStrictEqual([impl.skills[C].offered, impl.skills[C].read], [1, 1], 'three Reads of the file are one read');
+  assert.ok(rowOf(r, 'security'), 'the experts keep their rows');
+});
+
+test('attribution on the command line with no transcripts reports read unknown, never 0', () => {
+  const dir = measuredDir();
+  const home = tmp('home');
+  const run = spawnSync(process.execPath, [CLI, 'attribution', '--cwd', dir], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude') } });
+  assert.strictEqual(run.status, 0, run.stderr);
+  const r = JSON.parse(run.stdout);
+  const x = rowOf(r, 'security');
+  assert.strictEqual(x.skills[A].offered, 1);
+  assert.strictEqual(x.skills[A].read, null);
+  assert.deepStrictEqual([x.offeredToRead, x.readToCited, x.neverRead], [null, null, []]);
+  assert.ok(!run.stdout.includes(os.homedir()), 'no path under the real home');
 });

@@ -54,7 +54,7 @@ test('the plan copy runs with no args passed: the experts get the skills from th
   assert.deepEqual(printed.keys, ['available', 'expertsDir', 'feature', 'gotchasFile', 'projectFiles', 'skills']);
   assert.ok(printed.skills.frontend.includes('semantics-and-aria'));
 
-  const text = skills.frontend.find((x) => x.name === 'semantics-and-aria').text;
+  const pointer = skills.frontend.find((x) => x.name === 'semantics-and-aria').path;
   const { result, calls } = await loadWorkflow(printed.scriptPath)(undefined, async (c) => {
     if (c.label.startsWith('plan:')) return { summary: 's', constraints: [], risks: [], questions: [] };
     if (c.label === 'synthesise') return { planMarkdown: '---\nplan_confirmed: false\n---\n# P\n', openQuestions: [], deviations: [], experts: [{ name: 'frontend', why: 'ui' }], skills: [{ expert: 'frontend', name: 'semantics-and-aria', why: 'x' }] };
@@ -63,7 +63,7 @@ test('the plan copy runs with no args passed: the experts get the skills from th
   assert.equal(result.expertLane.skipped, undefined);
   assert.deepEqual(result.expertLane.skillsLoaded.frontend, ['semantics-and-aria']);
   const consult = calls.find((c) => c.label === 'plan:frontend');
-  assert.ok(consult.prompt.includes(text.slice(0, 200)), 'the skill text reaches the expert byte for byte');
+  assert.ok(consult.prompt.includes(pointer), 'the skill path reaches the expert');
   assert.ok(calls.find((c) => c.label === 'code').prompt.includes('add a phone drawer'));
 });
 

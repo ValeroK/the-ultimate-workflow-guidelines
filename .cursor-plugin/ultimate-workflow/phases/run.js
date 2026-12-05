@@ -170,7 +170,7 @@ if (badName !== undefined) return { ok: false, error: `The name ${JSON.stringify
 const AUTH = `Context: the user started /ultimate-workflow:feature for ${PLAN} and confirmed the plan and the test plan. That command builds every card unattended and commits each finished card to the branch uw/run/${FEATURE}, which it created for this run; the user reviews and merges that branch, and nothing is pushed. The commands below are that run's own steps.`
 
 // An agent that only runs commands and copies their last line needs no build model. They run on Haiku unless told otherwise (args.runnerModel,
-// from ULTIMATE_WORKFLOW_RUNNER_MODEL or run-start --runner-model; "inherit" is the session model). The agents that
+// from ULTIMATE_WORKFLOW_RUNNER_MODEL or run-start --runner-model; "inherit" is the agent's default). The agents that
 // write (the tests, the code) keep the implementer's model.
 const RUNNER_MODEL = modelArg(args && args.runnerModel, 'haiku')
 if (typeof RUNNER_MODEL !== 'string' || !MODEL_OK.test(RUNNER_MODEL)) {
@@ -282,13 +282,14 @@ const unreadAfter = (fix) => `what ${fix} changed could not be read (fix-after g
 
 // The rules every expert follows are pasted into each expert's prompt (the workflow cannot read files).
 const protocolText = PROTOCOL
-// Skills arrive by name, with their text once in args.skillTexts, so a skill several cards use is
-// not written into the script once per card. A { name, text } object is taken as it is.
-const SKILL_TEXTS = args && args.skillTexts && typeof args.skillTexts === 'object' ? args.skillTexts : {}
+// Skills arrive by name, with their path once in args.skillPointers and their when-line in args.skillWhen,
+// so a skill several cards use is not written into the script once per card.
+const SKILL_POINTERS = args && args.skillPointers && typeof args.skillPointers === 'object' ? args.skillPointers : {}
+const SKILL_WHEN = args && args.skillWhen && typeof args.skillWhen === 'object' ? args.skillWhen : {}
 const skillsOf = (list) =>
   (Array.isArray(list) ? list : [])
-    .map((s) => (typeof s === 'string' ? { name: s, text: SKILL_TEXTS[s] } : s))
-    .filter((s) => s && typeof s.name === 'string' && typeof s.text === 'string' && s.text.trim() !== '')
+    .map((s) => (typeof s === 'string' ? { name: s, path: SKILL_POINTERS[s], when: SKILL_WHEN[s] } : s))
+    .filter((s) => s && typeof s.name === 'string' && typeof s.path === 'string' && s.path !== '' && typeof s.when === 'string')
 // The review skills of an expert for the whole branch: those chosen for any card, once each.
 const reviewSkillsFor = (name) => skillsOf(CARDS.flatMap((c) => (c.reviewSkills && c.reviewSkills[name]) || [])).filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i)
 
@@ -415,7 +416,7 @@ async function runCard(card) {
     const mine = briefs.filter((b) => !b.role || b.role === role)
     const mySkills = mine.flatMap((b) => skillsOf(b.skills)).filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i)
     const what = role === 'tests' ? 'tests' : 'code'
-    return { briefs: mine, skills: mySkills, text: mine.length === 0 ? '' : `\n\nSTANDING BRIEF, from ${mine.map((b) => b.name).join(', ')}. It applies to every line you write, and it adds no work: do nothing the plan did not ask for.\n\n${mine.map((b) => b.text.trim()).join('\n\n')}\n${mySkills.length ? `\nSKILLS for this card (${mySkills.map((s) => s.name).join(', ')}), chosen from its planned files and text. Write the ${what} so that none of them would find anything. They add no work.\n\n${mySkills.map((s) => s.text.trim()).join('\n\n')}\n` : ''}` }
+    return { briefs: mine, skills: mySkills, text: mine.length === 0 ? '' : `\n\nSTANDING BRIEF, from ${mine.map((b) => b.name).join(', ')}. It applies to every line you write, and it adds no work: do nothing the plan did not ask for.\n\n${mine.map((b) => b.text.trim()).join('\n\n')}\n${mySkills.length ? `\nSKILLS for this card (${mySkills.map((s) => s.name).join(', ')}), chosen from its planned files and text. Read each file listed below before you write. Write the ${what} so that none of them would find anything. They add no work.\n\n${skillList(mySkills)}\n` : ''}` }
   }
   const testsBrief = briefFor('tests')
   const codeBrief = briefFor('code')
@@ -1061,7 +1062,6 @@ const reviewOpts = {
   phases: {},
   agentOpts: { phase: 'Review', ...modelOpt(IMPLEMENTER_MODEL) },
   skillsFor: reviewSkillsFor,
-  droppedFor: () => [],
 }
 /** Prepare a range (saves the diff the experts read, fingerprints the range), review it, and record the lane. */
 const SMALL_DIFF_LINES = 600

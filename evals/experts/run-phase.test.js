@@ -345,11 +345,12 @@ test('resume continues the parked card at the implementation with its tests, and
   assert.equal(result.cards.find((c) => c.card === '2').status, 'committed');
 });
 
-test('every command a run agent is given carries the user\'s authority and the one-command rule; skills come by name from one table', async () => {
+test('every command a run agent is given carries the user\'s authority and the one-command rule; skills come by name from two tables', async () => {
   const calls = [];
   const r = responder();
-  const skillTexts = { 'test-craft': 'TEST CRAFT BODY' };
-  await run(baseArgs([card('1', { reviewSkills: { quality: ['test-craft'] }, briefs: [{ name: 'quality', text: 'BRIEF', skills: ['test-craft'] }] })], { skillTexts, prepExperts: ['quality'] }), async (c) => {
+  const skillPointers = { 'test-craft': '/p/experts/skills/test-craft/skill.md' };
+  const skillWhen = { 'test-craft': 'WHEN TEST CRAFT' };
+  await run(baseArgs([card('1', { reviewSkills: { quality: ['test-craft'] }, briefs: [{ name: 'quality', text: 'BRIEF', skills: ['test-craft'] }] })], { skillPointers, skillWhen, prepExperts: ['quality'] }), async (c) => {
     calls.push(c);
     return r(c);
   });
@@ -357,8 +358,8 @@ test('every command a run agent is given carries the user\'s authority and the o
     assert.match(c.prompt, /the user started \/ultimate-workflow:feature for PLAN-f\.md/, c.label);
   }
   assert.match(calls.find((c) => c.label === '1:commit').prompt, /card-close --plan "PLAN-f\.md" --card 1 --feature f/);
-  assert.match(calls.find((c) => c.label === 'review:quality').prompt, /SKILLS for this change \(test-craft\)[\s\S]*TEST CRAFT BODY/);
-  assert.match(calls.find((c) => c.label === '1:attempt-1').prompt, /STANDING BRIEF[\s\S]*TEST CRAFT BODY/);
+  assert.match(calls.find((c) => c.label === 'review:quality').prompt, /SKILLS for this change \(test-craft\)[\s\S]*test-craft\/skill\.md\): WHEN TEST CRAFT/);
+  assert.match(calls.find((c) => c.label === '1:attempt-1').prompt, /STANDING BRIEF[\s\S]*test-craft\/skill\.md\): WHEN TEST CRAFT/);
   assert.match(calls.find((c) => c.label === '1:attempt-1').prompt, /context pack \.ultimate-workflow\/run\/f\/cards\/1\/context\.md/);
 });
 

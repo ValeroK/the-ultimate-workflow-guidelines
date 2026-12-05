@@ -1,12 +1,11 @@
 'use strict';
 
-// PLAN-autopilot.md, W6, W7 and W9: the bugs the homeyos value report and session showed.
+// PLAN-autopilot.md, W6 and W7: the bugs the homeyos value report and session showed.
 //   bug 1: the review's and the experts check's findings never reached the ledger as catches;
 //   bug 2: `usage` missed the sessions started in a parent folder of the project;
 //   bug 3: plan and harvest readers were counted as "other agents" (the host now frames every
 //          workflow prompt, so the patterns anchored at its start never matched);
 //   W7: `bash -c '...'` as test_command broke on cmd.exe quoting; an abandoned plan run went unrecorded;
-//   W9: the long-conversation reminder (80k instead of 150k in 4.7.0; 600k since 5.1.0).
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -19,7 +18,6 @@ const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-work
 const L = require(path.join(PLUGIN, 'experts', 'ledger.js'));
 const usage = require(path.join(PLUGIN, 'experts', 'usage.js'));
 const verify = require(path.join(PLUGIN, 'hooks', 'verify.js'));
-const context = require(path.join(PLUGIN, 'hooks', 'lib', 'context.js'));
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 
 const made = [];
@@ -46,7 +44,7 @@ const review = {
   expertLane: { stage: 'review', selected: ['security'], ran: ['security'], findings: [{ expert: 'security', file: 'src/b.ts', line: 9, what: 'token written to the log line', confidence: 'high', status: 'confirmed' }] },
 };
 
-test('bug 1: a review run records its confirmed and unverified findings as catches, by lens or expert, once', () => {
+test('bug 1: a review run records its confirmed, unverified and refuted findings as catches, by lens or expert, once', () => {
   const dir = tmp();
   L.addRun(dir, 'review', { runId: 'wf_r', tokens: 10 }, review);
   const got = catches(dir).map((c) => [c.by, c.stage, c.verdict, c.status]);
@@ -54,12 +52,15 @@ test('bug 1: a review run records its confirmed and unverified findings as catch
     ['expert:security', 'review', 'confirmed', 'open'],
     ['lens:correctness', 'review', 'confirmed', 'open'],
     ['lens:simplicity', 'review', 'unverified', 'open'],
+    // The value review asked for refuted findings in the ledger: they count against their lane.
+    ['lens:correctness', 'review', 'refuted', 'refuted'],
   ]);
   assert.match(catches(dir)[1].what, /^src\/a\.ts:4 returns the stale value/);
   L.addRun(dir, 'experts', { runId: 'wf_e', tokens: 5 }, { ok: true, expertLane: review.expertLane });
-  assert.equal(catches(dir).length, 3, 'the experts check repeating a finding adds no second catch');
+  assert.equal(catches(dir).length, 4, 'the experts check repeating a finding adds no second catch');
   const rep = L.report(dir);
-  assert.equal(rep.catches.byStage.review.total, 3);
+  assert.equal(rep.catches.byStage.review.total, 4);
+  assert.equal(rep.catches.byStage.review.refuted, 1);
   assert.equal(rep.catches.byOrigin['expert:security'], 1);
 });
 
@@ -179,18 +180,8 @@ test('W7: a bash -c test command passes through verify.js for real when bash is 
   assert.match(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'verify.log'), 'utf8'), /one\r?\ntwo/);
 });
 
-// --- W9 ----------------------------------------------------------------------------------------
-
-test('W9: the long-conversation reminder defaults to 600k tokens, and the variable still sets it', () => {
-  assert.equal(context.DEFAULT_THRESHOLD, 600000);
-  assert.equal(context.threshold({}), 600000);
-  assert.equal(context.threshold({ ULTIMATE_WORKFLOW_CONTEXT_REMINDER: '150000' }), 150000);
-  assert.deepStrictEqual(context.decide({ tokens: 90000, threshold: context.threshold({}), lastBand: 0 }), { band: 0, remind: false });
-  assert.deepStrictEqual(context.decide({ tokens: 610000, threshold: context.threshold({}), lastBand: 0 }), { band: 1, remind: true });
-});
-
-// --- gate-card (PLAN-run-fixes.md, criterion 3): G6 judges the card being committed ----------------
-// Cards A (quality) and B (security) share src/shared/s.js; C (genai) is apart; D has `experts: none`.
+// --- gate-card (PLAN-run-fixes.md, criterion 3): G6 at a card commit and by hand ----------------
+// Cards A and B share src/shared/s.js; C is apart.
 
 const git = (cwd, ...a) => {
   const r = spawnSync('git', a, { cwd, encoding: 'utf8' });
@@ -247,25 +238,20 @@ function gateRepo(plan = gatePlan()) {
 }
 
 // The experts check as the run records it: these experts reviewed these exact changes.
-function reviewedBy(g, selected, added = []) {
+function reviewedBy(g, selected) {
   expertsLib.prepare(g.dir, 'working', PLUGIN, {});
-  const lane = { stage: 'review', selected, ran: selected, added, recheck: true, findings: [] };
-  expertsLib.record(g.dir, 'review', { ok: true, expertLane: lane }, { planFile: g.plan, pluginRoot: PLUGIN });
+  const lane = { stage: 'review', selected, ran: selected, findings: [] };
+  expertsLib.record(g.dir, 'review', { ok: true, expertLane: lane }, { pluginRoot: PLUGIN });
 }
-const evidence = (g, card) => expertsLib.commitEvidence(g.dir, g.plan, PLUGIN, card === undefined ? undefined : { card });
-const required = (g, card) => [...evidence(g, card).planExperts].sort();
+const evidence = (g) => expertsLib.commitEvidence(g.dir, g.plan, PLUGIN);
 const touch = (g, ...files) => files.forEach((f) => g.put(f, `module.exports = '${f}';\n`));
 const gateEnv = () => {
-  const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+  const e = { ...process.env, ULTIMATE_WORKFLOW_GATES: '' };
   delete e.NODE_TEST_CONTEXT;
   return e;
 };
 const gateCli = (g, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: g.dir, encoding: 'utf8', env: gateEnv() });
 const lastJson = (r) => JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
-const addFixup = (g, paths, experts) => {
-  const r = lastJson(gateCli(g, 'card-add', '--plan', 'PLAN-gate.md', '--name', 'fixup', '--title', 'fix', '--paths', paths, '--experts', experts));
-  assert.equal(r.ok, true, JSON.stringify(r));
-};
 
 test('gate-card 9: card-commit --card A on the shared file needs only A\'s experts, and commits', () => {
   const g = gateRepo();
@@ -279,77 +265,17 @@ test('gate-card 9: card-commit --card A on the shared file needs only A\'s exper
   assert.ok(git(g.dir, 'show', '--name-only', '--format=', 'HEAD').split('\n').includes('src/shared/s.js'));
 });
 
-test('gate-card 10: a hand commit, no card named, still needs both experts of the shared file', () => {
+test('gate-card 10: a hand commit is held to every expert its changed files call for, by the same code as the review', () => {
   const g = gateRepo();
   touch(g, 'src/shared/s.js');
-  reviewedBy(g, ['quality']);
+  reviewedBy(g, ['developer']);
   const ev = evidence(g);
-  assert.deepStrictEqual(ev.planExperts.filter((n) => !ev.recheck.final.includes(n)), ['security']);
-  assert.equal(gates.commitGate(ev).allow, false);
-});
-
-test('gate-card 11: a card named but the diff not wholly its own falls back to the union of the covering cards', () => {
-  const table = [
-    { name: 'a: one file under C', card: 'A', files: ['src/a/a.js', 'src/c/c.js'], want: ['genai', 'quality'] },
-    { name: 'a: shared file and a file under C', card: 'A', files: ['src/shared/s.js', 'src/c/c.js'], want: ['genai', 'quality', 'security'] },
-    { name: 'b: a card the plan does not have', card: 'nosuch', files: ['src/a/a.js', 'src/b/b.js'], want: ['quality', 'security'] },
-  ];
-  for (const t of table) {
-    const g = gateRepo();
-    touch(g, ...t.files);
-    assert.deepStrictEqual(required(g, t.card), t.want, t.name);
-  }
-});
-
-test('gate-card 12: a fixup card with experts: [] on a file under a security card still needs security', () => {
-  const g = gateRepo();
-  addFixup(g, 'src/shared/s.js', 'none');
-  touch(g, 'src/shared/s.js');
-  reviewedBy(g, ['quality']);
-  const ev = evidence(g, 'fixup');
-  assert.ok(ev.planExperts.includes('security'), `required: ${ev.planExperts}`);
-  const verdict = gates.commitGate(ev);
-  assert.equal(verdict.allow, false);
-  assert.match(verdict.reason, /security/);
-});
-
-test('gate-card 13 and 14: a run-added card is judged by its lane, never below the confirmed cards it shares a file with, never the plan line', () => {
-  const own = gateRepo();
-  addFixup(own, 'src/a/a.js', 'quality');
-  touch(own, 'src/a/a.js');
-  assert.deepStrictEqual(required(own, 'fixup'), ['quality'], '13');
-
-  const shared = gateRepo();
-  addFixup(shared, 'src/shared/s.js', 'quality');
-  touch(shared, 'src/shared/s.js');
-  assert.deepStrictEqual(required(shared, 'fixup'), ['quality', 'security'], '14');
-});
-
-test('gate-card 15: a plan card with experts: none asks for nobody, not for an expert called none', () => {
-  const g = gateRepo();
-  touch(g, 'src/d/d.js');
-  assert.deepStrictEqual(required(g, 'D'), []);
-});
-
-test('gate-card 16: experts the recheck added for the named card are also required', () => {
-  const g = gateRepo();
-  touch(g, 'src/a/a.js');
-  reviewedBy(g, ['quality', 'genai'], ['genai']);
-  assert.deepStrictEqual(required(g, 'A'), ['genai', 'quality']);
-});
-
-test('gate-card 17: a file accepted for card A is judged by A\'s experts, and the accepted line does not change the confirmed hash', () => {
-  const accepted = '  accepted: src/out/o.js\n';
-  assert.equal(expertsLib.confirmHash(gatePlan(accepted)), expertsLib.confirmHash(gatePlan()), 'accepted: is a run field, left out of the hash');
-  const g = gateRepo(gatePlan(accepted));
-  touch(g, 'src/out/o.js');
-  assert.deepStrictEqual(required(g, 'A'), ['quality']);
-});
-
-test('gate-card 18: a card-commit whose diff holds only test files is still judged by the card\'s own experts', () => {
-  const g = gateRepo();
-  touch(g, 'test/ok.test.js');
-  assert.deepStrictEqual(required(g, 'A'), ['quality']);
+  assert.deepStrictEqual(ev.required, ['developer', 'softarch']);
+  const refused = gates.commitGate(ev);
+  assert.equal(refused.allow, false);
+  assert.match(refused.reason, /no review from softarch/);
+  reviewedBy(g, ['developer', 'softarch']);
+  assert.equal(gates.commitGate(evidence(g)).allow, true);
 });
 
 // --- card-add (PLAN-run-fixes.md, card card-add, tests 22 to 26 and 29) ---------------------------
@@ -395,7 +321,6 @@ const cardAddJson = (g, ...a) => {
   assert.equal(lines.length, 1, `card-add must print one JSON line; stdout: ${r.stdout} stderr: ${r.stderr}`);
   return JSON.parse(lines[0]);
 };
-const freeAdd = (g, carried = 'src/a/a.js:1: x') => cardAddJson(g, '--free-name', '--name', 'fixup', '--title', FIXUP_TITLE, '--paths', 'src/a/a.js', '--carried', carried);
 const cardNames = (g) => cardsLib.parseCards(fs.readFileSync(g.plan, 'utf8')).map((c) => c.name);
 
 test('card-add 22: a card added to a list followed by ### Card subsections lands inside the list and keeps confirmHash', () => {
@@ -417,52 +342,9 @@ test('card-add 23: parseCards on a plan with ### Card subsections returns only t
   assert.deepStrictEqual(cardNames(g), ['A', 'B', 'fixup']);
 });
 
-test('card-add 24: --free-name with fixup taken adds fixup-2, prints it, and the hash still holds', () => {
-  const g = gateRepo(subPlan({ extra: oldFixup('fixup', 'an older finding') }));
-  const before = expertsLib.confirmHash(fs.readFileSync(g.plan, 'utf8'));
-  const r = freeAdd(g);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.card.name, 'fixup-2');
-  assert.deepStrictEqual(cardNames(g), ['A', 'B', 'fixup', 'fixup-2']);
-  assert.equal(expertsLib.confirmHash(fs.readFileSync(g.plan, 'utf8')), before);
-});
-
-test('card-add 25: --free-name with fixup and fixup-2 taken adds fixup-3', () => {
-  const g = gateRepo(subPlan({ extra: oldFixup('fixup', 'first') + oldFixup('fixup-2', 'second') }));
-  const r = freeAdd(g);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.card.name, 'fixup-3');
-});
-
-test('card-add 26: --free-name reuses a card only when it is uncommitted with the same title and the same carried text', () => {
-  const same = 'src/a/a.js:1: x';
-  const table = [
-    { name: 'a: the same call twice', extra: '', calls: 2, names: ['fixup', 'fixup'], added: 1 },
-    { name: 'b: uncommitted fixup with other carried text', extra: oldFixup('fixup', 'something else'), calls: 1, names: ['fixup-2'], added: 1 },
-    { name: 'c: committed fixup with the same carried text', extra: oldFixup('fixup', same, true), calls: 1, names: ['fixup-2'], added: 1 },
-    // The name family: a card called fixup-2 is reused, so no fixup-3 is added beside it.
-    { name: 'd: uncommitted fixup-2 with the same carried text', extra: oldFixup('fixup', 'x', true) + oldFixup('fixup-2', same), calls: 1, names: ['fixup-2'], added: 0 },
-  ];
-  for (const t of table) {
-    const g = gateRepo(subPlan({ extra: t.extra }));
-    const count = cardNames(g).length;
-    const names = [];
-    for (let i = 0; i < t.calls; i++) {
-      const r = freeAdd(g, same);
-      assert.equal(r.ok, true, `${t.name}: ${JSON.stringify(r)}`);
-      names.push(r.card.name);
-    }
-    assert.deepStrictEqual(names, t.names, t.name);
-    assert.equal(cardNames(g).length, count + t.added, t.name);
-  }
-});
-
 test('card-add 29: a refused card-add prints one JSON line with its own reason', () => {
   const table = [
     { name: 'a taken name', plan: subPlan({ extra: oldFixup('fixup', 'x') }), args: [], reason: /already in the plan/ },
-    { name: 'no experts line', plan: subPlan({ experts: null }), args: ['--experts', 'quality'], reason: /records no experts/ },
-    { name: 'an unknown expert', plan: subPlan(), args: ['--experts', 'nosuchexpert'], reason: /unknown expert/ },
-    { name: 'an expert outside the plan line', plan: subPlan({ experts: '[quality]' }), args: ['--experts', 'security'], reason: /not in the plan's experts/ },
   ];
   for (const t of table) {
     const g = gateRepo(t.plan);
@@ -671,54 +553,7 @@ test('reasons 59: unpark on a real 3-way conflict names the file in conflict', (
   assert.equal(git(g.dir, 'status', '--porcelain'), '', 'the tree is left as it was');
 });
 
-// --- one-notice (PLAN-run-fixes.md, card one-notice, tests 61 and 62) -------------------------------
-
 const autopilotLib = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
-const noticesOf = (g) => fs.readFileSync(path.join(g.dir, '.ultimate-workflow', 'run', 'f', 'notifications.jsonl'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
-
-test('one-notice 61a: with notifications off, every kind except finished is file-only and finished is off', () => {
-  const g = gateRepo();
-  assert.ok(Array.isArray(autopilotLib.NOTIFY_KINDS) && autopilotLib.NOTIFY_KINDS.includes('finished'), 'NOTIFY_KINDS is exported');
-  for (const kind of autopilotLib.NOTIFY_KINDS) {
-    const r = lastJson(gateCli(g, 'notify', '--feature', 'f', '--kind', kind, '--reason', `a ${kind} notice`));
-    assert.equal(r.ok, true, JSON.stringify(r));
-    assert.equal(r.desktop, kind === 'finished' ? 'off' : 'file-only', kind);
-  }
-  const byKind = Object.fromEntries(noticesOf(g).map((n) => [n.kind, n.desktop]));
-  for (const kind of autopilotLib.NOTIFY_KINDS) assert.equal(byKind[kind], kind === 'finished' ? 'off' : 'file-only', kind);
-});
-
-test('one-notice 61b: with notifications on, the desktop notifier is called once across every kind, for finished', () => {
-  const g = gateRepo();
-  const saved = process.env.ULTIMATE_WORKFLOW_NOTIFY;
-  delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
-  const seen = [];
-  // A counting stand-in passed as an option: it never shells out, so no real toast is fired.
-  const counter = (title, body) => { seen.push({ title, body }); return 'sent'; };
-  try {
-    for (const kind of autopilotLib.NOTIFY_KINDS) {
-      const r = autopilotLib.notify(g.dir, { feature: 'f', kind, reason: `a ${kind} notice`, desktop: counter });
-      assert.equal(r.desktop, kind === 'finished' ? 'sent' : 'file-only', kind);
-    }
-  } finally {
-    if (saved === undefined) delete process.env.ULTIMATE_WORKFLOW_NOTIFY;
-    else process.env.ULTIMATE_WORKFLOW_NOTIFY = saved;
-  }
-  assert.equal(seen.length, 1, JSON.stringify(seen));
-  assert.match(seen[0].title, /run finished/);
-});
-
-test('one-notice 62: notifications.md and notifications.jsonl still hold every notice', () => {
-  const g = gateRepo();
-  for (const kind of autopilotLib.NOTIFY_KINDS) gateCli(g, 'notify', '--feature', 'f', '--kind', kind, '--reason', `a ${kind} notice`);
-  const md = fs.readFileSync(path.join(g.dir, '.ultimate-workflow', 'run', 'f', 'notifications.md'), 'utf8').trim().split(/\r?\n/);
-  assert.equal(md.length, autopilotLib.NOTIFY_KINDS.length);
-  assert.equal(noticesOf(g).length, autopilotLib.NOTIFY_KINDS.length);
-  for (const kind of autopilotLib.NOTIFY_KINDS) {
-    assert.equal(md.filter((l) => l.includes(`**${kind}**`) && l.includes(`a ${kind} notice`)).length, 1, kind);
-    assert.equal(noticesOf(g).filter((n) => n.kind === kind).length, 1, kind);
-  }
-});
 
 // --- report-cost (PLAN-run-fixes.md, card report-cost, tests 73 to 78) ------------------------------
 
@@ -835,18 +670,14 @@ test('plan-subfolder 8: card-commit judges G7 by its own --plan when the pointer
   }
 });
 
-test('gate-card 17b: an accepted: line written by the plan\'s own writer is read by parseCards, and G6 judges the accepted file by that card\'s experts', () => {
+test('gate-card 17b: an accepted: line written by the plan\'s own writer is read by parseCards, and leaves the confirmed hash alone', () => {
   const g = gateRepo();
-  touch(g, 'src/out/o.js', 'src/out/p.js');
-  assert.deepStrictEqual(required(g, 'A'), [...GATE_FIVE].sort(), 'before it is accepted, a file no card covers brings the plan\'s whole line back');
   const before = expertsLib.confirmHash(fs.readFileSync(g.plan, 'utf8'));
   fs.writeFileSync(g.plan, cardsLib.setField(fs.readFileSync(g.plan, 'utf8'), 'A', 'accepted', 'src/out/o.js, src/out/p.js'));
   const text = fs.readFileSync(g.plan, 'utf8');
   assert.deepStrictEqual(cardsLib.findCard(text, 'A').accepted, ['src/out/o.js', 'src/out/p.js']);
   assert.deepStrictEqual(cardsLib.findCard(text, 'A').carried, []);
   assert.equal(expertsLib.confirmHash(text), before, 'the confirmed hash is unchanged');
-  assert.deepStrictEqual(required(g, 'A'), ['quality']);
-  assert.deepStrictEqual(required(g, 'B'), [...GATE_FIVE].sort(), 'accepted for A only: card B is not narrowed by it');
 });
 
 test('the report lists every open harvest branch of the feature, and none of another feature', () => {
@@ -888,4 +719,45 @@ test('one review: run.json files of 4.8.0 and 5.0.0 are read as they are: pendin
   assert.equal(r.reviewedHead, 'abc');
   assert.equal(r.reviewed, null, 'no reviewed record in an old file');
   assert.equal(r.pendingFindings, undefined, 'the field is not carried to the run any more');
+});
+
+const FIRST = (t) => `the verify test ${t} passed on its first run`;
+const firstRunReport = (notes, verifyPassedFirst) => {
+  const g = gateRepo();
+  const minor = (...tests) => ({ minor: tests.map((t) => ({ kind: 'declared', what: FIRST(t) })) });
+  g.put('.ultimate-workflow/run/f/decision-notes.json', JSON.stringify(Object.fromEntries(Object.entries(notes).map(([card, tests]) => [card, minor(...tests)]))));
+  g.put('.ultimate-workflow/run/f/result.json', JSON.stringify({ ok: true, feature: 'f', branch: 'uw/run/f', base: 'abc', plan: 'PLAN-gate.md', cards: Object.keys(notes).map((c) => done(c)), verifyPassedFirst, counts: {}, review: { ran: false, reason: 'x' }, harvest: { ran: false, reason: 'x' } }));
+  const r = lastJson(gateCli(g, 'run-report', '--result', '.ultimate-workflow/run/f/result.json'));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return fs.readFileSync(path.join(g.dir, '.ultimate-workflow', 'run', 'f', 'report.md'), 'utf8').split(/\r?\n/).filter((l) => /^- card .*declared: the verify test/.test(l));
+};
+const linesFor = (lines, card) => lines.filter((l) => l.startsWith(`- card ${card}: `));
+
+test('notes-key N3: a first-run test listed by card a hides only the note of card a, not the same-named test of card b', () => {
+  const lines = firstRunReport({ a: ['X'], b: ['X'] }, [{ card: 'a', tests: ['X'] }]);
+  assert.equal(linesFor(lines, 'b').length, 1, lines.join('\n'));
+  assert.equal(linesFor(lines, 'a').length, 0, lines.join('\n'));
+});
+
+test('notes-key G7: the skip follows the card that listed X, not the order of the cards in decision-notes.json', () => {
+  const lines = firstRunReport({ a: ['X'], b: ['X'] }, [{ card: 'b', tests: ['X'] }]);
+  assert.equal(linesFor(lines, 'a').length, 1, lines.join('\n'));
+  assert.equal(linesFor(lines, 'b').length, 0, lines.join('\n'));
+});
+
+test('notes-key: a card that lists test X keeps its other first-run note Y', () => {
+  const lines = firstRunReport({ a: ['X', 'Y'] }, [{ card: 'a', tests: ['X'] }]);
+  assert.equal(lines.filter((l) => /card a: .*declared: the verify test Y passed on its first run/.test(l)).length, 1, lines.join('\n'));
+  assert.equal(lines.filter((l) => l.includes(FIRST('X'))).length, 0, lines.join('\n'));
+});
+
+test('notes-key: card v with test 2T does not hide the note of card v2 for test T', () => {
+  const lines = firstRunReport({ v2: ['T'] }, [{ card: 'v', tests: ['2T'] }]);
+  assert.equal(lines.filter((l) => /card v2: .*declared: the verify test T passed on its first run/.test(l)).length, 1, lines.join('\n'));
+});
+
+test('notes-key L197: the autopilot.js header no longer names the unattended run as the Full tier only', () => {
+  const head = fs.readFileSync(path.join(PLUGIN, 'experts', 'autopilot.js'), 'utf8').split(/\r?\n/).slice(0, 6).join(' ');
+  assert.ok(!/the Full tier of/.test(head), head);
+  assert.match(head, /unattended run/);
 });

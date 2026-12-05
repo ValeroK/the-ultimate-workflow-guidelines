@@ -6,7 +6,7 @@ export const meta = {
   phases: [
     { title: 'Tests', detail: 'write them, and confirm they fail' },
     { title: 'Implement', detail: 'the smallest change that makes them pass' },
-    { title: 'Verify', detail: 'run, diagnose in a clean context, retry, escalate at the cap' },
+    { title: 'Verify', detail: 'run, diagnose in a clean context, retry, escalate when the same tests keep failing after a root-cause analysis' },
   ],
 }
 
@@ -16,10 +16,12 @@ export const meta = {
 //
 // Two things make the loop safe rather than a way to burn tokens on thrashing:
 //
-// A hard cap. Three failing rounds and it stops and hands the problem back,
-// because a fourth attempt after three failures is not converging on anything,
-// it is guessing. MAST puts "unaware of termination conditions" at 12.4% of
-// multi-agent failures; this is that condition, stated.
+// A stated end. With a feature, `experts.js loop-step` judges every round (rule 11
+// of memory/holds.md): at the first repeat of the failing tests their root cause
+// is analysed, and the build stops when tests seen before fail again after that
+// (or after five rounds whose failing tests code cannot name). With no
+// feature it stops after three failing rounds. MAST puts "unaware of termination
+// conditions" at 12.4% of multi-agent failures; this is that condition, stated.
 //
 // Diagnosis in a clean context. The agent that just failed three times has a
 // window full of its own wrong theories. A fresh reader gets the failure output
@@ -28,7 +30,14 @@ export const meta = {
 
 const planFile = (args && args.plan) || ''
 const command = (args && args.command) || ''
-// 4.1.1: the plugin's verify.js, set by experts.js script when the plan names its test_command.
+// The feature and the command line of experts.js. With both, every round is judged by `experts.js loop-step`
+// (the same as the unattended run); without them the loop stops after three rounds.
+const feature = String((args && args.feature) || '')
+const cli = String((args && args.cli) || '')
+if ((feature || cli) && !(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(feature) && cli)) {
+  return { ok: false, error: 'args feature (letters, digits, dot, dash, underscore) and cli (the experts.js command) go together. Nothing was started.' }
+}
+// The plugin's verify.js, set by experts.js script when the plan names its test_command.
 // Each round runs the tests related to the change; at green, the full suite once.
 const verify = (args && typeof args.verify === 'string' && args.verify.trim()) || ''
 // Standing briefs from the experts that declare the build stage, found by the command in code
@@ -36,7 +45,7 @@ const verify = (args && typeof args.verify === 'string' && args.verify.trim()) |
 // not guessed at.
 const briefs = ((args && args.briefs) || []).filter((b) => b && typeof b.name === 'string' && typeof b.text === 'string' && b.text.trim() !== '')
 // The skills a brief carries were chosen by the command from the plan (`experts.js brief --plan`).
-const skillsOf = (b) => (Array.isArray(b.skills) ? b.skills : []).filter((s) => s && typeof s.name === 'string' && typeof s.text === 'string' && s.text.trim() !== '')
+const skillsOf = (b) => (Array.isArray(b.skills) ? b.skills : []).filter((s) => s && typeof s.name === 'string' && typeof s.path === 'string' && s.path !== '' && typeof s.when === 'string')
 const skillsLoaded = briefs.flatMap((b) => skillsOf(b).map((s) => s.name)).filter((n, i, all) => all.indexOf(n) === i)
 // Resuming at the implementation, by the user's decision: the tests are already written, and the
 // ones that passed before the change were accepted (for example a guard shown rejecting a bad
@@ -54,11 +63,11 @@ const BRIEF =
     : `\n\nSTANDING BRIEF, from ${briefs.map((b) => b.name).join(', ')}. It applies to every line you write, and it adds no work: do nothing the plan did not ask for.\n\n${briefs.map((b) => b.text.trim()).join('\n\n')}\n${
         skillsLoaded.length === 0
           ? ''
-          : `\nSKILLS for this change (${skillsLoaded.join(', ')}), chosen from the plan's files and text. Most are written as review checks: write the code so that none of them would find anything. Like the brief, they add no work.\n\n${briefs
+          : `\nSKILLS for this change (${skillsLoaded.join(', ')}), chosen from the plan's files and text. Read each file listed below before you write. Most are written as review checks: write the code so that none of them would find anything. Like the brief, they add no work.\n\n${briefs
               .flatMap(skillsOf)
               .filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i)
-              .map((s) => s.text.trim())
-              .join('\n\n')}\n`
+              .map((s) => `- ${s.name} (${s.path}): ${s.when}`)
+              .join('\n')}\n`
       }`
 
 const locate = planFile
@@ -67,7 +76,23 @@ const locate = planFile
 
 // @shared build-model
 
+// @shared hold-words
+
 // @shared build-loop
+
+// One agent runs the loop commands and copies each one's JSON line back.
+async function runSteps(label, commands, files = []) {
+  const writes = files.map((f, i) => `${i + 1}. Write the file ${f.path} with the Write tool. Its whole content is between the markers, exactly, nothing added:\n<<<CONTENT\n${f.text}\nCONTENT>>>`)
+  const r = await agent(
+    `${files.length ? `First:\n${writes.join('\n')}\n\nThen run` : 'Run'} each of these shell commands with the Bash tool, one per Bash call, in order. Do not change them, do not add any, and do not fix anything they report. For each, report the command and the last line of its output that is a JSON object (it starts with an opening brace), whole and verbatim; when no line is one, report its last line.\n\n${commands.map((c, i) => `${i + files.length + 1}. ${c}`).join('\n')}`,
+    { agentType: agentName('uw-runner'), label, phase: 'Verify', schema: STEPS, ...modelOpt(IMPLEMENTER_MODEL) }
+  )
+  const outs = r && Array.isArray(r.outputs) ? r.outputs : []
+  return commands.map((c, i) => {
+    const o = outs.find((x) => x && typeof x.command === 'string' && x.command.trim() === c.trim()) || outs[i]
+    return o ? lastJson(o.output) : null
+  })
+}
 
 phase('Tests')
 
@@ -83,6 +108,8 @@ return await buildLoop({
   verify,
   command,
   resume,
+  loop: feature ? { cli, feature, plan: planFile, card: 'build', kind: 'task', steps: runSteps } : null,
+  pluginDir: pluginDirOf(args && args.expertsDir),
   implementerModel: IMPLEMENTER_MODEL,
   diagnoserModel: DIAGNOSER_MODEL,
   briefsLoaded: briefs.map((b) => b.name),

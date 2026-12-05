@@ -27,10 +27,10 @@ const input = (over = {}) => ({ summary: 'Needs a check on the new route.', cons
 // ---- plan ---------------------------------------------------------------------
 
 const PLAN_MD = '---\nplan_confirmed: false\n---\n# Plan\n\nBody of the plan.\n';
+// The experts are named in the synthesis answer; `select` is that part of the answer.
 const planResponder = (select, consult = () => input()) => (call) => {
-  if (call.label === 'select-experts') return typeof select === 'function' ? select(call) : select;
   if (call.label.startsWith('plan:')) return consult(call);
-  if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: ['An existing question'], deviations: [] };
+  if (call.label === 'synthesise') return { planMarkdown: PLAN_MD, openQuestions: [], deviations: [], ...(typeof select === 'function' ? select(call) : select) };
   return SLICE;
 };
 const planArgs = (over = {}) => ({ feature: 'add an orders route', available: AVAILABLE, ...EXP, ...over });
@@ -57,14 +57,6 @@ test('plan: nothing installed means no question is asked', async () => {
   assert.ok(!result.expertLane.skipped);
 });
 
-test('plan: the question shows the request, the draft plan and every expert with its description', async () => {
-  const { calls } = await wf('plan')(planArgs({ available: [...AVAILABLE, ui] }), planResponder(answer()));
-  const ask = calls.find((c) => c.label === 'select-experts');
-  assert.ok(ask.prompt.includes('add an orders route'));
-  assert.ok(ask.prompt.includes('Body of the plan.'));
-  for (const e of [...AVAILABLE, ui]) assert.ok(ask.prompt.includes(`- ${e.name}: ${e.description}`));
-});
-
 test('plan: a selected expert is consulted as its own agent type, pointed at its plan reference, and its input is written into the plan', async () => {
   const { result, calls } = await wf('plan')(planArgs(), planResponder(answer('security')));
   const consult = calls.find((c) => c.label === 'plan:security');
@@ -84,7 +76,8 @@ test('plan: a selected expert is consulted as its own agent type, pointed at its
 });
 
 test('plan: an expert\'s questions for the user join the open questions, labelled with who asked', async () => {
-  const { result } = await wf('plan')(planArgs(), planResponder(answer('security'), () => input({ questions: ['Accept a shared admin token?'] })));
+  const respond = planResponder(answer('security'), () => input({ questions: ['Accept a shared admin token?'] }));
+  const { result } = await wf('plan')(planArgs(), (call) => (call.label === 'synthesise' ? { ...respond(call), openQuestions: ['An existing question'] } : respond(call)));
   assert.ok(result.openQuestions.includes('An existing question'));
   assert.ok(result.openQuestions.includes('[security] Accept a shared admin token?'));
   assert.match(result.planMarkdown, /\*\*Questions for you\*\*\n- Accept a shared admin token\?/);
@@ -112,13 +105,6 @@ test('plan: a consult that fails says so in the plan itself, and the expert is n
   assert.match(result.planMarkdown, /### security\n\nThe consult failed, so there is no input from this expert/);
 });
 
-test('plan: a failed selection is visible and consults nobody', async () => {
-  const { result, calls } = await wf('plan')(planArgs({ experts: ['security'] }), planResponder(() => null));
-  assert.strictEqual(result.expertLane.selectionFailed, true);
-  assert.deepStrictEqual(result.expertLane.selected, ['security']);
-  assert.strictEqual(calls.filter((c) => c.label.startsWith('plan:')).length, 0);
-});
-
 test('plan: an expert that does not take part in planning is selected but not consulted', async () => {
   const { result, calls } = await wf('plan')(planArgs({ available: [...AVAILABLE, reviewOnly] }), planResponder(answer('lintish')));
   assert.deepStrictEqual(result.expertLane.selected, ['lintish']);
@@ -143,25 +129,34 @@ test('plan: the expert lane only reads, so the plan result still says nothing wa
 // ---- tests --------------------------------------------------------------------
 
 const DRAFT = { testsMarkdown: '## Tests\n\n- the route works', testCommand: 'node --test', expectedTestNames: ['route works'] };
-const cases = (over = {}) => ({ summary: 'Abuse cases for the new route.', cases: [{ name: 'other user is refused', asserts: 'GET /orders/2 as user 1 returns 403', why: 'a missing ownership check' }], ...over });
+const cases = (over = {}) => ({ summary: 'Abuse cases for the new route.', cases: [{ name: 'other user is refused', asserts: 'GET /orders/2 as user 1 returns 403', why: 'a missing ownership check', proves: 'N1', risk: 'another user reads an order' }], ...over });
 const testsResponder = ({ consult = () => cases(), gaps = [] } = {}) => (call) => {
   if (call.label === 'draft') return DRAFT;
   if (call.label.startsWith('tests:')) return consult(call);
   if (call.label === 'merge') return { ...DRAFT, testsMarkdown: '## Tests\n\n- the route works\n- merged', changesMade: ['x'], gapsDeclined: [] };
   return { angleVerdict: 'fine', gaps };
 };
-const testsArgs = (over = {}) => ({ plan: 'PLAN-x.md', available: AVAILABLE, experts: ['security'], ...EXP, ...over });
+// The tests stage takes only the experts marked always: [tests]; the shipped list marks quality.
+const SHIPPED = list(PLUGIN).experts;
+const testsArgs = (over = {}) => ({ plan: 'PLAN-x.md', available: SHIPPED, ...EXP, ...over });
 
-test('tests: the plan\'s experts add cases, appended under their names after the critics have worked', async () => {
+test('tests: the workflow starts exactly one expert, quality, whatever the plan selected', async () => {
+  const { result, calls } = await wf('tests')(testsArgs({ experts: ['security', 'data', 'genai'] }), testsResponder());
+  assert.deepStrictEqual(calls.filter((c) => c.label.startsWith('tests:')).map((c) => c.label), ['tests:quality']);
+  assert.deepStrictEqual(result.expertLane.selected, ['quality']);
+  assert.deepStrictEqual(result.expertLane.ran, ['quality']);
+});
+
+test('tests: quality adds cases, appended under its name after the critics have worked', async () => {
   const { result, calls } = await wf('tests')(testsArgs(), testsResponder());
-  const exp = calls.find((c) => c.label === 'tests:security');
-  assert.strictEqual(exp.agentType, 'uw-expert-security');
+  const exp = calls.find((c) => c.label === 'tests:quality');
+  assert.strictEqual(exp.agentType, 'uw-expert-quality');
   assert.match(exp.prompt, /Stage: tests/);
-  assert.ok(exp.prompt.includes('/plugin/experts/security/references/tests.md'));
+  assert.ok(exp.prompt.includes('/plugin/experts/quality/references/tests.md'));
   assert.ok(exp.prompt.includes('PLAN-x.md') && /Expert input/.test(exp.prompt), 'it is pointed at what it required at planning time');
   assert.ok(exp.prompt.includes('the route works'), 'it sees the draft');
-  assert.match(result.testsMarkdown, /### Expert test cases\n\n#### security\n\nAbuse cases for the new route\.\n\n- \*\*other user is refused\*\*: GET \/orders\/2 as user 1 returns 403 \(catches: a missing ownership check\)/);
-  assert.deepStrictEqual(result.expertLane, { stage: 'tests', available: AVAILABLE.map((e) => e.name), selected: ['security'], ran: ['security'], failed: [], added: [], casesAdded: { security: 1 }, skillsLoaded: { security: [] } });
+  assert.match(result.testsMarkdown, /### Expert test cases\n\n#### quality\n\nAbuse cases for the new route\.\n\n- \*\*other user is refused\*\*: GET \/orders\/2 as user 1 returns 403 \(catches: a missing ownership check\)\n  proves: N1\n  risk: another user reads an order/);
+  assert.deepStrictEqual(result.expertLane, { stage: 'tests', available: SHIPPED.map((e) => e.name), selected: ['quality'], ran: ['quality'], failed: [], casesAdded: { quality: 1 }, skillsLoaded: { quality: [] } });
 });
 
 test('tests: no critic ever sees the experts\' cases, so they cannot anchor on them', async () => {
@@ -178,68 +173,41 @@ test('tests: the cases are appended on both paths out of the workflow, with and 
   assert.match(withGaps.result.testsMarkdown, /merged[\s\S]*Expert test cases/);
 });
 
-test('tests: with no experts selected there is no lane and no change to the section', async () => {
-  const { result, calls } = await wf('tests')(testsArgs({ experts: [] }), testsResponder());
+test('tests: with no expert marked always there is no lane and no change to the section', async () => {
+  const { result, calls } = await wf('tests')(testsArgs({ available: AVAILABLE }), testsResponder());
   assert.strictEqual(calls.filter((c) => c.label.startsWith('tests:')).length, 0);
   assert.strictEqual(result.testsMarkdown, DRAFT.testsMarkdown);
   assert.deepStrictEqual(result.expertLane.ran, []);
 });
 
 test('tests: without a list the lane is skipped, visibly', async () => {
-  const { result } = await wf('tests')({ plan: 'PLAN-x.md', experts: ['security'] }, testsResponder());
+  const { result } = await wf('tests')({ plan: 'PLAN-x.md' }, testsResponder());
   assert.match(result.expertLane.skipped, /args\.available/);
   assert.strictEqual(result.testsMarkdown, DRAFT.testsMarkdown);
 });
 
-test('tests: selected experts but no references directory is skipped with the reason', async () => {
-  const { result } = await wf('tests')({ plan: 'PLAN-x.md', available: AVAILABLE, experts: ['security'] }, testsResponder());
+test('tests: no references directory is skipped with the reason', async () => {
+  const { result } = await wf('tests')({ plan: 'PLAN-x.md', available: SHIPPED }, testsResponder());
   assert.match(result.expertLane.skipped, /expertsDir/);
 });
 
 test('tests: a failed expert leaves a visible gap in the section and no record', async () => {
   const { result } = await wf('tests')(testsArgs(), testsResponder({ consult: () => null }));
-  assert.deepStrictEqual(result.expertLane.failed, ['security']);
+  assert.deepStrictEqual(result.expertLane.failed, ['quality']);
   assert.deepStrictEqual(result.expertLane.ran, []);
-  assert.match(result.testsMarkdown, /#### security\n\nThe consult failed, so no cases from this expert/);
+  assert.match(result.testsMarkdown, /#### quality\n\nThe consult failed, so no cases from this expert/);
 });
 
-test('tests: an expert that is not part of the tests stage is not asked', async () => {
-  const { result, calls } = await wf('tests')(testsArgs({ available: [...AVAILABLE, reviewOnly], experts: ['lintish'] }), testsResponder());
+test('tests: an expert marked always but not part of the tests stage is not asked', async () => {
+  const odd = { ...reviewOnly, always: ['tests'] };
+  const { result, calls } = await wf('tests')(testsArgs({ available: [...AVAILABLE, odd] }), testsResponder());
   assert.strictEqual(calls.filter((c) => c.label.startsWith('tests:')).length, 0);
   assert.deepStrictEqual(result.expertLane.ran, []);
 });
 
 // ---- build --------------------------------------------------------------------
 
-test('build: the implementer is told that the plan\'s expert input is binding, at both the test and the implementation step', async () => {
-  const respond = (call) => {
-    if (call.label === 'write-tests') return { filesWritten: ['a.test.js'], testsFailAsExpected: true, summary: 's', testCommand: 'node --test' };
-    return { green: true, filesChanged: ['a.js'], summary: 's' };
-  };
-  const { calls } = await wf('build')({ plan: 'PLAN-x.md' }, respond);
-  const prompts = calls.filter((c) => c.phase === 'Tests' || c.phase === 'Implement');
-  assert.ok(prompts.length >= 2);
-  for (const c of prompts.slice(0, 2)) {
-    assert.match(c.prompt, /"Expert input" section/);
-    assert.match(c.prompt, /requirements, not suggestions/);
-  }
-});
-
 // ---- the three workflows share their helpers --------------------------------------
-
-// ---- tests: an expert marked always joins whether or not it was selected ------------------
-
-test('tests: an expert marked always: [tests] joins without being selected, and the lane says so', async () => {
-  const withAlways = AVAILABLE.map((e) => (e.name === 'quality' ? { ...e, always: ['tests'] } : e));
-  const { result, calls } = await wf('tests')(testsArgs({ available: withAlways, experts: ['security'] }), testsResponder());
-  assert.ok(calls.some((c) => c.label === 'tests:quality'));
-  assert.deepStrictEqual(result.expertLane.selected, ['security', 'quality']);
-  assert.deepStrictEqual(result.expertLane.added, ['quality']);
-  const none = await wf('tests')(testsArgs({ available: withAlways, experts: [] }), testsResponder());
-  assert.deepStrictEqual(none.result.expertLane.ran, ['quality'], 'it joins even when the plan selected nobody');
-  const already = await wf('tests')(testsArgs({ available: withAlways, experts: ['quality'] }), testsResponder());
-  assert.deepStrictEqual(already.result.expertLane.added, [], 'already selected is not added twice');
-});
 
 test('tests: the shipped quality expert is the one marked always at the tests stage', () => {
   const marked = list(PLUGIN).experts.filter((e) => e.always);

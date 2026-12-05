@@ -132,11 +132,11 @@ test('fingerprint 7: a new file that was staged and then deleted from the workin
 
 test('fingerprint 8: the commit gate still passes after git add -A of a tree whose full run and experts check are on record', () => {
   const dir = tree();
-  write(dir, 'PLAN-x.md', '---\nphase: build\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node -e "process.exit(0)"\nexperts: [developer]\n---\n\n# PLAN: x\n');
+  write(dir, 'PLAN-x.md', '---\nphase: build\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node -e "process.exit(0)"\n---\n\n# PLAN: x\n');
   const verify = spawnSync(process.execPath, [path.join(PLUGIN, 'hooks', 'verify.js'), '--full', '--plan', 'PLAN-x.md'], { cwd: dir, encoding: 'utf8' });
   assert.equal(verify.status, 0, verify.stdout + verify.stderr);
-  ex.prepare(dir, 'working', PLUGIN, {});
-  ex.record(dir, 'review', { ok: true, expertLane: { stage: 'review', selected: ['developer'], ran: ['developer'], failed: [], recheck: true, skillsLoaded: { developer: [] }, findings: [] } }, { pluginRoot: PLUGIN, plan: 'PLAN-x.md' });
+  const { experts } = ex.prepare(dir, 'working', PLUGIN, {});
+  ex.record(dir, 'review', { ok: true, expertLane: { stage: 'review', selected: experts, ran: experts, failed: [], skillsLoaded: {}, findings: [] } }, { pluginRoot: PLUGIN });
   const verdict = () => gates.commitGate(ex.commitEvidence(dir, path.join(dir, 'PLAN-x.md'), PLUGIN));
   assert.equal(verdict().allow, true, JSON.stringify(verdict()));
   git(dir, 'add', '-A');
@@ -159,7 +159,7 @@ test('fingerprint 10: prepare lists a staged new file one time, and the diff the
   git(dir, 'add', '-A');
   const p = ex.prepare(dir, 'working', PLUGIN, {});
   assert.equal(p.files.filter((f) => f === 'src/new-one.js').length, 1);
-  const text = fs.readFileSync(path.join(dir, p.diffFile), 'utf8');
+  const text = fs.readFileSync(p.diffFile, 'utf8');
   assert.equal(text.split('diff --git a/src/new-one.js b/src/new-one.js').length - 1, 1);
   assert.match(text, /\+module\.exports = 2;/);
 });
@@ -183,7 +183,7 @@ test('fingerprint: a staged new file whose name git quotes (non-ASCII) is read, 
   git(dir, 'add', '-A');
   assert.equal(hashOf(dir), before, 'staging does not move it');
   const p = ex.prepare(dir, 'working', PLUGIN, {});
-  const text = fs.readFileSync(path.join(dir, p.diffFile), 'utf8');
+  const text = fs.readFileSync(p.diffFile, 'utf8');
   assert.match(text, /\+module\.exports = "one";/);
   assert.doesNotMatch(text, /\(unreadable\)/);
   assert.ok(p.files.includes(name), JSON.stringify(p.files));

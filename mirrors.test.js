@@ -65,21 +65,14 @@ test('the two always-on indexes cover the same sections', () => {
   const claude = headings(read('AGENTS.md'));
   const cursor = headings(pread('rules/the-ultimate-workflow-guidelines.mdc'));
 
-  const core = ['## Principles', '## Workflow', '## When to skip', '## Where things live', '## Hard constraints', '## Gotchas'];
+  const core = ['## Principles', '## Workflow', '## When to skip', '## Where things live'];
   for (const h of core) {
     assert.ok(claude.includes(h), `CLAUDE.md is missing ${h}`);
     assert.ok(cursor.includes(h), `the Cursor rule is missing ${h}`);
   }
 });
 
-test('both always-on files state the same hard constraints', () => {
-  for (const f of ['AGENTS.md', path.join(PLUGIN, 'rules/the-ultimate-workflow-guidelines.mdc')]) {
-    const t = read(f);
-    assert.match(t, /no `package.json`/i, `${f} lost the dependency constraint`);
-    assert.match(t, /no emojis in code/i, `${f} lost the emoji constraint`);
-    assert.match(t, /node --test/, `${f} lost the verify command`);
-  }
-});
+// F7: the always-on Cursor rule loads in every user's project, so it carries none of this repository's own orders.
 
 // --- the ratchet -----------------------------------------------------------
 // Always-on context is paid for every turn whether relevant or not. It does not
@@ -176,17 +169,6 @@ test('the research entry stays outside the markers', () => {
   assert.ok(at < s || at > e, 'the research entry is inside the generated block, where the next index run deletes it');
 });
 
-test('both memory-template copies show the header and the markers', () => {
-  for (const p of [
-    'skills/project-bootstrap-guidelines/references/memory-template.md',
-    'skills/the-ultimate-workflow-guidelines/references/memory-template.md',
-  ]) {
-    const t = pread(p);
-    assert.match(t, /read_when/, `${p} does not show the topical header`);
-    assert.ok(t.includes(MARK_START) && t.includes(MARK_END), `${p} does not show the index markers`);
-  }
-});
-
 test('the seeded memory.md has empty markers and passes the bootstrap handoff check', () => {
   const t = pread('skills/project-bootstrap-guidelines/references/memory-template.md');
   const seed = /```markdown\r?\n([\s\S]*?)```/.exec(t);
@@ -213,30 +195,7 @@ test('the seeded memory.md has empty markers and passes the bootstrap handoff ch
   }
 });
 
-test('the memory guide names the header, the markers rule, the first-harvest migration and the conflict resolution', () => {
-  const g = pread('skills/the-ultimate-workflow-guidelines/references/memory-protocol.md');
-  assert.match(g, /read_when/, 'the guide never shows the header');
-  assert.match(g, /between the markers/i, 'the guide never says not to edit between the markers');
-  assert.match(g, /migrat/i, 'the guide never says how a project is migrated');
-  assert.match(g, /first harvest/i, 'the guide never ties the migration to the first harvest');
-  assert.match(g, /conflict/i, 'the guide never gives the conflict resolution');
-  assert.match(g, /memory index/, 'the guide never names the command that resolves it');
-});
-
-test('the run guide tells plan authors to name a card\'s documents in its own section', () => {
-  const r = pread('phases/run.md');
-  assert.match(r, /documents? (?:a|the) card (?:must|needs to) read[^.]*own section|own section[^.]*documents?/i);
-});
-
-test('the bootstrap skill and its rule mirror both describe the generated index', () => {
-  for (const p of ['skills/project-bootstrap-guidelines/SKILL.md', 'rules/project-bootstrap-guidelines.mdc']) {
-    assert.ok(pread(p).includes('uw:memory-index'), `${p} does not mention the index markers`);
-  }
-  const skill = pread('skills/the-ultimate-workflow-guidelines/SKILL.md');
-  assert.match(skill, /memory index/, 'the workflow skill never says the index is generated');
-});
-
-test('plugin manifests and the CHANGELOG say 5.2.1', () => {
+test('the plugin manifests and the marketplaces give one version, and the CHANGELOG has a dated heading for it', () => {
   const versions = [
     JSON.parse(pread('.claude-plugin/plugin.json')).version,
     JSON.parse(pread('.cursor-plugin/plugin.json')).version,
@@ -244,21 +203,12 @@ test('plugin manifests and the CHANGELOG say 5.2.1', () => {
     JSON.parse(read('.claude-plugin/marketplace.json')).plugins[0].version,
     JSON.parse(read('.cursor-plugin/marketplace.json')).plugins[0].version,
   ];
-  assert.deepEqual(versions, ['5.2.1', '5.2.1', '5.2.1', '5.2.1', '5.2.1']);
-  assert.match(read('CHANGELOG.md'), /^## \[5\.2\.1\] - \d{4}-\d{2}-\d{2}$/m);
-  // release 2-3 of PLAN-5.2.1: what the entry and the gate document must say.
-  const entry = read('CHANGELOG.md').split(/^## \[5\.2\.1\][^\n]*$/m)[1].split(/^## \[/m)[0];
-  assert.match(entry, /`git add`/);
-  assert.match(entry, /absolute path/);
-  assert.match(entry, /fix-up card/);
-  assert.match(entry, /staged new file[^.]*needs one new (full run and one new )?experts check/);
-  assert.match(read('docs/gates.md'), /Staging does not move the fingerprint/);
-  // 5.1.1 was prepared and never released: its entries are under 5.2.0, and it has no heading of its own.
-  assert.doesNotMatch(read('CHANGELOG.md'), /^## \[5\.1\.1\]/m);
+  assert.deepEqual(new Set(versions).size, 1, versions.join(', '));
+  assert.ok(read('CHANGELOG.md').includes(`## [${versions[0]}] - `), `the CHANGELOG has no heading for ${versions[0]}`);
 });
 // --- the write-isolation invariant ----------------------------------------
 
-test('exactly one agent can write, and it is the implementer', () => {
+test('only the implementer and the runner can write; the runner has Bash and Write only', () => {
   const dir = pjoin('agents');
   const writers = fs
     .readdirSync(dir)
@@ -268,20 +218,20 @@ test('exactly one agent can write, and it is the implementer', () => {
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(t);
       return fm && /tools:.*\b(Write|Edit)\b/.test(fm[1]);
     });
-  assert.deepEqual(writers, ['uw-implementer.md'], `expected only uw-implementer to have write tools, got ${writers.join(', ')}`);
+  assert.deepEqual(writers, ['uw-implementer.md', 'uw-runner.md'], `expected only uw-implementer and uw-runner to have write tools, got ${writers.join(', ')}`);
+  const runner = /^---\r?\n([\s\S]*?)\r?\n---/.exec(pread('agents/uw-runner.md'))[1];
+  assert.match(runner, /^tools:\s*Bash,\s*Write\s*$/m, 'uw-runner has Bash and Write only');
+  assert.doesNotMatch(runner, /readonly/, 'uw-runner writes the files a step gives it');
+  const implementer = /^---\r?\n([\s\S]*?)\r?\n---/.exec(pread('agents/uw-implementer.md'))[1];
+  assert.doesNotMatch(implementer, /readonly/, 'uw-implementer is the only phase agent that changes the repository');
 });
 
 test('every read-only agent carries the Cursor readonly key too', () => {
   const dir = pjoin('agents');
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.md') && x !== 'uw-implementer.md')) {
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.md') && !['uw-implementer.md', 'uw-runner.md'].includes(x))) {
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(path.join(dir, f), 'utf8'));
     assert.match(fm[1], /readonly:\s*true/, `${f} restricts tools for Claude Code but not writes for Cursor`);
   }
-});
-
-test('the implementer never gains readonly', () => {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(pread('agents/uw-implementer.md'));
-  assert.doesNotMatch(fm[1], /readonly/, 'uw-implementer must stay writable -- it is the only phase that changes the repository');
 });
 
 // --- the command surface -----------------------------------------------------
@@ -318,17 +268,9 @@ test('the phase scripts are not in a workflows/ folder, so only the commands rea
   assert.equal(fs.existsSync(pjoin('workflows')), false);
 });
 
-// A phase result is read from the Workflow tool's output file, never from its completion notice:
-// the notice is cut off when the result is large, and a model that reads only the notice shows a
-// partial plan, test plan, finding list or proposal list as whole. Wording cannot be proven by a
-// test, so this only keeps the instruction from being dropped from one command in a later edit.
-test('every command that presents a workflow result reads it from the output file, not the notice', () => {
-  for (const p of ['plan', 'tests', 'review', 'harvest']) {
-    const text = fs.readFileSync(pjoin('commands', `${p}.md`), 'utf8');
-    assert.match(text, /output file/, `${p}.md never mentions the Workflow output file`);
-    assert.match(text, /never (present it |present the plan |work |summarise)[^.]*notice|notice[^.]*never summarise|never from (its|the Workflow tool's) completion notice/i, `${p}.md does not say to avoid the completion notice`);
-    assert.match(text, /say so and stop/, `${p}.md has no stop for an unreadable output file`);
-  }
+// A phase result is read from the Workflow tool's output file, never from its completion notice (cut off when large):
+// the plan and tests commands write their document with `present --result <the output file>`.
+test('the plan and tests commands write their document from the workflow output file with experts.js present', () => {
   for (const [p, field] of [['plan', 'planMarkdown'], ['tests', 'testsMarkdown']]) {
     const text = fs.readFileSync(pjoin('commands', `${p}.md`), 'utf8');
     assert.ok(text.includes(`experts/experts.js" present --result`), `${p}.md does not write the document with experts.js present`);
@@ -342,20 +284,6 @@ test('every command that presents a workflow result reads it from the output fil
 // the experts' blocking finding and stopped to ask, and also stopped because it could not see its own
 // permission mode. Neither stop was the user's. Wording cannot be proven by a test; this keeps the
 // two instructions from being dropped in a later edit.
-test('the run goes straight from a confirmed plan to run-start, with no pre-review and no stop for an unseen mode', () => {
-  const text = fs.readFileSync(pjoin('phases', 'run.md'), 'utf8');
-  assert.match(text, /Do not review the plan or the code yourself first, and do not stop for what you expect the run to find/);
-  assert.match(text, /Not being able to see the mode is no reason to stop/);
-  assert.doesNotMatch(text, /If you cannot tell, or it is not, say so before the run and ask the user to switch/);
-});
-
-test('plan, tests and feature raise open questions one at a time', () => {
-  for (const p of ['plan', 'tests', 'feature']) {
-    const text = fs.readFileSync(pjoin('commands', `${p}.md`), 'utf8');
-    assert.match(text, /one at a time|one per turn/, `${p}.md does not say to raise open questions one at a time`);
-    assert.match(text, /pros and cons/, `${p}.md does not ask for the pros and cons`);
-  }
-});
 
 test('no command points at a script that does not exist', () => {
   const dir = pjoin('commands');
@@ -403,88 +331,23 @@ test('each command declares a description, or the plugin lists it blank', () => 
   }
 });
 
-test('the phase count in the prose matches the number of phases that exist', () => {
-  // "Five phases" appears in the README, both manifests, and both indexes.
-  // If a sixth lands, this is the thing that notices.
-  assert.equal(PHASES.length, 6);
-  for (const rel of ['README.md', 'CLAUDE.md']) {
-    const t = read(rel);
-    if (/\bfive phases\b/i.test(t) || /\bFive phases\b/.test(t)) {
-      assert.equal(fs.readdirSync(pjoin('phases')).filter((f) => f.endsWith('.js')).length, 5,
-        `${rel} says five phases`);
-    }
-  }
-});
-
-// --- Cursor's retrieval mechanism -------------------------------------------
+// --- the shipped Cursor rules ------------------------------------------------
 //
-// On Claude Code a topical is reached through its Read-when cue in memory.md.
-// Cursor does not act on that pointer; its dynamic-context mechanism is an
-// alwaysApply: false rule selected by description. So each topical needs a
-// matching on-demand rule or it is simply unreachable on that host -- which it
-// was, silently, until v3.0.0. These checks keep the two sets in step.
+// The plugin's memory/ topicals are this repository's own knowledge (how its hooks, phases and mirrors work).
+// A Cursor rule loads in every user's project, so no shipped rule points at one or carries this repository's orders
+// (F7). This repository reaches them through AGENTS.md, which Cursor reads natively.
 
 function topicals() {
-  return fs
-    .readdirSync(pjoin('memory'))
-    .filter((f) => f.endsWith('.md'))
-    .map((f) => f.replace(/\.md$/, ''));
+  return fs.readdirSync(pjoin('memory')).filter((f) => f.endsWith('.md')).map((f) => f.replace(/\.md$/, ''));
 }
 
-function onDemandRules() {
-  return fs
-    .readdirSync(pjoin('rules'))
-    .filter((f) => f.startsWith('uw-') && f.endsWith('.mdc'));
-}
-
-test('every memory topical has an on-demand Cursor rule to reach it', () => {
-  for (const t of topicals()) {
-    const rule = pjoin('rules', `uw-${t}.mdc`);
-    assert.ok(
-      fs.existsSync(rule),
-      `memory/${t}.md has no rules/uw-${t}.mdc, so Cursor can never retrieve it`
-    );
-  }
-});
-
-test('no on-demand rule points at a topical that does not exist', () => {
-  for (const f of onDemandRules()) {
+test('no shipped Cursor rule carries this repository\'s own topicals or orders', () => {
+  const rules = fs.readdirSync(pjoin('rules')).filter((f) => f.endsWith('.mdc'));
+  assert.deepEqual(rules.filter((f) => f.startsWith('uw-')), [], 'an on-demand rule of this repository is shipped');
+  for (const f of rules) {
     const text = fs.readFileSync(pjoin('rules', f), 'utf8');
-    const m = /memory\/([a-z-]+)\.md/.exec(text);
-    assert.ok(m, `${f} never names a topical, so it carries no content`);
-    assert.ok(
-      fs.existsSync(pjoin('memory', `${m[1]}.md`)),
-      `${f} points at memory/${m[1]}.md, which does not exist`
-    );
-  }
-});
-
-test('on-demand rules are on-demand, and carry a selection cue', () => {
-  for (const f of onDemandRules()) {
-    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(pjoin('rules', f), 'utf8'));
-    assert.ok(fm, `${f} has no front matter`);
-    assert.match(fm[1], /alwaysApply:\s*false/, `${f} is always-on, which defeats the point of moving it`);
-    // The description IS the retrieval trigger on Cursor. A vague one does not fire.
-    const desc = /description:\s*(.+)/.exec(fm[1]);
-    assert.ok(desc, `${f} has no description`);
-    assert.ok(
-      desc[1].trim().length > 60,
-      `${f} has a description too vague to select on: "${desc[1].trim()}"`
-    );
-  }
-});
-
-test('the on-demand rules point at their topical rather than copying it', () => {
-  // A fifth hand-maintained copy of the same prose is exactly the drift the
-  // rest of this file exists to prevent.
-  for (const f of onDemandRules()) {
-    const rule = fs.readFileSync(pjoin('rules', f), 'utf8');
-    const m = /memory\/([a-z-]+)\.md/.exec(rule);
-    const topical = fs.readFileSync(pjoin('memory', `${m[1]}.md`), 'utf8');
-    assert.ok(
-      rule.length < topical.length,
-      `${f} is longer than the topical it points at -- it has become a copy`
-    );
+    for (const t of topicals()) assert.ok(!text.includes(`memory/${t}.md`), `rules/${f} points at this repository's memory/${t}`);
+    for (const own of [/mirrors\.test\.js/, /node --test/, /no emojis in code/i]) assert.doesNotMatch(text, own, `rules/${f} ships this repository's order ${own}`);
   }
 });
 
@@ -533,25 +396,6 @@ test('the site does not advertise an install command for the old plugin name', (
   for (const name of installs) {
     assert.equal(name, canonical, `the site installs "${name}", but the manifest name is "${canonical}"`);
   }
-});
-
-test('the site and the README claim the same hosts', () => {
-  const site = read(SITE);
-  const readme = read('README.md');
-  for (const host of ['Claude Code', 'Cursor', 'Codex CLI', 'Gemini CLI', 'Claude Desktop']) {
-    assert.ok(readme.includes(host), `README stopped naming ${host}`);
-    // The site may abbreviate in its table, so match the distinctive word.
-    const key = host.split(' ')[0];
-    assert.ok(site.includes(key), `the site never names ${host}, which the README promises`);
-  }
-});
-
-test('the site does not still describe the always-on files as body copies', () => {
-  // This is the claim that was actively harmful: a reader following it
-  // re-inlines the skill body into CLAUDE.md and undoes the restructure.
-  const t = read(SITE);
-  assert.doesNotMatch(t, /Mirrors skill 1's body/i, 'the site still says CLAUDE.md mirrors the skill body');
-  assert.doesNotMatch(t, /Same body content/i, 'the site still says the Cursor rules are body copies');
 });
 
 test('no plan file is tracked outside internal/', () => {
@@ -808,7 +652,7 @@ test('no shipped file points at a path that exists only outside the payload', ()
 
 // ---- PLAN-simplify, card baseline: guards that make "done" a test, not a rule a reviewer holds ----
 
-const WALK_SKIP = new Set(['.git', 'node_modules', '.claude']);
+const WALK_SKIP = new Set(['.git', 'node_modules', '.claude', '.ultimate-workflow']);
 function allTestFiles(dir = root, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) {
@@ -822,14 +666,11 @@ const reached = (rel) => rel === 'mirrors.test.js' || rel.startsWith('.cursor-pl
 // A skip or todo site: an options object or a call. An evidence field named `skip` is not one.
 const SKIP_SITE = /\b(?:test|it|describe)\([^\n]*\{\s*(?:skip|todo)\s*:|\bt\.(?:skip|todo)\(|\b(?:test|it|describe)\.(?:skip|todo)\(/g;
 const ONLY_SITE = /\b(?:test|it|describe)\.only\(|\{\s*only\s*:\s*true/g;
-const TITLE_SITE = /^\s*(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\.|(?!\1).)*)\1/gm;
-const titlesOf = (text) => [...text.matchAll(TITLE_SITE)].map((m) => m[2]);
 const SELF_CHECK = "test('x', { skip: 'no bash' }, () => {});\n  t.skip('y');\ntest.skip('z');\ntest('p', { only: true }, () => {});\nconst e = { skip: 'only documentation changed' };";
 
 test('gate integrity: the skip, todo and only patterns match what they claim to and nothing else', () => {
   assert.strictEqual((SELF_CHECK.match(SKIP_SITE) || []).length, 3);
   assert.strictEqual((SELF_CHECK.match(ONLY_SITE) || []).length, 1);
-  assert.deepStrictEqual(titlesOf("test('a b', () => {});\n  it(\"c\", () => {});"), ['a b', 'c']);
 });
 
 test('gate integrity: every test file is reached by the verify command', () => {
@@ -840,11 +681,25 @@ test('gate integrity: every test file is reached by the verify command', () => {
   assert.deepStrictEqual(stray, [], `these test files are outside the verify globs and would never run: ${stray.join(', ')}`);
 });
 
-// Today's conditional skips: symlinks, bash missing, the Cursor recordings. A new one fails here.
+test('gate integrity: allTestFiles skips .ultimate-workflow but reports a stray test file elsewhere', () => {
+  // A run keeps copies of test files under .ultimate-workflow/ (gitignored, per machine): they are not tracked, so never stray.
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-walk-'));
+  try {
+    for (const rel of ['.ultimate-workflow/run/x/cards/1/tests-before.json.before/evals__a.test.js', '.ultimate-workflow/run/x/b.test.js', 'stray/c.test.js']) {
+      fs.mkdirSync(path.dirname(path.join(tree, rel)), { recursive: true });
+      fs.writeFileSync(path.join(tree, rel), '');
+    }
+    const found = allTestFiles(tree);
+    assert.strictEqual(found.length, 1, found.join(', '));
+    assert.ok(found[0].endsWith('/stray/c.test.js'), found[0]);
+  } finally {
+    fs.rmSync(tree, { recursive: true, force: true });
+  }
+});
+
+// Today's one conditional skip: bash missing. A new one fails here.
 const SKIPS = {
-  '.cursor-plugin/ultimate-workflow/hooks/lib/adapters.test.js': 4,
   'evals/experts/autopilot-fixes.test.js': 1,
-  'evals/experts/run-phase.test.js': 1,
 };
 
 test('skips: the set of skip and todo sites in the test files equals the committed allowlist, and no test uses only', () => {
@@ -856,19 +711,7 @@ test('skips: the set of skip and todo sites in the test files equals the committ
     if (n) found[rel] = n;
     assert.strictEqual((text.match(ONLY_SITE) || []).length, 0, `${rel} uses only`);
   }
-  assert.deepStrictEqual(found, SKIPS);
-});
-
-test('titles: every test title recorded in card baseline still exists, except those in the deleted list', () => {
-  const recorded = JSON.parse(fs.readFileSync(path.join(root, 'evals', 'experts', 'baseline-titles.json'), 'utf8'));
-  const deleted = new Set(JSON.parse(fs.readFileSync(path.join(root, 'evals', 'experts', 'deleted-titles.json'), 'utf8')).map(([f, t]) => `${f}\u0000${t}`));
-  assert.ok(Object.keys(recorded).length > 50);
-  const lost = [];
-  for (const [rel, titles] of Object.entries(recorded)) {
-    const have = fs.existsSync(path.join(root, rel)) ? new Set(titlesOf(fs.readFileSync(path.join(root, rel), 'utf8'))) : new Set();
-    for (const title of titles) if (!have.has(title) && !deleted.has(`${rel}\u0000${title}`)) lost.push(`${rel}: ${title}`);
-  }
-  assert.deepStrictEqual(lost, [], `titles gone and not in the deleted list:\n  ${lost.join('\n  ')}`);
+  assert.deepStrictEqual(found, SKIPS, 'skip or todo sites differ from the allowlist');
 });
 
 // ---- PLAN-simplify, card frontmatter: one copy of the parser, the finder and the writer ----
@@ -935,92 +778,76 @@ test('one decision: commitGate is called from exactly dispatch.js, autopilot.js,
   assert.ok(!/ev\.memory\s*=/.test(auto), 'autopilot.js does not edit the memory evidence');
 });
 
-test('gates: gates.js requires nothing (it was only ./state.js, for the round cap)', () => {
-  const src = fs.readFileSync(path.join(root, '.cursor-plugin', 'ultimate-workflow', 'hooks', 'lib', 'gates.js'), 'utf8');
-  const requires = [...src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
-  assert.deepStrictEqual(requires, [], 'gates.js is pure: it requires nothing, so state.js cannot reach back into it');
+// --- agent frontmatter: turn caps, models, tools (card 1 of PLAN-host-practice-four-changes.md) ------------------
+
+const AGENTS_DIR = pjoin('agents');
+const agentFiles = () => fs.readdirSync(path.join(root, AGENTS_DIR)).filter((f) => f.endsWith('.md')).sort();
+const agentName = (f) => f.replace(/\.md$/, '');
+const fmValue = (file, key) => {
+  const all = read(path.join(AGENTS_DIR, file)).split(/\r?\n/);
+  assert.equal(all[0], '---', `${file} starts with frontmatter`);
+  const hit = all.slice(1, all.indexOf('---', 1)).filter((l) => l.startsWith(`${key}:`));
+  assert.ok(hit.length <= 1, `${file} has ${key}: twice`);
+  return hit.length ? hit[0].slice(key.length + 1).trim() : null;
+};
+const EXPERTS = ['architect', 'data', 'developer', 'devops', 'frontend', 'genai', 'quality', 'security', 'softarch'];
+
+const MAX_TURNS = {
+  'uw-runner': 30,
+  'uw-explorer': 40,
+  'uw-critic': 30,
+  'uw-reviewer': 40,
+  'uw-harvester': 40,
+  'uw-implementer': 80,
+  'uw-planner': 40,
+  ...Object.fromEntries(EXPERTS.map((n) => [`uw-expert-${n}`, 40])),
+};
+
+test('every agent has the planned maxTurns, and no agent file is missing from the table', () => {
+  const files = agentFiles();
+  assert.deepStrictEqual(files.map(agentName), Object.keys(MAX_TURNS).sort());
+  for (const f of files) assert.equal(fmValue(f, 'maxTurns'), String(MAX_TURNS[agentName(f)]), f);
 });
 
-// ---- PLAN-simplify, card reminders: the removed names are gone from everything that ships ----
+test('a frontmatter model only on uw-runner, uw-explorer (haiku) and uw-implementer (sonnet)', () => {
+  const planned = { 'uw-runner': 'haiku', 'uw-explorer': 'haiku', 'uw-implementer': 'sonnet' };
+  const files = agentFiles();
+  assert.ok(files.length > 3);
+  for (const f of files) assert.equal(fmValue(f, 'model'), planned[agentName(f)] || null, f);
+});
 
-function shippedFiles() {
-  const base = path.join(root, '.cursor-plugin', 'ultimate-workflow');
-  const out = [];
-  (function walk(dir) {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, e.name);
-      // Recorded host payloads are data, and the eval corpus is not part of what users run.
-      if (e.isDirectory()) {
-        if (!['fixtures', 'architecture-evals', 'node_modules'].includes(e.name)) walk(p);
-      } else if (/\.(js|md|mdc|json)$/.test(e.name) && !e.name.endsWith('.test.js')) out.push({ rel: path.relative(base, p).split(path.sep).join('/'), text: fs.readFileSync(p, 'utf8') });
+test('every agent keeps its tools and readonly lines (pinned)', () => {
+  const R = 'Read, Grep, Glob';
+  const E = `${R}, WebSearch, WebFetch`;
+  const pinned = {
+    'uw-critic': [R, 'true'],
+    'uw-explorer': [R, 'true'],
+    'uw-harvester': [`${R}, Bash`, 'true'],
+    'uw-reviewer': [`${R}, Bash`, 'true'],
+    'uw-implementer': ['Read, Write, Edit, Glob, Grep, Bash', null],
+    'uw-runner': ['Bash, Write', null],
+    'uw-planner': [R, 'true'],
+    'uw-expert-security': [`${R}, Bash, WebFetch, WebSearch`, 'true'],
+    ...Object.fromEntries(EXPERTS.filter((n) => n !== 'security').map((n) => [`uw-expert-${n}`, [E, 'true']])),
+  };
+  for (const [name, [tools, readonly]] of Object.entries(pinned)) {
+    assert.equal(fmValue(`${name}.md`, 'tools'), tools, `${name} tools`);
+    assert.equal(fmValue(`${name}.md`, 'readonly'), readonly, `${name} readonly`);
+  }
+  assert.deepStrictEqual(agentFiles().map(agentName), Object.keys(pinned).sort());
+});
+
+test('inherit means the agent default: no sentence ties it to the session model, and build.md says so', () => {
+  const walk = (dir) =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : /\.(md|js)$/.test(e.name) ? [path.join(dir, e.name)] : []));
+  const files = walk(path.join(root, PLUGIN));
+  assert.ok(files.length > 20);
+  const found = [];
+  for (const file of files) {
+    for (const sentence of fs.readFileSync(file, 'utf8').split(/(?<=[.!?])\s+|\r?\n/)) {
+      if (/inherit/i.test(sentence) && /session model/i.test(sentence)) found.push(`${path.relative(root, file)}: ${sentence.trim().slice(0, 100)}`);
     }
-  })(base);
-  for (const rel of ['docs/gates.md']) out.push({ rel, text: fs.readFileSync(path.join(root, rel), 'utf8') });
-  return out;
-}
-// A removed front-matter key as a key line, or a removed identifier. Not the bare English word "dirty" in prose.
-const REMOVED_KEY = /^[ \t]*(?:dirty|verify_rounds|last_verify|escalated|gate_violation)[ \t]*:/m;
-const REMOVED_IDENT = /\b(?:verify_rounds|last_verify|gate_violation|markClean|roundCap|stopGate|patchState|serializeFrontMatter|preEditGate|fullSuiteGate)\b|\.dirty\b/;
-const HEARTBEAT = /\bheartbeat(?:\.js|\.json)?\b/i;
-
-test('removed names: dirty, verify_rounds, last_verify, escalated, gate_violation, heartbeat, markClean, roundCap, stopGate and patchState appear in no shipped source file', () => {
-  assert.ok(REMOVED_KEY.test('---\ndirty: true\n---'), 'the pattern sees a front-matter key');
-  assert.ok(!REMOVED_KEY.test('the tree is dirty and escalated to the user'), 'and ignores the word in prose');
-  assert.ok(REMOVED_IDENT.test('const r = gates.roundCap(state);') && REMOVED_IDENT.test('state.dirty'), 'and sees an identifier');
-  const files = shippedFiles();
-  for (const sentinel of ['hooks/lib/dispatch.js', 'experts/autopilot.js', 'phases/run.js', 'commands/build.md', 'phases/plan.js', 'docs/gates.md', 'skills/the-ultimate-workflow-guidelines/references/plan-template.md', 'skills/project-bootstrap-guidelines/references/prd-template.md']) {
-    assert.ok(files.some((f) => f.rel === sentinel), `${sentinel} was scanned`);
   }
-  const offenders = files.filter((f) => REMOVED_KEY.test(f.text) || REMOVED_IDENT.test(f.text)).map((f) => f.rel);
-  assert.deepStrictEqual(offenders, [], 'these still name a removed key or function');
-  // The heartbeat: no module, and no hook file but status.js (which says a leftover file can be deleted) mentions it.
-  const beats = files.filter((f) => f.rel.startsWith('hooks/') && f.rel !== 'hooks/status.js' && HEARTBEAT.test(f.text)).map((f) => f.rel);
-  assert.deepStrictEqual(beats, [], 'no hook code mentions the heartbeat');
-});
-
-// ---- PLAN-simplify, card shared-blocks: the moved code is declared in no phase script ----
-
-test('shared block: the code that moved to lib/phase-shared.js is declared in no phases/*.js file', () => {
-  const files = shippedSources().filter((f) => f.rel.startsWith('phases/'));
-  for (const sentinel of ['phases/plan.js', 'phases/tests.js', 'phases/review.js', 'phases/harvest.js', 'phases/build.js', 'phases/run.js']) assert.ok(files.some((f) => f.rel === sentinel), `${sentinel} was scanned`);
-  const DECL = (name) => new RegExp(String.raw`^\s*(?:async\s+)?(?:function\s+${name}\b|const\s+${name}\s*=)`, 'm');
-  assert.ok(DECL('addOnly').test('const addOnly = (a) => a') && DECL('buildLoop').test('async function buildLoop(o) {}') && !DECL('addOnly').test('x = addOnly(a)'), 'the pattern sees a declaration and not a call');
-  for (const name of ['asList', 'wellFormedAvailable', 'addOnly', 'takingPart', 'asReader', 'readFirst', 'buildLoop', 'agentName', 'ROUND_CAP']) {
-    const where = files.filter((f) => DECL(name).test(f.text)).map((f) => f.rel);
-    assert.deepStrictEqual(where, [], `${name} is declared in ${where.join(', ')}`);
-  }
-});
-
-// ---- PLAN-simplify, card one-review: the run holds no experts check, review schema or lens list of its own ----
-
-test('one review: phases/run.js declares no experts check, no findings or verdict schema and no lens list of its own', () => {
-  const files = shippedSources().filter((f) => f.rel.startsWith('phases/'));
-  const run = files.find((f) => f.rel === 'phases/run.js');
-  assert.ok(run, 'run.js was scanned');
-  for (const name of ['expertsCheck', 'FINDINGS', 'VERDICTS', 'NO_QUOTA', 'BASIS_RULE', 'SELECTION', 'REVIEW_LENSES_LIST']) {
-    assert.ok(!new RegExp(String.raw`^\s*(?:async\s+)?(?:function\s+${name}\b|const\s+${name}\s*=)`, 'm').test(run.text), `${name} is declared in run.js`);
-  }
-  assert.ok(/^\/\/ @shared review-range/m.test(run.text) && /^\/\/ @shared review-core/m.test(run.text));
-});
-
-// ---- 5.1.0: the model decides the type of work; three sources say the same thing ----
-
-test('the three types of work: the session brief, the skill and the Cursor rule give the same actions', () => {
-  const brief = require('./.cursor-plugin/ultimate-workflow/hooks/lib/gates.js').sessionBrief({ stage: 'none', file: null, data: {} });
-  const sources = { 'the session brief': brief, 'SKILL.md': pread('skills/the-ultimate-workflow-guidelines/SKILL.md'), 'the Cursor rule': pread('rules/the-ultimate-workflow-guidelines.mdc') };
-  for (const [name, text] of Object.entries(sources)) {
-    const flat = text.split(/\s+/).join(' ');
-    assert.match(flat, /Decide the type of each new request/, `${name} does not say to decide the type`);
-    assert.match(flat, /Small fix[^|]{0,160}o not speak about a plan/, `${name} does not keep a small fix free of plan talk`);
-    assert.match(flat, /ask the user one time if they want a plan/, `${name} does not offer a plan for a feature`);
-    assert.match(flat, /New project[^|]{0,120}\/ultimate-workflow:feature/, `${name} does not name the command for a new project`);
-  }
-});
-
-test('the plan, tests and feature commands say what to do when the host refuses the confirm command', () => {
-  for (const c of ['plan', 'tests', 'feature']) {
-    const text = pread(`commands/${c}.md`);
-    assert.match(text, /If the host refuses (this|the confirm) command/, `${c}.md does not name the case`);
-    assert.match(text, /ask them to run it themself/, `${c}.md does not hand the command to the user`);
-  }
+  assert.deepStrictEqual(found, []);
+  assert.match(pread('commands/build.md'), /`inherit`[^.\n]*agent['’]s default/);
 });

@@ -20,11 +20,9 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.js\""
           }
         ]
-      }
-    ],
-    "PostToolUseFailure": [
+      },
       {
-        "matcher": "Bash",
+        "matcher": "ExitPlanMode",
         "hooks": [
           {
             "type": "command",
@@ -33,8 +31,9 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
+    "PostToolUseFailure": [
       {
+        "matcher": "Bash",
         "hooks": [
           {
             "type": "command",

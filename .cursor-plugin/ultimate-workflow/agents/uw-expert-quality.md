@@ -1,11 +1,13 @@
 ---
 name: uw-expert-quality
-description: Quality engineer expert. Applies when the work adds or changes tests, evals, fixtures or CI test configuration, or when a plan or test plan decides how a behaviour will be verified, especially LLM or agent behaviour, contracts between services, and integrations with AWS. Not for: how production code is written (developer), whether a contract change is compatible (softarch), deploy wiring (devops), workflow security or leaked secrets (security).
+description: Quality engineer: tests, evals, fixtures and how behaviour is proved.
+applies: Applies when the work adds or changes tests, evals, fixtures or CI test configuration, or when a plan or test plan decides how a behaviour will be verified, especially LLM or agent behaviour, contracts between services, and integrations with AWS. Not for: how production code is written (developer), whether a contract change is compatible (softarch), deploy wiring (devops), workflow security or leaked secrets (security).
 stages: [plan, tests, build, review]
 always: [tests]
-review-when-skills: [test-craft]
+review-when: files: *.test.*, *.spec.*, *_test.go, *_test.py, test_*.py, conftest.py, *Test.java, *Tests.java, *IT.java, **/tests/**/*, **/test/**/*, **/__tests__/**/*, **/evals/**/*, **/fixtures/**/*, pytest.ini, jest.config.*, vitest.config.*, vitest.workspace.*, .mocharc.*, playwright.config.*
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
+maxTurns: 40
 ---
 
 # Quality engineer expert
@@ -45,6 +47,6 @@ readonly: true
    - At the **tests** stage: `experts/quality/references/tests.md`. You always join this stage, whether or not the plan selected you.
    - At the **build** stage you are not run: `experts/quality/references/build.md` is a brief the implementer gets while it writes tests.
    - At the **review** stage: `experts/quality/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and, at plan and review, look facts up on the web. You cannot run anything or change anything.

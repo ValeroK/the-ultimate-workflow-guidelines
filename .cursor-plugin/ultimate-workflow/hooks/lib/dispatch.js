@@ -8,6 +8,7 @@
 // (5.1.0). A prompt and the end of a turn get nothing from here. Hooks write nothing to the plan.
 
 const gates = require('./gates.js');
+const commitTarget = require('./commit-target.js');
 const { canBlockWrite } = require('./adapters.js');
 
 const VERIFY_SCRIPT = /hooks[\\/]verify\.js\b/;
@@ -50,7 +51,7 @@ function dispatch(ev, state, opts = {}) {
   // a turn get nothing: the model decides the type of each request from this brief.
   if (ev.event === 'sessionStart') return { kind: 'context', text: gates.sessionBrief(state) };
 
-  const isCommit = ev.event === 'preTool' && ev.tool === 'shell' && gates.isCommitCommand(ev.command);
+  const isCommit = ev.event === 'preTool' && ev.tool === 'shell' && commitTarget.isCommitCommand(ev.command);
   if (state.stage === 'none') {
     // No plan and no PRD: nothing to check. A commit says so, and the stamp records it.
     if (!isCommit) return allow;
@@ -75,15 +76,18 @@ function dispatch(ev, state, opts = {}) {
     const verdict = gates.commitGate(opts.commitEvidence);
     const check = gates.checkRecord(verdict);
     const notes = (verdict.notices || []).map((n) => (/^the plan changed/.test(n) ? `Reminder: ${n}.` : `Plan settings: ${n}.`));
+    const warned = verdict.warnings || [];
     if (verdict.allow) {
       // By hand, a check that cannot be satisfied lets the commit through and says so. The run parks instead.
       if (verdict.outcome === 'could-not-check') return { kind: 'allow', say: [`Commit check: could not check this commit (${verdict.why}). It goes through unchecked.`, ...notes].join('\n'), check };
-      if (verdict.outcome === 'exempt') return { kind: 'allow', say: [`Commit check: this commit was not checked (exempt: ${verdict.why}).`, ...notes].join('\n'), check };
-      if (notes.length > 0) return { kind: 'allow', say: notes.join('\n'), check };
+      const said = [...notes, ...warned];
+      if (verdict.outcome === 'exempt') return { kind: 'allow', say: [`Commit check: this commit was not checked (exempt: ${verdict.why}).`, ...said].join('\n'), check };
+      if (said.length > 0) return { kind: 'allow', say: said.join('\n'), check };
       return { ...allow, check };
     }
-    if (!canBlockWrite(ev.vendor)) return { kind: 'allow', note: 'detect-only on this vendor', reason: verdict.reason, check };
-    return { kind: 'deny', reason: verdict.reason, check };
+    const reason = [verdict.reason, ...warned].join('\n');
+    if (!canBlockWrite(ev.vendor)) return { kind: 'allow', note: 'detect-only on this vendor', reason, check };
+    return { kind: 'deny', reason, check };
   }
 
   // --- a full run of the project's test command, typed directly: recorded for the commit check ----

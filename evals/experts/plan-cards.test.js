@@ -3,18 +3,14 @@
 // 5.2.0, from the sessions of 2026-11-16 to 2026-11-18.
 // (1) The cards are part of the plan the user confirms: the plan phase asks for a `## Cards` section and
 //     reports the cards it read, so a plan cannot reach the unattended run with none.
-// (2) The claims check reads past a note after the number of a `measure:` line, and a claim on a file that a
-//     card of the plan creates is shown as not measured yet and does not stop the confirmation.
 
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const { loadWorkflow } = require(path.join(__dirname, '..', 'security-expert', 'lib', 'run-workflow.js'));
-const claims = require(path.join(PLUGIN, 'lib', 'claims.js'));
 const cardsLib = require(path.join(PLUGIN, 'experts', 'cards.js'));
 const read = (...p) => fs.readFileSync(path.join(PLUGIN, ...p), 'utf8');
 
@@ -102,107 +98,95 @@ test('the commands put the cards in the plan before the confirmation, not after 
   assert.match(read('commands', 'feature.md'), /"cards": true/);
 });
 
-// --- the claims check -------------------------------------------------------------------------------------
-
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'uw-plan-cards-'));
-const put = (dir, rel, text) => {
-  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-  fs.writeFileSync(path.join(dir, rel), text);
+// 5.7.3: a Light plan with a `## Cards` section goes to the unattended run (card light-run).
+const ROOT = path.join(__dirname, '..', '..');
+const feature = () => read('commands', 'feature.md');
+const lightSection = () => {
+  const t = feature();
+  const from = t.indexOf('\n**Light**\n');
+  const rest = t.slice(from + 10);
+  return rest.slice(0, rest.search(/\n\*\*[^\n]+\*\*/));
 };
-const measurePlan = (lines) => lines.map((l) => `- measure: ${l}`).join('\n');
-const globRe = require(path.join(PLUGIN, 'experts', 'experts.js')).globToRegExp;
-const covers = (paths, file) => cardsLib.covers(paths, file, globRe);
+const RUN = '${CLAUDE_PLUGIN_ROOT}/phases/run.md';
 
-test('claims: a note after the number is read past, and the limit is the number', () => {
-  const read1 = (l) => claims.parseMeasures(measurePlan([l]))[0];
-  for (const l of ['bytes src/a.js <= 5000 (4,300 now)', 'bytes src/a.js <= 5,000 bytes', 'bytes src/a.js <= 5000 - the index file', '`bytes src/a.js <= 5000` (room for two cards)', 'bytes src/a.js <= 5000; see card 2']) {
-    const m = read1(l);
-    assert.equal(m.understood, true, l);
-    assert.equal(m.limit, 5000, l);
-    assert.equal(m.glob, 'src/a.js', l);
-  }
+test('light-run: the Light list sends a plan with cards to run.md after tests.md and before build.md, and skips steps 3-4 there', () => {
+  const s = lightSection();
+  const iTests = s.indexOf('`tests.md`');
+  const iRun = s.indexOf(RUN);
+  const iBuild = s.indexOf('`build.md`');
+  assert.ok(iTests >= 0 && iRun > iTests, 'run.md comes after tests.md');
+  assert.ok(iBuild > iRun, 'build.md comes after the run.md instruction');
+  const sentence = s.split(/(?<=\.)\s/).find((x) => x.includes(RUN) && x.includes('--plan'));
+  assert.ok(sentence, 'one sentence holds run.md and --plan');
+  assert.match(sentence, /## Cards/);
+  assert.match(sentence, /Workflow tool/);
+  assert.doesNotMatch(sentence, /\b(no|without|not)\s+(`?## Cards|the Workflow tool|a Workflow tool)/i);
+  assert.match(sentence, /(skip|not run|instead|not go)[^.]*(3-4|`build\.md`)|(3-4|`build\.md`)[^.]*(skip|not run|instead|not)/i);
+  const row = feature().split('\n').find((l) => l.startsWith('| **Light**'));
+  assert.match(row, /run\.md|unattended run/);
 });
 
-test('claims: a unit after the number is still not understood, never read as bytes', () => {
-  for (const l of ['bytes src/a.js <= 5 KB', 'bytes src/a.js <= 5k', 'bytes src/a.js <= 5 lines', 'bytes src/a.js <= 5.5', 'bytes src/a.js <= 5 000']) {
-    const m = claims.parseMeasures(measurePlan([l]))[0];
-    assert.equal(m.understood, false, l);
-  }
+test('light-run: the Light list still reaches build.md and experts.md for a plan with no cards or a host with no Workflow tool', () => {
+  const s = lightSection();
+  const iBuild = s.indexOf('`build.md`');
+  const iExperts = s.indexOf('`experts.md`');
+  assert.ok(iBuild >= 0 && iExperts > iBuild);
+  const intro = s.slice(0, iBuild);
+  const near = intro.slice(intro.lastIndexOf(RUN));
+  assert.match(near, /(no|without)[^.]*Cards[^.]*(or|and)[^.]*Workflow tool|Workflow tool[^.]*(or|and)[^.]*(no|without)[^.]*Cards/);
 });
 
-test('claims: a claim on a file that a card of the plan creates is not measured yet, and does not stop', () => {
-  const dir = tmp();
-  put(dir, 'src/a.js', 'a'.repeat(10));
-  const cards = [{ name: '1', paths: ['src/a.js'] }, { name: '2', paths: ['src/new/**', 'docs/api.md'] }];
-  const out = claims.measureAll(measurePlan(['bytes docs/api.md <= 900', 'bytes src/new/*.js <= 400', 'bytes src/typo.js <= 10']), dir, cards, covers);
-  for (const m of out.slice(0, 2)) {
-    assert.equal(m.understood, true, m.line);
-    assert.equal(m.passing, true, m.line);
-    assert.equal(m.pending, true, m.line);
-    assert.equal(m.size, 0, m.line);
-    assert.deepEqual(m.cards, ['2'], m.line);
-    assert.match(m.why, /no file yet: card 2 writes there/, m.line);
-  }
-  assert.equal(out[0].room, 900);
-  assert.equal(out[2].understood, false, 'no card writes there: a typo is still not understood');
-  assert.match(out[2].why, /matches no file/);
+test('light-run: the commit sentence names Light with cards on uw/run/<feature>, and the review line limits the experts check to no cards', () => {
+  const t = feature();
+  const commit = t.split('\n').find((l) => l.startsWith('Commit only if the user asks'));
+  assert.match(commit, /Light[^.]*cards[^.]*`uw\/run\/<feature>`/);
+  assert.match(commit, /never to the user's/);
+  assert.match(commit, /experts check[^.]*(no|without)[^.]*cards|(no|without)[^.]*cards[^.]*experts check/i);
+  const review = t.split('\n').find((l) => l.startsWith('- the review result'));
+  assert.match(review, /Light[^)]*(no|without)[^)]*cards/i);
 });
 
-test('claims: the tests command tells the user about a claim that is not measured yet', () => {
-  assert.match(read('commands', 'tests.md'), /`pending`/);
+test('light-run: run.md opens with both the Full tier and a Light plan with cards', () => {
+  const first = read('phases', 'run.md').split('\n').find((l) => l.startsWith('This is '));
+  assert.match(first, /Full tier/);
+  assert.match(first, /Light plan with cards/);
+  assert.doesNotMatch(first, /^This is the Full tier of/);
 });
 
-// 2026-11-19, a real session: started in another folder, it searched the other projects for the card and ran there.
-test('run.md: a resume is of the run in the folder of the session, and the session never searches other projects', () => {
-  const md = read('phases', 'run.md');
-  const resume = md.slice(md.indexOf('## Resume'));
-  assert.match(resume, /A resume is of the run in this folder/);
-  assert.match(resume, /do not look in other folders or other projects, and do not start anything/);
+test('light-run: the --plan entry no longer calls the run the Full tier alone, and the Full row has no "split into cards"', () => {
+  const t = feature();
+  const entry = t.split('\n').find((l) => l.startsWith('`$ARGUMENTS`'));
+  assert.doesNotMatch(entry, /is the Full tier's unattended run/);
+  assert.match(entry, /Light/);
+  const full = t.split('\n').find((l) => l.startsWith('| **Full**'));
+  assert.doesNotMatch(full, /split into cards/);
 });
 
-// --- PLAN-5.2.0.md, card repos-plan: the plan phase with more than one repository ------------------------------------
-
-const REPOS_ARG = [{ name: 'demo', place: '../project-status-demo' }];
-const TWO_REPO_PLAN = '---\nphase: plan\nrepos: demo=../project-status-demo\n---\n\n# PLAN: x\n\n## Cards\n\n- api: the endpoint\n  paths: src/api/**\n- ui: the screen\n  paths: demo:src/ui/**\n';
-
-test('repos-plan 1: with other repositories, each reader is told their folders, one reader reads each, and the synthesis asks for the header line and the path prefix', async () => {
-  const { calls } = await runPlan({ cards: true, repos: REPOS_ARG }, TWO_REPO_PLAN);
-  const labels = calls.map((c) => c.label);
-  assert.ok(labels.includes('repo:demo'), labels.join(' '));
-  assert.match(calls.find((c) => c.label === 'repo:demo').prompt, /Read the repository "demo" in the folder \.\.\/project-status-demo/);
-  for (const l of ['project-docs', 'memory']) assert.match(calls.find((c) => c.label === l).prompt, /This change is in more than one repository\. This folder is the main one\. The others: "demo" in the folder \.\.\/project-status-demo/, l);
-  const s = calls.find((c) => c.label === 'synthesise').prompt;
-  assert.match(s, /\*\*Repositories\*\* -- this plan is for more than one repository/);
-  assert.match(s, /`repos: demo=\.\.\/project-status-demo`/);
-  assert.match(s, /`test_command@<name>` \(its real full verification command, required\)/);
-  assert.match(s, /`demo:src\/lib\/\*\*`/);
+test('light-run: the Light route tells the user the commands that will run and that section 0 may ask once to switch mode, with no fallback', () => {
+  const s = lightSection();
+  assert.match(s, /test_command/);
+  assert.match(s, /check_command/);
+  assert.match(s, /section 0/);
+  assert.match(s, /permission mode/);
+  assert.match(s, /once/);
+  assert.doesNotMatch(s, /fall back to steps 3-4|fall back to `build\.md`/i);
 });
 
-test('repos-plan 2: with no other repository the prompts of the plan phase say nothing of repositories', async () => {
-  const a = await runPlan({ cards: true }, WITH_CARDS);
-  for (const c of a.calls) assert.doesNotMatch(c.prompt, /more than one repository|\*\*Repositories\*\*/, c.label);
-  assert.ok(!a.calls.some((c) => /^repo:/.test(c.label)));
-  const b = await runPlan({ cards: true, repos: [] }, WITH_CARDS);
-  assert.deepStrictEqual(b.calls.map((c) => c.prompt), a.calls.map((c) => c.prompt), 'an empty list is the same as none');
+test('light-run: run.js whenToUse and HOW-TO-USE do not describe the run as reached from the Full tier only', () => {
+  const js = fs.readFileSync(path.join(PLUGIN, 'phases', 'run.js'), 'utf8');
+  const when = js.match(/whenToUse:\s*\n?\s*'([^']*)'/)[1];
+  assert.match(when, /Light/);
+  const how = fs.readFileSync(path.join(ROOT, 'HOW-TO-USE.md'), 'utf8').split('\n');
+  assert.match(how[91], /Light/);
+  assert.match(how[116], /Light/);
+  assert.doesNotMatch(how[91], /except the Full tier's unattended run/);
 });
 
-test('repos-plan 3: the result keeps the prefix of a card path, and a prefix the plan does not declare is in the note', async () => {
-  const ok = await runPlan({ cards: true, repos: REPOS_ARG }, TWO_REPO_PLAN);
-  assert.deepStrictEqual(ok.result.cards.map((c) => c.paths), [['src/api/**'], ['demo:src/ui/**']]);
-  assert.equal(ok.result.cardsNote, undefined);
-  const bad = await runPlan({ cards: true, repos: REPOS_ARG }, TWO_REPO_PLAN.replace('repos: demo=../project-status-demo\n', ''));
-  assert.match(bad.result.cardsNote, /Card paths name a repository the plan's header does not declare: demo/);
+test('light-run: the Full row still names security or infrastructure, and the confirmation sentence stays', () => {
+  const t = feature();
+  const full = t.split('\n').find((l) => l.startsWith('| **Full**'));
+  assert.match(full, /security or infrastructure/);
+  assert.ok(t.includes('Never write `tier: light` on a plan to get past a confirmation.'));
 });
 
-test('repos-plan 4-5: the commands ask one time for the main repository, and the docs describe the header, the prefix and the limits by hand', () => {
-  const plan = read('commands', 'plan.md');
-  assert.match(plan, /## More than one repository/);
-  assert.match(plan, /ask the user one time, with the host's ask-user tool, which repository is the main one/);
-  assert.match(plan, /tell them in one line to open that folder and give the request there, and stop/);
-  assert.match(plan, /"repos": \[\{ "name": /);
-  assert.match(read('commands', 'feature.md'), /Never write one plan in each repository for one feature/);
-  const gates = fs.readFileSync(path.join(PLUGIN, '..', '..', 'docs', 'gates.md'), 'utf8');
-  assert.match(gates, /## One plan for several repositories/);
-  assert.match(gates, /test_command@demo: npm test/);
-  assert.match(gates, /a commit made there by hand is not checked/);
-});
+

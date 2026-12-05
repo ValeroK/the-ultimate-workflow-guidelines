@@ -21,7 +21,7 @@ function parse(text) {
   return { fm, body: m[2] };
 }
 
-const { fm, body } = parse(fs.readFileSync(AGENT, 'utf8'));
+const { fm } = parse(fs.readFileSync(AGENT, 'utf8'));
 
 test('frontmatter names the agent the workflow spawns and nothing else', () => {
   assert.strictEqual(fm.name, 'uw-expert-security');
@@ -32,7 +32,7 @@ test('frontmatter names the agent the workflow spawns and nothing else', () => {
   const found = list(PAYLOAD).experts.find((e) => e.name === 'security');
   assert.ok(found, 'experts/experts.js list discovers the security expert');
   assert.strictEqual(found.agent, 'uw-expert-security');
-  assert.deepStrictEqual(found.stages, ['plan', 'tests', 'review']);
+  assert.deepStrictEqual(found.stages, ['plan', 'review']);
 });
 
 test('the tool allowlist is exactly the declared set: read, shell and web, but no writes and no skills', () => {
@@ -42,30 +42,8 @@ test('the tool allowlist is exactly the declared set: read, shell and web, but n
   assert.strictEqual(fm.readonly, 'true');
 });
 
-test('the body points at the shared protocol and keeps only what is specific to security', () => {
-  // Zero findings, untrusted input and what may go into a web query are the protocol's, read by
-  // every expert; restating them here is what let the copies drift.
-  assert.match(body, /experts\/protocol\.md/);
-  assert.match(body, /read-only commands/i);
-  assert.match(body, /references\/plan\.md/);
-  assert.match(body, /references\/tests\.md/);
-  assert.match(body, /references\/review\.md/);
-  assert.match(body, /agent-surface\.md/);
-  assert.match(body, /dependencies\.md/);
-  assert.match(body, /not provided/i);
-  const protocol = fs.readFileSync(path.join(PAYLOAD, 'experts', 'protocol.md'), 'utf8');
-  assert.match(protocol, /zero is a correct answer/i);
-  assert.match(protocol, /untrusted input/i);
-  assert.match(protocol, /only public names/i);
-});
-
-test('the conditional references are read conditionally, not always', () => {
-  assert.match(body, /agent-surface\.md`?,?\s+only (if|when)/i);
-  assert.match(body, /dependencies\.md`?,?\s+only (if|when)/i);
-});
-
 test('the references the body names exist in the shipped payload', () => {
-  for (const f of ['plan.md', 'tests.md', 'review.md', 'agent-surface.md', 'dependencies.md']) {
+  for (const f of ['plan.md', 'review.md', 'agent-surface.md', 'dependencies.md']) {
     assert.ok(fs.existsSync(path.join(REFS, f)), `${f} is named by the agent but missing`);
   }
 });

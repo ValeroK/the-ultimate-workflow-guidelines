@@ -72,18 +72,9 @@ test('the new expert is discovered by the plugin with no other file edited', () 
   assert.deepStrictEqual(after.problems, []);
   assert.deepStrictEqual(after.experts.map((e) => e.name).sort(), [...before, 'infra'].sort());
   const infra = after.experts.find((e) => e.name === 'infra');
-  assert.deepStrictEqual(infra.stages, ['plan', 'tests', 'review']);
+  assert.deepStrictEqual(infra.stages, ['plan', 'review']);
   assert.match(infra.description, /Applies when/);
   assert.strictEqual(infra.agent, 'uw-expert-infra');
-});
-
-test('an expert that joins only some stages needs only those references, and passes', () => {
-  const tree = copyTree();
-  scaffoldExpert({ ...tree, cookbook: text(), name: 'arch', domain: 'architecture', stages: ['plan', 'review'], fill: FILL });
-  assert.deepStrictEqual(checkAll({ payloadDir: tree.payload, examplesDir: tree.examples }), []);
-  const arch = discover(tree.payload).experts.find((e) => e.name === 'arch');
-  assert.deepStrictEqual(arch.stages, ['plan', 'review']);
-  assert.ok(!fs.existsSync(path.join(tree.payload, 'experts', 'arch', 'references', 'tests.md')));
 });
 
 test('two experts added one after the other both pass, and security still does', () => {
@@ -109,26 +100,10 @@ test('no placeholder survives substitution in the files a scaffold writes', () =
   scaffoldExpert({ ...tree, cookbook: text(), name: 'infra', domain: 'infrastructure', fill: FILL });
   const files = [
     path.join(tree.payload, 'agents', 'uw-expert-infra.md'),
-    ...['plan', 'tests', 'review'].map((s) => path.join(tree.payload, 'experts', 'infra', 'references', `${s}.md`)),
+    ...['plan', 'review'].map((s) => path.join(tree.payload, 'experts', 'infra', 'references', `${s}.md`)),
     path.join(tree.examples, 'infra.json'),
   ];
   for (const f of files) assert.ok(!/\{\{|REPLACE|FILL-IN/.test(fs.readFileSync(f, 'utf8')), `${path.basename(f)} still has a placeholder`);
-});
-
-test('the cookbook states its goal and what is not the goal before anything else of substance', () => {
-  const doc = text();
-  const goal = doc.indexOf('## Goal, and what is not the goal');
-  assert.ok(goal > -1, 'the goal section is missing');
-  for (const later of ['## What an expert is here', '## The recipe', '## Decision record']) {
-    assert.ok(doc.indexOf(later) > goal, `${later} must come after the goal`);
-  }
-  assert.match(doc, /Not the goal/);
-});
-
-test('the cookbook separates what was measured from what was only reasoned', () => {
-  const doc = text();
-  assert.match(doc, /Tried and measured/);
-  assert.match(doc, /Reasoned, not yet tested/);
 });
 
 test('the cookbook names every file the recipe touches and the one command that verifies it', () => {
@@ -143,30 +118,6 @@ test('the cookbook names every file the recipe touches and the one command that 
   ]) {
     assert.ok(doc.includes(needle), `the cookbook never mentions: ${needle}`);
   }
-});
-
-test('the cookbook no longer tells a contributor to edit a registry or a router', () => {
-  const doc = text();
-  assert.ok(!/const EXPERTS = \{|const RULES = \{|route-rule|review-entry|routes\.js/.test(doc), 'stale registry or router instruction');
-  assert.match(doc, /Nothing else needs editing/);
-});
-
-test('the cookbook tells the contributor when to stop instead of improvising', () => {
-  const doc = text();
-  assert.match(doc, /DECLARED_TOOLS/);
-  assert.match(doc, /stop/i);
-  assert.match(doc, /vendor/i);
-  assert.match(doc, /blind/i, 'it must say the evaluation corpus is authored blind');
-});
-
-test('the cookbook says what the tools and network decision is and what it cannot guarantee', () => {
-  const doc = text();
-  assert.match(doc, /## Tools and the network/);
-  assert.match(doc, /cannot check that the model follows/i);
-});
-
-test('the cookbook keeps the overlap with existing reviewers as an open point', () => {
-  assert.match(text(), /## Open points[\s\S]*Overlap with the existing reviewers/);
 });
 
 test('every expert-sized path the cookbook mentions exists or is a labelled placeholder', () => {

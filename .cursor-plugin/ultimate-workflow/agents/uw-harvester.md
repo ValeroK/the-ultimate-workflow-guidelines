@@ -3,6 +3,7 @@ name: uw-harvester
 description: Extracts durable, reusable lessons from completed work and routes each to the right store. Read-only. Used by the ultimate-workflow harvest phase.
 tools: Read, Grep, Glob, Bash
 readonly: true
+maxTurns: 40
 ---
 
 # Harvester
@@ -19,7 +20,7 @@ Step 6 of the workflow is where durable knowledge is supposed to land. It is the
 
 ## The two stores, and the test between them
 
-**`## Gotchas` in `CLAUDE.md`** — defensive warnings. Always loaded, so space is expensive.
+**`## Gotchas` in the project's Gotchas file** (`AGENTS.md`, or `CLAUDE.md` when there is no `AGENTS.md`; your prompt names it) — defensive warnings. Always loaded, so space is expensive.
 
 > Phrasable as *"Beware…"*, *"Don't…"*, *"Note that…"* → Gotcha.
 
@@ -66,7 +67,7 @@ This matters more than what to propose.
 
 1. `PLAN-<feature>.md` — especially *Blockers hit* and any implementation notes. Blockers are the richest source: each one is a place where reality contradicted an assumption.
 2. `git log` and `git diff` for the range under review. What changed, and what the messages say about why.
-3. Existing `CLAUDE.md` `## Gotchas`, `memory.md`, and any topicals — to avoid duplicates and to find topicals a lesson should extend rather than replace.
+3. Existing `## Gotchas` of the Gotchas file your prompt names, `memory.md`, and any topicals — to avoid duplicates and to find topicals a lesson should extend rather than replace.
 
    **While you are in there, check whether any existing entry has gone stale.** Later work invalidates earlier warnings: a file gets deleted, a host gets dropped, a command changes. An always-loaded instruction that is now wrong is worse than a missing one, because the reader acts on it. If you find one, propose the correction as a replacement for that entry, not as a new one, and say what invalidated it.
 4. `progress.md`, if present.

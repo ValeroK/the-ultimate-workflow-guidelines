@@ -4,6 +4,270 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.0] - 2026-12-05
+
+Four changes from the host-practice review, built by the plugin's own unattended run, and the fixes that run showed.
+
+- **Agent frontmatter.** Every agent has `maxTurns`. uw-runner and uw-explorer run on Haiku, and uw-implementer on Sonnet. The routing in code stays as the override.
+- **Expert skills as pointers.** A phase prompt lists each chosen skill as its path and one line on when to read it, and no longer pastes its text. `experts.js attribution`, the `expert-attribution` command and the ledger report give, for each expert and skill, offered, read (a Read of the pointer path in the agent's own transcript) and cited (a basis that passes its check), the offered-to-read and read-to-cited rates, and the skills never read. Rows of earlier versions are listed apart as paste-era. A skill counts as read once per offer, however many times its file is read, and an expert of `/review` or `/experts` (labelled by name alone) is matched as a review.
+- **Fewer notices.** The parts, cards and tests-seen records and their commit and run-report notices are removed; a goals, needs or command change still asks for a new confirmation.
+- **`/code-review` only when nothing else reviews.** `prepare` writes the review-when selection before security is added, and `review.md` names `/code-review` only with no plan and an empty selection.
+
+Run fixes:
+
+- **Test time in a run.** Inside the unattended run a broad change (many files, a config file, `full_suite_paths`) runs its related tests, since the run makes one full run after all the cards. Test runs get a 10-minute Bash timeout.
+- **Read-only plugin folder.** The rule names the folder of the plugin that runs the build, and a card's paths guide its work without limiting it.
+- **A round that changed nothing.** The loop stops when a round changes no file and the same tests fail as in the round before.
+- **A loop stop is not a decision.** A loop stop or a git failure parks with `park --stop`: the card waits for the user but holds no decision, and `--resume <card>` brings its work back with the stop reason as background.
+- **Decisions of the last round.** Each round is shown the choices declared before it and lists those its work still holds, so a major choice a later green round undid no longer parks the card.
+
+## [5.7.2] - 2026-12-02
+
+Fixes from the real run on scrapper-tool (a dependency update, light tier on 5.7.1, audit clean).
+
+- **A new verify test file.** The tests check no longer refuses a verify test whose `file:` names a test file that is not written yet when the file is in the verify card's own paths. The run removed four `file:` lines to get past it. A missing file outside those paths is still refused. At commit, the verify test files are read again for a test that fakes the module of its own need, since such a file may be written after the confirmation.
+- **Setup in the light tier.** `build.md` runs the plan's `setup:` commands before it takes the baseline, through the new `experts.js setup --plan <file>`. It runs each command in its folder only as the user confirmed it (as `run-start` does), and stops on a changed command or a failure. The light tier had no step that ran them, so the session ran them by hand.
+- **`ledger catch --by critic:<angle>`** counts as a critic catch, with the angle in front of what was caught. It was refused five times in the run.
+
+## [5.7.1] - 2026-12-02
+
+Fixes from real Run 3 on 5.7.0 (447k tokens, ready, audit clean).
+
+- **Plan name.** The plan file, branch and run folder are named from the dialog's title without a leading "Plan:" and without text in brackets, and stop at a whole word within 40 characters. Run 3 got `PLAN-plan-swiss-franc-prices-in-parse-price-fr-19-90-fr-19.md`; now `PLAN-swiss-franc-prices-in-parse-price.md`.
+- **Report noise.** A verify test that passed on its first run is said in the summary and as "not proven", and no longer a third time as an agent decision. A test change gets its planned reason also when the plan's test rows name no file but the file is in the card's paths ("reason: missing" in Run 3).
+
+## [5.7.0] - 2026-12-01
+
+A simpler plugin on Claude Code's own defaults, after real Run 2a on 5.6.0. By the user's decision, rule 9 and the run-folder limit of `memory/holds.md` changed, and the function rule's row names exported or public names only.
+
+### Changed
+
+- **The plan dialog is the confirmation.** The user approves the plan in Claude Code's plan dialog, and the hook of `ExitPlanMode` writes it, with `plan_confirmed: true`, to `PLAN-<kebab-case of its first # title>.md`, from the dialog's own plan file (or the plan in its answer). A `PLAN-` file of that name that holds another plan is left alone, and the hook says so. Where there is no plan dialog (Cursor), the plan is shown in chat and the user runs the confirm command.
+- **A run always works in its own worktree** under `.claude/worktrees/` of the session folder. `run-worktree` makes it; there is no folder question.
+- **Old failures (R2-a, rule 9):** every test that fails on the base tree when the run starts is old. Code records it with no question, shows it at the top of the report, and it does not block. No plan line decides this, so the old test that Run 2a's plan named in its own words is recorded as old. By hand, the first full run records them as before.
+- **Review and experts check are one step (the user's decision 2).** A review of the working changes (`/ultimate-workflow:review`) records the evidence the commit gate (G6) reads, so a commit by hand follows it with no experts check. A change after the review needs a new review. `/ultimate-workflow:experts` stays as the cheap re-review after a small fix: it reviews only the files changed since the review, with only the experts that had findings in it, and the review of each other expert carries to the new changes (`record` names them in `carriedReviews`). The Full list of `feature.md`, the tier tables and the G6 message no longer name a second experts pass. Rule 29 is unchanged.
+- **Notices on the host's defaults (the user's decision 7).** The plugin sends no notice of its own: no desktop notice, no `notifications.md` or `.jsonl`, no `notify` command, no runner step per notice (`stopped:notify`, the park, blocked and warning notices), no finished notice from `run-finish`, and no PushNotification at the end. Claude Code says when a session waits. Everything a notice said is in `report.md`: a stop, each held card with its command, the cards blocked behind one, and the warnings of the context packs (kept in `run.json`). The context-size reminder and its `UserPromptSubmit` hook are gone (`hooks/lib/context.js`, `ULTIMATE_WORKFLOW_CONTEXT_REMINDER`); the host's auto-compact handles a long conversation. `/handoff` stays.
+
+- **Skills at review (value review, decision 1).** The developer's three `always` skills (`surgical-change`, `simplification`, `engineering-principles`) and its language craft skills (`python-craft`, `typescript-craft`, `react-craft`, `go-craft`, `rust-craft`, `java-craft`) load at build only, by its `skills.md`. At review they loaded 133 times and were cited once. `test-craft`, `failure-handling` and the other review skills stay.
+- **Only the quality expert adds cases at the tests stage (decision 2).** The tests stage takes the experts marked `always: [tests]`, and no other; the plan's expert list no longer reaches it. The critics, the draft, the merge, `tests-check` and `code-confirm` stay. All 11 tests-stage catches on record came from quality and the critics.
+- **Security reviews every final review (the user, 2026-12-02).** A prepare with no `--delta` (the run's review, `/ultimate-workflow:review`) adds security; the check before a commit keeps the selectors. Security's selector also names agent instruction files, action files, log calls with request or user data, IAM and network words, and unsafe deserialization. A commit of documents alone is skipped only when no selector names them. Rule 29: a commit by hand needs a review only when a selector names its changes.
+- **Review experts come from the diff alone (decision 4).** Each expert's agent file has a `review-when:` selector (the `skills.md` syntax, with `!<glob>` to leave a file out): code → developer, tests → quality, auth, secrets, input, dependencies, CI or hooks → security, IaC, Docker or CI → devops, model calls and prompts → genai, schemas, migrations and queries → data, UI files → frontend, contracts and imports → softarch, queues and cloud services → architect. `prepare` picks the set (`experts`), the review runs it, and the commit gate (G6) asks for the same set, computed the same way, for the exact changes. Gone: the recheck agent at review (and its "can only add" rule), the plan's `experts:` line as an input to the review or the gate, `record` writing that line, `select --add`, `read --plan`, `card-add --experts` and the per-card narrowing of G6 (`effectiveExperts`), the kept experts of the last check (`keep`), and `review-when-skills`. The plan phase still asks a model which experts give input to the plan.
+
+### Changed: one plan for several repositories, on worktrees (the user's decision, 2026-12-01)
+
+By the user's decision, rules 6, 7 and 9 of `memory/holds.md` changed (design: `internal/design/multi-repo-design.md`).
+
+- **The session folder is the root.** One repository, a repository with nested repositories, or a folder (git or not) that holds several. Card paths are plain paths from it (`api/src/**`), and a path's repository is the nearest folder with `.git` at or above it. Gone: the `repos:` header, the `name:` path prefixes, the main-repository question of `commands/plan.md` (rule 6), and the name parsing of `lib/repos.js`, `cards.js` (`splitPath`) and `phases/plan.js`.
+- **A card path in no git repository** is a plan check that the agent repairs before the user sees the plan: `present` prints `noRepository`. `run-worktree` and `run-start` refuse such a plan (rule 7).
+- **The run folder mirrors the root.** `run-worktree` makes `<root>/.claude/worktrees/uw-<feature>` with one worktree on `uw/run/<feature>` for each repository the cards use, at the same relative place. It checks every repository before it makes any. A start that stops halfway keeps what it made and names it (`needs: "worktree"`, `made`); `run-start` in the run folder makes the rest. The root repository's `info/exclude` names the nested repository folders. The user's own checkouts are never switched: the in-place checkout, the `.gitignore` commit in the other repositories and the sibling folder `<repo>-uw-<feature>` are gone. Uncommitted files in the user's checkouts no longer stop a run (rule 7).
+- **Per repository.** `test_command` is the root repository's; `test_command@<folder>`, `setup@<folder>`, `check_command@<folder>`, `test_related_command@<folder>` and `volatile_paths@<folder>` are the others'. Records and baselines are per repository, and failures on each repository's base at run start are old (rule 9). A resume saves the work of each repository of the run folder on one side branch name; parks stay per repository, keyed by folder. A park with no record of its repositories is refused: the 5.2.x fallback is gone.
+- **Commit gate.** A commit in a repository inside the active run folder is judged by the run's plan; one in any other repository with no plan of its own has none (`gate.js`, no `declaredBy`).
+- **Review.** Each repository's diff is `git -C <run>/<folder> diff --src-prefix=a/<folder>/ --dst-prefix=b/<folder>/`: paths come out as plan paths, with no regex tagging and no banner. The run script, the context pack, `run-paths` and the handoff translate no path.
+- **A run folder that is no repository** (a workspace) has no commit of its own: its plan is not committed, a card commits only in its repositories, and the harvest proposals stay in the report.
+
+### Fixed: the Cursor rules shipped this repository's orders (F7)
+
+- The always-on Cursor rule (`rules/the-ultimate-workflow-guidelines.mdc`) no longer carries this repository's hard constraints ("no `package.json`", its test command), gotchas or memory topicals into every user's project. `mirrors.test.js` now forbids them there instead of forcing them.
+- The six on-demand rules (`rules/uw-*.mdc`) are gone: each pointed at one of this repository's own `memory/` topicals and fired on paths such as `hooks/**` in a user's project. This repository reaches the topicals through `AGENTS.md`. `mirrors.test.js` forbids a shipped rule that names one.
+
+### Fixed: report noise (R2-c)
+
+- A test that the plan pins for a card (a `pinned:` line, or every entry of the test in the card's tests marked pinned) is not reported as "Test not proven, it passed before the code".
+- Each not-proven test is said once, in the notes.
+- A test change with no reason from the agent takes the card's planned tests in that file as its reason, so the report no longer says "reason: missing" for a planned row added to a table.
+- No "Function or exported name change" note for a private name: a Python function with a leading underscore, or a JavaScript function that is not exported.
+
+## [5.6.1] - 2026-12-01
+
+A fix from a real Full-tier run on Claude Code. No rule of `memory/holds.md` changed.
+
+### Fixed: the plan dialog confirms the plan again
+
+- Claude Code's plan mode allows writing only its plan file, so the confirm target that `commands/plan.md` wrote right before `ExitPlanMode` was never written, and the dialog confirmed nothing. `plan.md` now writes the draft, asks the run-folder question (`run-place` reads `.ultimate-workflow/run/plan.draft.md`) and writes `.ultimate-workflow/run/confirm-target.json` before `EnterPlanMode`, while writing is still allowed. `feature.md`, `phases/run.md` and `docs/gates.md` say so.
+- The target's `from` is optional (`hooks/lib/plan-confirm.js`). With none, the hook writes the plan file the dialog shows; with one, it still confirms only that same file. Approval only, the `out` check and the `run_folder` check stay.
+- `experts.js present` takes `--run-folder here|new`, and the fallback command in `plan.md` step 5 passes it, so the user's run-folder answer is not lost.
+
+## [5.6.0] - 2026-12-01
+
+Two savings chosen by the user (status review 2026-12-01, item 8). No rule of `memory/holds.md` changed.
+
+### Changed: no card that only runs the full suite and the checks (R15)
+
+- The plan prompt tells the planner never to write a verify card whose only work is to run the full suite and the checks: the run ends with one full run of the test command and the check command, which does exactly that. In Run 1 such a card cost about 100k tokens (8 agents).
+- `run-start` drops such a card when the plan has one anyway (`needs.js redundantCards`): no file of its own (a glob names none), no test of its own under `## Tests`, nothing else in its title or `### Card` text, nothing that depends on it, and a test command (and a check command when it names checks). Its `status:` line, `droppedAtStart` in the answer of `run-start`, and the report say it was dropped at run-start and why. A card that names a file, a test or a goal of its own is built as before. No user turn is needed.
+
+### Changed: no second experts pass right after a review of the same changes (P8)
+
+- `experts.js prepare --delta [--plan <plan file>]` answers `upToDate: true` with the reason, and writes nothing, when the last recheck and every expert it selected, and every effective expert of the plan, already reviewed exactly this fingerprint. `commands/experts.md` then skips the workflow, the record and the ledger step and runs `check`; `commands/feature.md` and `docs/gates.md` say so. A change after the review, an expert with no review at this fingerprint, or a recheck that had no answer makes the check run as before. Rule 29 still holds: the review on record is the expert review of the exact changes. The unattended run needs no change: its experts check after the review runs only after a fix was committed.
+
+## [5.5.1] - 2026-12-01
+
+One check for full-run coverage, safe run records, and the restore notes of each card. Rules 28 and 33 of `memory/holds.md` changed, by the user's decision (2026-12-01): one check decides coverage, and the user may override it.
+
+### Changed: one check for full-run coverage (rules 28 and 33)
+
+- `lib/coverage.js fullRunCovers` is the only answer to "does a passing full run cover this tree?". The commit check (G7), `verify.js --full --if-stale`, `status.js`, and the run's `card-commit` (other repositories), `full-record` and the report all call it. A full run counts only when it passed, ran the plan's own `test_command` and, when the plan has one, its `check_command`, on the same tree. Before, G7 took any passing full run on the same tree, whatever its command.
+- `verify.js --override --reason "<the user's words>"` records the user's override for the tree and commit as they are, for commits by hand only. The commit check then counts that tree as covered and says `overridden: <reason>`. A new change makes it stale, and an empty reason is refused. An unattended run never counts an override: it needs a passing full run, its report notes "an override was found and ignored", and `--override` refuses while a run is active in the folder. Only the user's explicit instruction allows it; `SKILL.md`, `commands/experts.md`, `phases/run.md` and the implementer say so.
+- A `test_command` typed directly is recorded as the plan's test command, so it still counts.
+- `status.js` shows a full run that passed with another command, and an override.
+
+### Fixed
+
+- A damaged `saved.json` (the side branches a restart saved) stopped nothing and was written over. Now the restart stops, names the file and changes nothing (F5).
+- `drop-card` read `dropped.json` after it had changed the plan, so a damaged file left a half-done drop. Now it reads everything first, and a damaged file stops it with the plan unchanged (F6).
+- One reader and writer for the run's records (`lib/run-records.js`): a damaged file stops with its name and never reads as empty; every write is a temporary file renamed into place.
+- When two cards each restored a record of old failures, the second card's note was merged into the first's. Each card now keeps its own note, through to the report.
+
+### Known limit
+
+- The records guard can still be defeated by an agent that sets out to cheat, for example by editing `.ultimate-workflow/run/active.json` or files inside `.git`. The user accepted this risk; `memory/hooks-and-gates.md` and `docs/run.md` say so.
+
+## [5.5.0] - 2026-12-01
+
+Smaller contexts and a cleaner plan stage. A run does the same work; no rule in `memory/holds.md` changed (rule 33 moved to a table under "Plan and tests", with its words as they were).
+
+### Changed: what each agent reads
+
+- The context pack of a card holds a cited document as a pointer with its line range, unless the card's own section, tests or paths name it; only then it is required. A big path file is cut to its first part. A required entry that is too large for the budget is named in the report.
+- Briefs and skills go by role: the test writer gets the test skills, the code writer the code skills.
+- A green verify run prints its count lines and the last lines; the whole output stays in `verify.log`. A failing run prints as before.
+- The plan readers start only when they have something to read (a docs reader with no docs, a memory reader with no memory, are not started). There is no separate agent that selects the experts: the synthesis names them.
+- Every card has a `paths` line, a verify card too (its test files). The plan prompt, `cardsNote` and the confirm check use one rule for it.
+- `phases/run.md` is shorter. What the run does inside is in `docs/run.md`; the main session reads only what it acts on.
+- `SKILL.md` is shorter, with one copy of the memory protocol (`references/memory-protocol.md`). Each expert has a short `description` for the host's agent list, and an optional `applies:` key with the "Applies when / Not for" text, which `experts.js list` joins to it for selection. `docs/expert-templates.md` and `docs/adding-an-expert.md` show the key.
+
+### Changed: tests
+
+- The cases of the tests experts are written under their card in the Tests section by code, and are checked against the critics' cases in the merge. The drafter is no longer told to put them under a subheading.
+- The tests stage checks the section with `tests-check` inside the workflow, and an agent repairs a failure there. The merge gets the needs form.
+
+### Changed: the review
+
+- The review gives its agents absolute paths, and a diff marker with which each lane shows that it read the right diff (a review that read another project's diff is found).
+
+### Fixed
+
+- The leftovers of 5.4.1: a `--deselect` gate is never read as a test the work must repair; the guard of the records of old failures trusts the ids kept in the git directory, not only `run.json`, and says when a record cannot be checked; `verify.js --repo` runs the guard from the plan's folder.
+- One Gotchas file. Code resolves it (`AGENTS.md` if it exists, else `CLAUDE.md`) and tells the plan reader, the harvest and the run's harvest; the harvester and the memory protocol say the same. A bootstrapped project, whose `CLAUDE.md` is only the `@AGENTS.md` stub, had its Gotchas missed.
+- Text of stops that no longer exist is gone: the turn-end check that waited for a running workflow, a second confirmation for a card added later, a gate on diagram edits, an expert's question that always goes to the user (rule 2: only a big one does), the claim that a prompt gets nothing from the hooks (the 600k reminder is added), the manifests' "lifecycle gates" (there is one commit check), and the run's worktree "beside the repository" in the current docs.
+- `agents/uw-implementer.md` no longer says to stop after two attempts or to leave a wrong test failing: it reports what it tried, code decides whether the loop goes on, and it repairs a wrong test when the prompt allows, with the reason.
+- `SKILL.md` counts nine experts and gives one way to read an expert's skills by hand, the same as the Cursor rule.
+- The G3 scan of `mirrors.test.js` also reads the experts' references, `experts/protocol.md`, the manifests, every `docs/*.md` and the current CHANGELOG section, with patterns for these phrases. The G1 test checks that every rule of `holds.md`, 1 to 33, sits in a table and equals `lib/holds.js`.
+- The tests remove their temporary folders when a test file is done.
+
+## [5.4.1] - 2026-11-30
+
+Fixes from a real run of 5.4.0. No rule in `memory/holds.md` changed.
+
+### Fixed
+
+- A test that a plan line names as a known, old, baseline or deselected failure (for example in a `--deselect` gate) is no longer taken as a test the work must repair, so it is recorded as old and not excused.
+- The records of old failures (`baseline.json`, `check-baseline.json`) are the code's. `run-start` saves each as a git blob and keeps the ids in `run.json`; `verify.js`, `loop-step`, `card-close`, `card-commit`, `full-record` and `fix-step` put back a record that an agent changed, and the report notes it. The env rule of every editing role says that files under `.ultimate-workflow/` are written only by code.
+- The Claims section of the report no longer lists the run's own files (`.ultimate-workflow/...`) as claimed but not in the diff.
+- `run-finish` writes its record of finished parts after the report, the ledger row and the plan status, each a part of its own, so a retry redoes only what did not finish. A result that is not ok sends its notice and adds its ledger row once.
+- A saved answer of `card-close` or `fix-step` carries the session id of the start that made it, and `answer-read` ignores one of an earlier session.
+- On Claude Code the user confirms the plan once. The plugin's hook of `ExitPlanMode` (`PostToolUse`) writes the confirmed plan from the user's answer in the plan dialog, from the plan file and the name that the session wrote to `.ultimate-workflow/run/confirm-target.json` before the dialog. A rejected plan, a missing target or another plan file confirms nothing and the hook says why. Before this, the session ran `present --confirm plan_confirmed` itself, which an automatic permission check could refuse so that the user had to paste it. The old text stays for hosts without the hook.
+- The run-folder question (this folder or a new folder) is asked with the plan's confirmation, right before `ExitPlanMode`, and the answer is written in the plan as `run_folder: here` or `new`. `run-place` prints `ask: false` and `chosen` when the field is set and the folder is still clean with no other run; it asks as before when the field is missing or the folder changed since (`askWhy`). The user no longer stays for a third stop.
+
+## [5.4.0] - 2026-11-30
+
+Fewer agents that only run commands. A run does the same work and keeps every note, notice and decision; no rule in `memory/holds.md` changed.
+
+### Changed: a run starts fewer command agents
+
+- Notes are queued and written with the next step that runs a command, not by an agent of their own. What is still queued at the end is written by `run-finish`.
+- The notices of the start of a run (a warning, a pack over its budget) are sent by `run-start`. A card no longer starts agents for its start, its budget or its warnings.
+- A green card ends in one step, `close`, instead of the loop step, the decisions step and the commit step. A card that needs another round still runs those steps.
+- The fix step reads the tree after a fix in the same step that judges the round.
+- The full suite is one step: the run and the read of its record.
+- `run-finish` does the end steps: the harvest branch, the run-state record, the notes that are left and the one finished notice. It does each part once per result: a second call on the same result sends no second notice, makes no second branch and writes no notes again, rebuilds `report.md` and exits 0. A part that failed is done again by the next call, and the parts that finished are not.
+- The journal agent is gone. The implementer's lessons are the journal: it writes them to `cards/<card>/lessons.txt` itself.
+- `card-close` and `fix-step` save their whole answer in the card folder before they print it. A line that the runner loses is read back with `answer-read`; a card whose outcome cannot be read at all is parked with a reason that says so and names the branch to check.
+- Text that an agent wrote (lessons, the reason of a test that is not proven, a dispute of the code round, the account of a repaired input) is no longer put in the prompt of a command step: the agent saves it to a file and the step gets the path.
+- When the run script fails, the notes still queued are written by one last step before the error goes on.
+- A new agent, `uw-runner`, runs the commands of a step. Only `uw-implementer` edits the project.
+
+### Harness counts
+
+- A green card: 6 runners before, 2 now.
+- After the cards: 13 before, 6 now.
+- A whole run: about 22 before, about 8 now.
+
+## [5.3.0] - 2026-11-26
+
+Fewer stops. The workflow is now built around the plan and the right tests. Each stop, warning and note was decided one at a time; the list is in `memory/holds.md` in the plugin.
+
+### Added: a check command
+
+- A plan can name `check_command:` (lint, format, types). You confirm it with the plan. It runs with each full test run. In a run, the run is not ready while it fails. By hand it is a warning. A check that failed before the work is recorded and does not block; its new errors are then not seen.
+- A check command that cannot run stops the start of a run, also on a resume. A test command typed directly then records no passing full run, and a later yes to the tests still names a changed check command.
+
+### Fixed after the first real runs
+
+- In Claude Code, the run folder of a plan with one repository is under `.claude/worktrees/`, so the move into it needs no approval just before the unattended run. Git ignores that place in your clone only.
+- At the first start of a run, the session asks once where the run works: on its new branch in this folder, or in a new folder on that branch. `run-place` says what it found and recommends one; a new folder is for a folder where other work goes on.
+- The plan moves into a new run folder instead of being copied, so a merge of the run branch no longer meets an old copy of the plan. A plan that is committed in the old folder stays there.
+- The plan confirmation shows the full check command, as it shows the setup command.
+- A verify card that writes no test file and only runs tests that exist is committed when they pass on the first run, with the usual note in the report. It was parked as "tests did not fail first", so the run was never reviewed. When such a card changes no file, it is recorded as verified with no commit (`status: verified`), the review goes on, and a card that depends on it can start.
+- After a resume, the report lists the cards an earlier session committed, and says whether a recorded full run covers the branch.
+- When the host refuses the confirm command, the session goes on only when the plan header shows the confirmation, not on a reply such as "done".
+- A fix after the review keeps its card's commit in the plan and gets its own commit title, so the report and the harvest name the right commit.
+- `verify.js` shows its usage for `--help` and refuses an unknown argument. Before, it ran tests.
+- `check --range`: a later review clears an old blocker of a general lens only when that lens answers again, and a blocker that a fix took no longer stays. The answer says that it covers the expert review only.
+- A first yes to the tests no longer approves `volatile_paths`. A `develop` key alone is approved only when the plan states it with its value.
+- A fix of a finding that asks only for a test changes no source; if it must, it is a major choice.
+- Report: a private Python name is not called exported, the resume line shows only when a card waits, and the recorded old failures are no longer noted at each card.
+
+**Before you update**
+
+- **An old confirmed plan may need to be confirmed again at commit** or at run start. A plan confirmed by an earlier version has no record of what you confirmed. It stands only while it has not changed since that confirmation.
+- **A changed run command asks again.** A change of `test_command`, `test_related_command`, `setup`, their `@<name>` forms or `repos` after your confirmation needs a new one.
+- Restart the host after the update.
+
+### Changed: when you are asked
+
+- Only larger work waits for you to confirm the plan. Small work (`tier: light` in the plan) does not wait, except for a `setup:` command.
+- Only a big question comes to you: it changes the goal or the behaviour you see, is about a new dependency, a schema, an external service or a security setting, or contradicts your request. The assistant decides the others and lists them.
+- Code confirms the tests.
+- A changed plan asks again only for changed goals, needs or run commands, or a new big question. The report or the commit lists the other changes.
+- The size check of plan claims (`claims`, `measure:` lines) is removed.
+
+### Changed: a commit by hand
+
+- Two things refuse: a missing confirmation, and a missing expert review of the exact changes.
+- A missing, old or failed full test run now warns. So does a memory problem; the experts check rebuilds an old memory index.
+- Only a finding with high confidence and high severity blocks (a finding with one of the two high and the other missing or unknown blocks too). The assistant repairs it without a question and asks only to leave it open.
+- Tests that already fail are recorded with no question and shown. You are asked only when failures have no names.
+- The hook judges the folder a command commits in, not the folder of the shell.
+
+### Changed: the unattended run
+
+- The plan states needs and a situation, and each test cites what it proves. The plan is checked before you see it.
+- The run works in its own worktree beside the repository. It can run a `setup:` command that you confirm, and it stops on a folder link into another checkout. A restart saves uncommitted work of that folder to `uw/saved/<feature>-<n>` and goes on.
+- A card has no round limit while its failing tests change. Code compares the names of the failing tests that the test run recorded. At the first repeat of a list the root cause is analysed before the next try, and the card stops when tests seen before fail again after that; the stop and the report show the analysis. When code cannot read the names, the card stops after 5 failed rounds. A new test that passes first gets one repair pass, then is reported as not proven. No test change or test dispute stops a card; each is in the report and goes to the final review.
+- A card stops only for these, when the plan does not state them: a new dependency or package source; an edit of an existing migration or a data removal; a sensitive file; a new external host; a deletion or rename of a migration or sensitive file; a major choice of the agent. Other changes are notes in one report section, with environment variables under "Check before release". Only plan lines that you saw or accepted approve a stop.
+- When only a test result is out of date at a commit, the tests run again and the commit is tried once more. What it takes is then checked again for the stops above.
+- A card has no experts check of its own. The branch is reviewed one time, the confirmed findings are fixed, and then the full suite runs one time. No fix-up cards are added. The fix of the full suite has no file limit; each extra file is listed and reviewed, and each final fix is checked for the stops above.
+- A run with red tests, uncommitted repairs or an open blocking finding is never shown as ready.
+- Desktop notices tell you of a held decision and of a stop when they happen.
+- When a blocking finding stays open, the review is saved: a resume with no new commit does not review again, so your dismissal still applies.
+- The report says of each finding whether the run fixed it, its severity, and whether it blocks. Its commands name the plugin's own file, so they work in any project.
+- The check before a merge (`check --range`) now also blocks on a blocking finding of a general reviewer, as the run does.
+- Your yes to changed tests no longer records a changed `volatile_paths` line: confirm the plan for that.
+- Tests that a card adds to an existing test file as planned are no longer listed as changed tests.
+- A new web address in a part of a package file that the question does not show gets its own question. A package that comes from a source is shown with that source. A package file that was already unreadable before the change, such as a template, is no longer treated as broken.
+- The release ZIP leaves out test files.
+
+### Known limits
+
+- A build can weaken a test until it passes (no round limit, and no stop for a test change). The report and the final review are the only checks. Code finds a changed test by its path, so it misses other files that a test reads.
+- A loop in which each round fails other tests does not end by itself and can use many tokens. This includes test names that hold a random or time value.
+- A build by hand without `feature` and `cli` still stops after 3 rounds, stops when new tests pass before the code, and asks you about a test dispute.
+- Code knows only common data removal forms, finds a security setting by file name, reads environment variables only in JavaScript and Python, and finds a host only in an `http` or `https` URL. It does not read test files or volatile files for these.
+- The agent may install the dependencies that the last commit lists, or that the confirmed plan names, in the run folder. This is an instruction: code does not enforce it. Code also cannot fully enforce the folder limit: a package setup script can act outside it.
+- By hand, untested code can be committed.
+- Code cannot judge whether work is small: the agent writes `tier: light`.
+
 ## [5.2.1] - 2026-11-22
 
 Three faults of the commit gate and the value ledger, found during the work on 5.2.0.

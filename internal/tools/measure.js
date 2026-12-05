@@ -85,7 +85,7 @@ const CHECKS = [
   ['G3', 'hooks/lib/gates.js', /Gate G3:/],
   ['G4/G5', 'hooks/lib/gates.js', /function roundCap/],
   ['G7', 'hooks/lib/gates.js', /Gate G7:/],
-  ['G6 at commit', 'hooks/lib/gates.js', /re-checked against these changes/],
+  ['G6 at commit', 'hooks/lib/gates.js', /re-checked against these changes|Gate G6: no review from/],
   ['memory at commit', 'hooks/lib/gates.js', /Memory check: this commit leaves memory broken/],
   ['detect-only stop', 'hooks/lib/dispatch.js', /gate_violation[\s\S]*stopBlock/],
 ['confirmation at commit', 'hooks/lib/gates.js', /Confirmation: /],
@@ -138,7 +138,7 @@ function zipSize(root) {
   let raw = 0;
   let deflated = 0;
   for (const f of walk(root)) {
-    if (ZIP_EXCLUDED.includes(path.relative(root, f).split(path.sep)[0])) continue;
+    if (isTest(f) || ZIP_EXCLUDED.includes(path.relative(root, f).split(path.sep)[0])) continue;
     const buf = fs.readFileSync(f);
     raw += buf.length;
     deflated += zlib.deflateRawSync(buf).length + 100;
@@ -164,7 +164,7 @@ function render(m) {
     `State file kinds (${m.stateFiles.length}):`,
     ...m.stateFiles.map((s) => `- ${s}`),
     '',
-    `Plugin ZIP contents: ${m.zip.raw} bytes raw, about ${m.zip.deflated} bytes deflated (ceiling 2000000)`,
+    `Plugin ZIP contents: ${m.zip.raw} bytes raw, about ${m.zip.deflated} bytes deflated (ceilings: 3000000 raw, 2000000 deflated)`,
     '',
   ].join('\n');
 }

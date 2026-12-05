@@ -31,7 +31,7 @@ const TEMPLATES = ['agent', 'plan-reference', 'tests-reference', 'review-referen
  * @param fill   when set, simulate a contributor replacing each guidance note with
  *               content and the example placeholders with real situations.
  */
-function scaffoldExpert({ payload, examples, cookbook, name, domain, stages = ['plan', 'tests', 'review'], fill }) {
+function scaffoldExpert({ payload, examples, cookbook, name, domain, stages = ['plan', 'review'], fill }) {
   const t = extractTemplates(cookbook);
   for (const label of TEMPLATES) {
     if (!t[label]) throw new Error(`cannot follow the cookbook: no template:${label} block`);

@@ -34,4 +34,4 @@ Then, in at most three sentences: where the cost went (a main conversation far l
 
 ## Limits to state
 
-The ledger holds what sessions recorded. A catch's origin, and whether it was unique to the experts, is the user's or the session's judgement, recorded as said. It cannot show what would have been caught without the plugin; that needs a comparison run. Say this once, at the end.
+The ledger holds what sessions recorded. A catch's origin is recorded as said. Whether a review finding was unique is counted by code (no other lane of that review named the same file within 3 lines); a catch the session records by hand carries its own answer. It cannot show what would have been caught without the plugin; that needs a comparison run. Say this once, at the end.

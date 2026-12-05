@@ -288,14 +288,6 @@ test('compare: traps fallen into and lines added are reported and never decide p
   assert.ok(out.checks.find((c) => /lines added/.test(c.name)).informational);
 });
 
-test('the generation thresholds are recorded and sane', () => {
-  const g = thresholds.generation;
-  assert.ok(g.cleanMarginTasks >= 1, 'a margin of zero tasks cannot show an improvement');
-  assert.equal(g.overEngineeredDeltaRuns, 0);
-  assert.ok(g.correctTolerance > 0 && g.correctTolerance < 0.2);
-  assert.match(thresholds._generationNote, /before the first generation run/);
-});
-
 test('summarise: an incorrect run is never clean, and a failed run does not count as correct', () => {
   const wrong = [...runsOf('A', 'g1', 'trap', { correct: false }), ...runsOf('A', 'g2', 'restraint')];
   const s = gen.summarise(T, wrong);

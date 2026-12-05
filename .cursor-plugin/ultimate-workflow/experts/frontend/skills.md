@@ -14,12 +14,6 @@ No build section, by decision (2026-10-22): the taste skills (`motion-craft`, `i
 - motion-craft
 - interface-design
 
-## tests
-
-- worst-case-data (files: *.tsx, *.jsx, *.vue, *.svelte, *.astro, *.component.html)
-- responsive-and-devices (added: [Rr]esponsive|[Mm]obile|[Tt]ablet|\b[Pp]hones?\b|\b[Tt]ouch\b|[Vv]iewport|[Bb]reakpoint|\biOS\b|\bAndroid\b|\bSafari\b)
-- rtl-and-direction (added: \bRTL\b|[Rr]ight-to-left|\bArabic\b|\bHebrew\b|\bPersian\b|\bUrdu\b|\bdir=)
-
 ## review
 
 - semantics-and-aria (files: *.tsx, *.jsx, *.vue, *.svelte, *.html, *.astro)

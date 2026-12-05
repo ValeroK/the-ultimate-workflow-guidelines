@@ -1,6 +1,6 @@
 'use strict';
 
-// What a plan has, and what the session's folder has, read by code (5.2.0).
+// What a plan has, and what the session's folder has, read by code.
 //
 // Two real sessions decided these from what they read themselves and got them wrong: one ran the whole tests phase on a
 // plan that already had a Tests section and left the plan with two; one was given `--resume <card>` in a folder with no
@@ -92,13 +92,16 @@ function runsHere(cwd) {
     const name = recorded || `PLAN-${feature}.md`;
     const onDisk = current === branch && fs.existsSync(path.join(cwd, name)) ? fs.readFileSync(path.join(cwd, name), 'utf8') : '';
     const text = onDisk || (hasBranch ? git(cwd, ['show', `${branch}:${name}`]) : '') || (fs.existsSync(path.join(cwd, name)) ? fs.readFileSync(path.join(cwd, name), 'utf8') : '');
-    const cards = text ? cardsLib.parseCards(text).map((c) => ({ name: c.name, status: c.status || 'pending' })) : [];
+    const parsed = text ? cardsLib.parseCards(text) : [];
+    const cards = parsed.map((c) => ({ name: c.name, status: c.status || 'pending' }));
+    // A dropped card, and a card blocked by the drop, is not work that a resume has left.
+    const gone = cardsLib.goneCards(parsed);
     // The other repositories of the run (run-start records them): is the run branch there, and checked out?
     let others = [];
     try {
       others = Object.entries(JSON.parse(fs.readFileSync(path.join(dir, feature, 'run.json'), 'utf8')).repos || {}).map(([repo, r]) => ({ repo, dir: r.dir, hasBranch: git(r.dir, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]) !== '', checkedOut: git(r.dir, ['rev-parse', '--abbrev-ref', 'HEAD']) === branch }));
     } catch {}
-    return { feature, branch, hasBranch, checkedOut: current === branch, repos: others, plan: text ? name : '', planName: name, cards, open: cards.filter((c) => !/^committed\b/.test(c.status)).map((c) => c.name) };
+    return { feature, branch, hasBranch, checkedOut: current === branch, repos: others, plan: text ? name : '', planName: name, cards, open: cards.filter((c) => !/^committed\b/.test(c.status) && !gone.has(c.name)).map((c) => c.name) };
   });
 }
 
@@ -124,9 +127,9 @@ function resumeTarget(cwd, { card = '' } = {}) {
     return { ok: true, feature: hits[0].feature, plan: hits[0].plan, branch: hits[0].branch, card: found.name, status: found.status, ...(hits[0].repos.length ? { repos: hits[0].repos } : {}) };
   }
   const open = usable.filter((r) => r.open.length > 0);
-  if (open.length === 0) return { ok: false, needs: 'folder', reason: 'every card of the runs of this folder is committed: there is nothing to resume', ...here };
+  if (open.length === 0) return { ok: false, needs: 'folder', reason: 'every card of the runs of this folder is committed, dropped or blocked by a drop: there is nothing to resume', ...here };
   if (open.length > 1) return { ok: false, needs: 'choice', reason: `more than one run of this folder is not finished: ${open.map((r) => r.feature).join(', ')}`, ...here };
   return { ok: true, feature: open[0].feature, plan: open[0].plan, branch: open[0].branch, open: open[0].open, ...(open[0].repos.length ? { repos: open[0].repos } : {}) };
 }
 
-module.exports = { planState, replaceSection, sectionsNamed, runsHere, resumeTarget };
+module.exports = { planState, replaceSection, sectionsNamed, resumeTarget };

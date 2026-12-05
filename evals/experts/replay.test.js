@@ -72,11 +72,8 @@ test('answering each round and running again walks the real plan workflow to the
   r.out.pending.forEach((p) => answer(p, SLICE));
   r = s.run('plan');
   assert.deepStrictEqual(r.out.pending.map((p) => p.label), ['synthesise']);
-  answer(r.out.pending[0], PLAN);
-  r = s.run('plan');
-  assert.deepStrictEqual(r.out.pending.map((p) => p.label), ['select-experts']);
-  assert.match(fs.readFileSync(r.out.pending[0].taskFile, 'utf8'), /- security: Security expert\. Applies when/);
-  answer(r.out.pending[0], { experts: [{ name: 'security', why: 'an orders route' }] });
+  assert.match(fs.readFileSync(r.out.pending[0].taskFile, 'utf8'), /- security: Security expert[^\n]*Applies when/);
+  answer(r.out.pending[0], { ...PLAN, experts: [{ name: 'security', why: 'an orders route' }] });
   r = s.run('plan');
   assert.deepStrictEqual(r.out.pending.map((p) => [p.label, p.agentType]), [['plan:security', 'uw-expert-security']]);
   const task = fs.readFileSync(r.out.pending[0].taskFile, 'utf8');
@@ -89,7 +86,7 @@ test('answering each round and running again walks the real plan workflow to the
   answer(r.out.pending[0], INPUT);
   r = s.run('plan');
   assert.strictEqual(r.out.done, true);
-  assert.strictEqual(r.out.calls, 6);
+  assert.strictEqual(r.out.calls, 5);
   const result = JSON.parse(fs.readFileSync(r.out.resultFile, 'utf8'));
   assert.match(result.planMarkdown, /## Expert input\n\n### security/);
   assert.deepStrictEqual(result.expertLane.ran, ['security']);
@@ -162,15 +159,6 @@ test('bad invocations exit 2 with a reason', () => {
 
   const unknown = s.run('nosuchworkflow');
   assert.strictEqual(unknown.status, 2);
-});
-
-test('the tool says in its own header what it does not do, and the vetting guide points at it', () => {
-  const src = fs.readFileSync(REPLAY, 'utf8');
-  assert.match(src, /does not call a model/);
-  assert.match(src, /how the prompts and the script behave with a real model/);
-  const guide = fs.readFileSync(path.join(ROOT, 'docs', 'what-a-good-expert-looks-like.md'), 'utf8');
-  assert.ok(guide.includes('`evals/experts/manual/replay.js`'));
-  assert.doesNotMatch(guide, /is not committed/);
 });
 
 test('a script that neither finishes nor asks for anything is called stuck, not waited on forever', () => {

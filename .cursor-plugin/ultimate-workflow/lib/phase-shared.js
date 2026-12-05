@@ -19,9 +19,9 @@ const agentName = (name) => (String(name).includes(':') ? name : AGENT_NAMESPACE
 
 // @@section reader-model
 // --- reader model (one section, used by plan and harvest) ---
-// 4.2.0: the agents that only search and read run on a smaller model, chosen in code. `experts.js
+// The agents that only search and read run on a smaller model, chosen in code. `experts.js
 // script` passes ULTIMATE_WORKFLOW_READER_MODEL as args.readerModel ("inherit" turns it off). A
-// reader that returns nothing with the override is asked once more on the session model, so an
+// reader that returns nothing with the override is asked once more on the agent's default model, so an
 // install without that model loses nothing.
 const READER_MODEL = args && typeof args.readerModel === 'string' && args.readerModel.trim() ? (args.readerModel.trim() === 'inherit' ? '' : args.readerModel.trim()) : 'haiku'
 const asReader = async (prompt, opts) => {
@@ -33,7 +33,7 @@ const asReader = async (prompt, opts) => {
     first = null
   }
   if (first) return first
-  log(`${opts.label}: no answer on ${READER_MODEL}; retried on the session model`)
+  log(`${opts.label}: no answer on ${READER_MODEL}; retried on the agent's default model`)
   return agent(prompt, opts)
 }
 // --- end reader model ---
@@ -61,10 +61,10 @@ const takingPart = (available, selected, stage) =>
 // @@end lane-helpers
 
 // @@section build-model
-// --- build model (PLAN-run-records.md, W1) ---
+// --- build model ---
 // The agents that write the tests and the code run on Sonnet unless told otherwise, and the
 // diagnosis on the session model. `experts.js script` passes ULTIMATE_WORKFLOW_BUILD_MODEL as
-// args.implementerModel; a build.args.json value wins. "inherit" means the session model. Before
+// args.implementerModel; a build.args.json value wins. "inherit" means the agent's default. Before
 // this, every card needed a hand patch of the agent() options to set the model.
 const MODEL_OK = /^(inherit|sonnet|opus|haiku|claude-[a-z0-9.-]+)$/
 const modelArg = (v, fallback) => (v === undefined || v === null || v === '' ? fallback : v)
@@ -81,14 +81,22 @@ for (const [key, value] of [['implementerModel', IMPLEMENTER_MODEL], ['diagnoser
 
 // @@section build-loop
 // --- build loop (one section, used by build.js and run.js) ---
-// The tests, proven red, then up to ROUND_CAP implementation rounds with a fresh diagnosis after
-// each failed one. One function so the build phase and every card of the autopilot run share it:
-// a hand copy would drift. It returns what the build phase returns. `o.locate` says what to read,
-// `o.brief` is the standing brief text, `o.label` and `o.phases` name the agents and their phase,
-// `o.setPhase` says whether to call phase(), and `o.commitRule` says who commits. `o.fullAtEnd` (5.2.0, a card of the
-// unattended run): the rounds run the related tests only and green needs no full run, because the run makes the
-// full run one time after all the cards.
+// The tests, proven red, then implementation rounds with a fresh diagnosis after each failed one. One function so the
+// build phase and every card of the autopilot run share it: a hand copy would drift. It returns what the build phase
+// returns. `o.locate` says what to read, `o.brief` is the standing brief text, `o.label` and `o.phases` name the agents
+// and their phase, `o.setPhase` says whether to call phase(), and `o.commitRule` says who commits. `o.fullAtEnd` (a
+// card of the unattended run): the rounds run the related tests only and green needs no full run, because the run makes
+// the full run one time after all the cards. `o.loop` (`{ cli, feature, card, kind, steps }`): rules 10 to 13 of
+// memory/holds.md apply. The outcome of every round is the answer of `experts.js loop-step`, so code decides when to go
+// on and when to stop: there is no round limit, and every round that does not end the build goes through that command.
+// Without `o.loop` (a build by hand with no feature) the build stops after ROUND_CAP rounds or on a test dispute, and
+// hands back to the user. `o.ask` runs an agent (the run counts tokens there). `o.pinned`: the tests that may pass
+// before the code, in a plan that changes behaviour. `o.onTestsWritten` runs when the tests are written and before any
+// code. A build gives `flags` (a test that is not proven, a dispute about a test) and `testReasons`.
 const ROUND_CAP = 3
+
+// What the cards after this one must know: the implementer writes it to a file of the card, and the run puts it in the journal.
+const LESSONS_TEXT = 'At most 10 short lines for the cards after this one, from what you saw and not from what you meant to do: what tripped you up, conventions found in the code, decisions later cards must respect, and, when you could not finish, why. Nothing generic, and nothing about the tools of this machine (a linter that is not installed, a program that is not on the PATH) unless a later card must work differently because of it. The run wrote the tests of the card in a step before your round, so tests that were in the tree before your code are correct and are no fault to report; a card runs its related tests, and the full suite runs one time after all the cards. Write no file when there is nothing worth passing on'
 
 const WROTE = {
   type: 'object',
@@ -104,7 +112,13 @@ const WROTE = {
       items: { type: 'string' },
       description: 'Tests that passed before the implementation existed',
     },
+    passingReasons: {
+      type: 'array',
+      description: 'In a repair pass: for each test that still passes, why it cannot fail before the implementation',
+      items: { type: 'object', required: ['test', 'why'], properties: { test: { type: 'string' }, why: { type: 'string' } } },
+    },
     testCommand: { type: 'string' },
+    targetedCommand: { type: 'string', description: 'One command line that runs only the tests you wrote or changed, with the project runner' },
     notWritten: {
       type: 'array',
       description: 'Tests the section names that you did not write, each with the reason; empty when you wrote them all',
@@ -113,6 +127,64 @@ const WROTE = {
     summary: { type: 'string' },
   },
 }
+
+// A setup fault is the user's to fix, not the agent's.
+// A plan with no command for related tests: `verify` alone would run the whole suite, so the agent names the tests.
+const targetedRule = (verify) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`.ultimate-workflow/run/targeted.txt\`, then run \`${verify} --targeted-file .ultimate-workflow/run/targeted.txt\`. Report green when that passed after your last change.`
+
+// The folder of the plugin that runs a build, from the experts folder that experts.js script embeds (`args.expertsDir`).
+// A run on the plugin's own repository has a copy of the same folders in the project, so the read-only rule names this
+// one by its path: in the host-practice run the old rule, which named no path, kept card v3 from a fix in the project.
+const pluginDirOf = (expertsDir) => String(expertsDir || '').replace(/[\\/]experts[\\/]?$/, '')
+
+// A test run can outlast the Bash tool's default 2 minutes: moved to the background, it was waited on with a loop whose
+// `pgrep -f verify.js` matched the loop itself, which held a card for its whole 400 s timeout.
+const TEST_TIME_RULE = 'A test run can take minutes: give each Bash call that runs tests the timeout 600000, so it finishes in the foreground. Never move a test run to the background or wait for one with a loop.'
+
+// Rule 11: the repeat stop compares the failing test names that verify.js recorded, so a red round has to leave a run.
+const RED_RUN_RULE = 'Before you report green false, make your last test run with that command, change no file after it, and let it fail: code reads the names of the failing tests from that run, not from your report. When it cannot read them, the loop stops after 5 failed rounds.'
+
+const ENVIRONMENT_RULE ='When the tests cannot run because of this machine or checkout (a dependency, a tool or a file that git ignores is not there, a service is down, a permission is refused), do not fix that: install nothing, download nothing, and create no link or copy of anything outside this working folder. Report green false and say exactly what is missing.'
+// The unattended run (rule 14): the agent can repair a missing listed dependency in the folder of the run, and says what
+// it did. By hand the rule above stays.
+const RUN_ENVIRONMENT_RULE = `When the tests cannot run because of this machine or checkout (a dependency, a tool or a file that git ignores is not there), repair it only inside these limits. ${HOLD_WORDS[14]} Install only a dependency that the dependency files of the last commit list, or that the confirmed plan names: add no dependency, and change no dependency file or lockfile for this. When a dependency file of the working copy lists a package that neither of these two has, also one that this work added, run no install command that reads that file: report green false and name the package in decisions as major. Change nothing in another checkout, in a folder for all users or in a setting of the system, start no service, and create no link or copy to anything outside this working folder. When this is not enough (a service is down, a permission is refused, nothing lists what is missing), stop there: report green false and say exactly what is missing. Files under .ultimate-workflow/ are the run's records, written only by code: never edit, create or delete one.`
+/** The environment rule of a role that edits in the run, with the command that puts a repair into the report. */
+const runEnvironmentRule = (cli, feature, card, round) => `${RUN_ENVIRONMENT_RULE} Report each repair: right after it run \`${cli} loop-note --feature ${feature} --card ${card} --round ${round} --kind env --text "<what you installed or repaired, and the command, in plain words with no quotes>"\`.`
+
+const TESTS_NOT_YOURS = 'The tests are not yours. Never edit, add or delete a test file, not even to correct a test that is wrong: a test that the code round changes proves nothing about the code. Never make a test pass by special-casing its input. If a test does not agree with the plan, leave it failing, report green false, and say in your summary which test and which line of the plan: the tests then go back to the tester, and you get them again, corrected.'
+// The unattended run (rules 12 and 13): the agent repairs a wrong test itself and no test change stops the build. Code
+// finds each changed test; the report and the final review get it with its reason.
+const TESTS_IN_LOOP = `A test that is wrong (it does not agree with the plan, or it is wrong where the plan does not settle it) is yours to repair, in any test file, including a test file that is not part of this card. ${HOLD_WORDS[13]} ${HOLD_WORDS[12]} List each test file you change in testEdits with the reason, and with the plan line it did not agree with, copied word for word, when there is one. Change a test only when the test is wrong, never only because the code fails it. Never remove an assertion with no replacement, never add a skip or an expected-failure mark, and never make a test pass by special-casing its input. When you think a test is wrong and you leave it failing, report green false and name it in testDisputes.`
+
+// Rule 11: the root-cause step, before the attempt that follows the first repeat of the failing tests, and the second
+// failed round whose names code cannot read. Its answer goes to the next attempt, to the report and into the stop.
+const rootCauseSchema = (base) => ({
+  ...base,
+  required: [...base.required, 'evidence', 'whyNotFixed', 'plan'],
+  properties: {
+    ...base.properties,
+    evidence: { type: 'string', description: 'What shows the root cause: the lines of the real failure output and of the code, with file and line' },
+    whyNotFixed: { type: 'string', description: 'Why the earlier attempts did not fix it' },
+    plan: { type: 'string', description: 'A fix that differs from the earlier attempts' },
+  },
+})
+const ROOT_CAUSE = rootCauseSchema({ type: 'object', required: ['cause'], properties: { cause: { type: 'string', description: 'The root cause' } } })
+/** What the root-cause step is asked. `step` is the answer of loop-step, `earlier` what each earlier attempt said. */
+const rootCauseTask = (step, earlier) => `This is the root-cause step of rule 11, before the next attempt. ${step.analyse === 'list' ? `The same tests fail again: ${(step.failures || []).join(', ')}.` : `Code cannot read the names of the failing tests: ${step.unreadable}.`}
+Analyse why exactly these tests fail. Read the real failure output (the newest .ultimate-workflow/verify.log of each repository, and the output given here) and the code. State the root cause in cause, and its evidence in evidence. Say in whyNotFixed why the earlier attempts did not fix it, and plan in plan a fix that differs from theirs.
+What the earlier attempts said:
+${earlier.filter(Boolean).map((s) => `- ${s}`).join('\n') || '- nothing'}`
+const analysisText = (a) => (a && a.plan !== undefined ? `Root cause: ${a.cause}\nEvidence: ${a.evidence}\nWhy the earlier attempts did not fix it: ${a.whyNotFixed}\nThe different fix: ${a.plan}` : 'The root-cause step gave no analysis.')
+/** What a stop shows of the analyses of its loop; '' with none. */
+const analysesText = (list) => (list.length ? `\n\nRoot-cause analysis (rule 11):\n${list.map(analysisText).join('\n\n')}` : '')
+/** What the attempt after the root-cause step is told, with the approach of the round that failed. */
+const retryNoteOf = (approach, analysis) => `\n${HOLD_WORDS[11]}\nThe approach that failed: ${approach}\nTHE ROOT-CAUSE ANALYSIS\n${analysisText(analysis)}\n${analysis && analysis.plan !== undefined ? 'Follow its plan. When you do not follow it, say in your summary why.' : 'Find the root cause yourself, and make a different fix.'}\n`
+
+// What of a build's own choices is major (rule 21), and what never is. No note of rules 15 to 20 or of the function rule
+// is an example of major.
+const NOT_MAJOR_FILES = `A file outside the paths of the card is not major, and neither is a deletion or a rename that the work needs. ${HOLD_WORDS.function} The one exception, which is major: deleting or renaming a migration or a sensitive file with no plan line that says to remove, rename, drop, delete or replace that file.`
+const MAJOR_EXAMPLES = 'Examples of major: a new dependency or package source that the plan does not state; an edit of an existing migration, or a change that removes data, that the plan does not state; an edit of a real environment file, of package access settings, of code approval rules, of an automated workflow or of a security setting, that the plan does not state; a new external host that the plan does not name.'
+const MAJOR_RULE = `${HOLD_WORDS[21]} ${MAJOR_EXAMPLES} ${NOT_MAJOR_FILES}`
 
 const BUILT = {
   type: 'object',
@@ -125,10 +197,20 @@ const BUILT = {
     decisions: {
       type: 'array',
       description: 'Every choice you made that the plan does not state; empty when there was none',
-      items: { type: 'object', required: ['what', 'major'], properties: { what: { type: 'string' }, why: { type: 'string' }, major: { type: 'boolean', description: 'True for a dependency, a schema or migration, an external service or environment variable, a changed public interface, security or permission configuration, or a file outside the card' } } },
+      items: { type: 'object', required: ['what', 'major'], properties: { what: { type: 'string' }, why: { type: 'string' }, major: { type: 'boolean', description: MAJOR_RULE } } },
     },
     failureOutput: { type: 'string', description: 'Verbatim, when not green' },
     fullSuiteGreen: { type: 'boolean', description: 'True only if the full run (verify --full) was run after the last change and passed' },
+    testEdits: {
+      type: 'array',
+      description: 'Every test file you changed, with the reason. Empty when you changed none',
+      items: { type: 'object', required: ['file', 'why'], properties: { file: { type: 'string' }, planLine: { type: 'string', description: 'A line of the plan, copied word for word, that the old test contradicted, when there is one' }, why: { type: 'string' } } },
+    },
+    testDisputes: {
+      type: 'array',
+      description: 'Every test you think is wrong and left failing. Empty when there is none',
+      items: { type: 'object', required: ['test', 'why'], properties: { test: { type: 'string', description: 'file::name' }, why: { type: 'string' } } },
+    },
     summary: { type: 'string' },
   },
 }
@@ -155,10 +237,11 @@ const DIAGNOSIS = {
       },
     },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+    kind: { type: 'string', enum: ['fix', 'wiring', 'test-correction', 'env'], description: 'fix: the code is wrong. wiring: each piece works and nothing connects them, so the connection is to be written. test-correction: the test is wrong. env: the environment is wrong, not the code' },
   },
 }
 
-// 5.2.0: what the tester reports when the run sends it the tests a diagnosis called wrong: a verdict for each one
+// What the tester reports when the run sends it the tests a diagnosis called wrong: a verdict for each one
 // named, and every test it changed, named or not.
 const CORRECTED = {
   type: 'object',
@@ -190,22 +273,110 @@ const CORRECTED = {
 const EXPERT_NOTE =
   'If the plan has an "Expert input" section, its constraints are requirements, not suggestions: meet each one, or stop and say which one you cannot meet and why. Do not drop one silently.'
 
-// 5.2.0: in two days of runs, ten failed full runs were each followed by the whole suite again (four minutes a time).
+// A failed full run is not followed by the whole suite again: it is slow.
 const FAILED_FIRST =
   "After a full run that fails, do not run the full suite again at once: correct the cause, run only the tests that failed (with the project's runner, by file or by name) until they pass, and then make the full run one more time."
 
-const TESTS_COMMIT_RULE ='Never stage or commit: the user commits the whole change after the experts check.'
-const IMPLEMENT_COMMIT_RULE = 'Never stage or commit, not even part of the work: the user commits the whole change after the experts check, and a partial commit is refused by the gates.'
+const TESTS_COMMIT_RULE ='Never stage or commit: the user commits the whole change after the review.'
+const IMPLEMENT_COMMIT_RULE = 'Never stage or commit, not even part of the work: the user commits the whole change after the review, and a partial commit is refused by the gates.'
+
+// The commands of a card's loop. Code decides the outcome (experts.js loop-step); an answer that cannot be used ends
+// as `decision`, with the step that failed named, and is never read as `continue` or `resolved`.
+const STEPS = {
+  type: 'object',
+  required: ['outputs'],
+  properties: {
+    outputs: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['command', 'output'],
+        properties: { command: { type: 'string' }, output: { type: 'string', description: 'The last line of its output, verbatim' } },
+      },
+    },
+  },
+}
+
+/** The last line of an output that parses as a JSON object, or null. */
+function lastJson(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).reverse()
+  for (const l of lines) {
+    if (!l.startsWith('{')) continue
+    try {
+      const v = JSON.parse(l)
+      if (v && typeof v === 'object') return v
+    } catch {}
+  }
+  return null
+}
+
+const LOOP_OUTCOMES = ['continue', 'resolved', 'resolved-note', 'decision']
+// Text an agent wrote goes on a command line only after this: no quote, no substitution, no line break.
+const plainArg = (s) => String(s || '').replace(/[^A-Za-z0-9 .,:;_()\/'-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400)
+// One argument of a command line. A name from git or the plan can hold `$(...)`, backticks or quotes: such a text goes in
+// single quotes, where the shell reads nothing.
+const shellArg = (s) => {
+  const text = String(s).replace(/\s*[\r\n]+\s*/g, ' ')
+  return /[$`"\\]/.test(text) ? `'${text.replace(/'/g, `'\\''`)}'` : `"${text}"`
+}
+
+/**
+ * One `loop-step` command for round `round` of `card`. `lp` is `{ cli, feature, steps }`: `steps(label, commands, files)` runs
+ * commands and returns the JSON line of each. A red round sends its failure through a file.
+ */
+async function loopStepOf(lp, label, { card, round, kind, status, failure = '', noted = false }) {
+  const failureFile = `.ultimate-workflow/run/${lp.feature}/cards/${card}/failure-${round}.txt`
+  const command = `${lp.cli} loop-step --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} --status ${status}${lp.plan ? ` --plan ${shellArg(lp.plan)}` : ''}${status === 'red' ? ` --failure-file "${failureFile}"` : ''}${noted ? ' --noted' : ''}`
+  const written = status === 'red' ? [{ path: failureFile, text: String(failure).trim() || '(the round reported no failure output)' }] : []
+  const [got] = await lp.steps(label, [command], written)
+  return loopAnswerOf(got)
+}
+
+/** The line of a loop-step command as the loop reads it: an answer that cannot be used is a decision, never `continue` or `resolved`. */
+function loopAnswerOf(got) {
+  if (!got || got.ok !== true || !LOOP_OUTCOMES.includes(got.outcome)) return { outcome: 'decision', failedStep: 'loop-step', reason: `loop-step gave no usable answer${got && got.reason ? `: ${got.reason}` : ''}` }
+  return got
+}
+
+/**
+ * One `loop-note` command: a choice or a flag of the agent, written to the log of the run. True when the command said ok.
+ * With `textFile` the text goes whole through that file: a test name can hold what a command line cannot carry.
+ */
+async function loopNoteOf(lp, label, { card, round, kind, text, textFile = '' }) {
+  const said = textFile ? `--text-file "${textFile}"` : `--text "${plainArg(text) || 'no reason given'}"`
+  const [got] = await lp.steps(label, [`${lp.cli} loop-note --feature ${lp.feature} --card ${card} --round ${round} --kind ${kind} ${said}`], textFile ? [{ path: textFile, text }] : [])
+  return got && got.ok === true ? { ok: true } : { ok: false, reason: (got && got.reason) || 'loop-note gave no usable answer' }
+}
+
+/** A flag of the agent that nothing waits for: queued when the script has a queue (`lp.queue`), written with its next step; else written at once. */
+async function flagNoteOf(lp, label, note) {
+  if (!lp.queue) return loopNoteOf(lp, label, note)
+  // With a `fallback` the agent wrote the text to `textFile` itself, and the queue holds the path, not the text.
+  lp.queue({ card: note.card, round: note.round, kind: note.kind, text: note.fallback || note.text, ...(note.fallback ? { textFile: note.textFile } : {}) })
+  return { ok: true }
+}
 
 async function buildLoop(o) {
+  const ask = o.ask || agent
   const label = o.label || ((s) => s)
   const ph = o.phases || { tests: 'Tests', implement: 'Implement', verify: 'Verify' }
   const resumed = o.resume ? { resumedAt: 'implement', resumeReason: o.resume.reason } : {}
   const testsWhere = o.testsWhere || 'its confirmed Tests section'
-  const tests = o.resume ? { filesWritten: o.resume.testFiles, testsFailAsExpected: true, testCommand: o.command } : await agent(
-    `${o.locate} ${EXPERT_NOTE}${o.brief}
+  // The test writer gets the brief of the tests, the code writer that of the code; one `brief` serves both.
+  const TESTS_BRIEF = o.testsBrief === undefined ? o.brief : o.testsBrief
+  const CODE_BRIEF = o.codeBrief === undefined ? o.brief : o.codeBrief
+  // In the unattended run the agents that can write save what the run keeps (lessons, the reason of a note) to files of the
+  // card themselves: agent text never goes into the prompt of a command step.
+  const agentFiles = Boolean(o.loop && o.loop.queue)
+  const cardFile = (name) => `.ultimate-workflow/run/${o.loop.feature}/cards/${o.loop.card}/${name}`
+  const lessonsRule = (replace) => (agentFiles ? `\n\nLessons. With the Write tool write the file ${cardFile('lessons.txt')}, one lesson a line${replace ? ' (replace the file; your lessons are the ones the next cards read)' : ''}. ${LESSONS_TEXT}.` : '')
+  const envRule = (round) => (o.loop ? runEnvironmentRule(o.loop.cli, o.loop.feature, o.loop.card, round) : ENVIRONMENT_RULE)
+  const tests = o.resume ? { filesWritten: o.resume.testFiles, testsFailAsExpected: true, testCommand: o.command } : await ask(
+    `${o.locate} ${EXPERT_NOTE}${TESTS_BRIEF}
 
 Write the tests from ${testsWhere}: the tests it names, and no others. Only the tests. Do not write the implementation yet. ${o.testsCommitRule || TESTS_COMMIT_RULE}
+
+${envRule(1)}
 
 Then RUN them and confirm they FAIL.
 
@@ -213,7 +384,7 @@ A new test that passes before the implementation exists is testing nothing, and 
 
 If the section names a test you cannot write as it is (it contradicts the plan, or another test of the section), do not write it and do not write a changed form of it: list it in notWritten with the reason. The user confirmed that section, so a test left out without a word is a fault.
 
-Report the project's real verification command as testCommand.`,
+Report the project's real verification command as testCommand, and as targetedCommand one command line that runs only the tests you wrote.${o.targetedOnly ? ' Run only those: do not run the whole suite.' : ''}${lessonsRule(false)}`,
     { agentType: agentName('uw-implementer'), label: label('write-tests'), phase: ph.tests, schema: WROTE, ...modelOpt(o.implementerModel) }
   )
 
@@ -223,8 +394,83 @@ Report the project's real verification command as testCommand.`,
 
   const testCommand = o.command || tests.testCommand
   log(`${tests.filesWritten.length} test files written; verify command: ${testCommand}`)
+  const slash = (p) => String(p).replace(/\\/g, '/')
+  const pinnedFile = (f) => (o.pinned || []).some((p) => slash(p) === slash(f) || slash(f).endsWith(`/${slash(p)}`))
+  const unpinned = (list) => (list || []).filter((t) => !pinnedFile(String(t).split('::')[0]))
+  const passing = tests.unexpectedlyPassing || []
+  // A plan that changes behaviour pins the tests that pass before the code (they hold the old behaviour): each one is on record.
+  const allPinned = !tests.testsFailAsExpected && passing.length > 0 && unpinned(passing).length === 0
 
-  if (!tests.testsFailAsExpected) {
+  // A verify card comes after the tasks of its need, so its test can pass the first time it runs: the tasks already did the work.
+  // That is not a stop. The tests are committed, and the result says that nothing proved they can fail.
+  const isVerify = Boolean(o.loop && o.loop.kind === 'verify')
+
+  // What the report and the final review get beside the result: tests that are not proven, and disputes about a test.
+  const flags = []
+  // `fallback`: the entry that code makes when the agent's file `<step>.txt` is not there; the log then holds no agent text from code.
+  const flag = async (kind, step, text, round = 1, fallback = '') => {
+    if (flags.some((f) => f.kind === kind && f.text === text)) return
+    flags.push({ kind, text })
+    const noted = await flagNoteOf(o.loop, label(step), { card: o.loop.card, round, kind, text, fallback: agentFiles ? fallback : '', textFile: `.ultimate-workflow/run/${o.loop.feature}/cards/${o.loop.card}/${step}.txt` })
+    if (!noted.ok) log(`The ${kind} flag was not written to the log of the run (${noted.reason}); it stays in the result: ${text}`)
+  }
+  const testReasons = []
+  const reasonsOf = (list) => {
+    for (const x of list) if (x && (x.file || x.test) && x.why) testReasons.push({ file: String(x.file || x.test).split('::')[0], why: String(x.why) })
+  }
+  let last = null
+  const extras = () => ({ ...(flags.length ? { flags } : {}), ...(testReasons.length ? { testReasons } : {}) })
+
+  // Rule 10: a new test that passes before the code proves nothing, and the tester gets one pass to repair it. Then the
+  // build goes on, and each test that still passes is reported as not proven, with the reason.
+  const toRepair = o.loop && !o.resume && !isVerify && (tests.filesWritten || []).length > 0 ? unpinned(passing) : []
+  if (toRepair.length > 0) {
+    const repair = await ask(
+      `${o.locate} ${EXPERT_NOTE}${TESTS_BRIEF}
+
+You are the tester of this change. These new tests passed before any code was written, so nothing shows that they can fail:
+${JSON.stringify(toRepair)}
+
+${HOLD_WORDS[10]} This is that pass. Repair each of them: make it check the behaviour that ${testsWhere} names and that is still missing, so that it fails now. Change only tests: do not write the implementation. Never make a test fail by an assertion that is wrong. When a test cannot fail before the implementation (the behaviour is there already), leave it. Then run the tests again. Report in unexpectedlyPassing every test that still passes, and for each one in passingReasons why.${agentFiles ? ` With the Write tool write the reason of the n-th test of unexpectedlyPassing (n counts from 1) to the file ${cardFile('unproven-<n>.txt')}: one line, the test name, a colon, the reason.` : ''} ${o.testsCommitRule || TESTS_COMMIT_RULE}
+
+${envRule(1)}`,
+      { agentType: agentName('uw-implementer'), label: label('repair-tests'), phase: ph.tests, schema: WROTE, ...modelOpt(o.implementerModel) }
+    )
+    // A pass that ran no test says nothing: each test it was sent is still not proven.
+    const ran = Boolean(repair) && (repair.testsFailAsExpected === true || (repair.unexpectedlyPassing || []).length > 0)
+    const reasons = (repair && repair.passingReasons) || []
+    for (const [i, t] of (ran ? repair.unexpectedlyPassing : toRepair).entries()) {
+      if (ran && !unpinned([t]).length) continue
+      const own = reasons.find((r) => r && r.test === t)
+      await flag('unproven', `unproven-${i + 1}`, `${t}: ${own ? own.why : repair ? `the tester gave no reason: ${repair.summary}` : 'the tester returned nothing'}`, 1, `a new test passed before any code and the tester wrote no file for its reason (test ${i + 1} of its list)`)
+    }
+    if (repair) {
+      tests.filesWritten = [...new Set([...tests.filesWritten, ...(repair.filesWritten || [])])]
+      if (repair.targetedCommand) tests.targetedCommand = repair.targetedCommand
+    }
+  }
+  const testFiles = tests.filesWritten || []
+  // The tests of a verify card that passed before its code, pinned ones apart: all of them, or some beside tests that failed.
+  // Also when the card wrote no test file. A verify card may only run tests that exist, and it is not parked for that.
+  // It is not proven either: the report names each of its tests.
+  const passedNow = isVerify ? unpinned(passing) : []
+  // When every test of the card passed before any code, the run confirms it with one command (below). The snapshot step
+  // carries that command, so the same tests do not run twice.
+  const confirmFirst = !o.resume && passedNow.length > 0 && !tests.testsFailAsExpected && o.confirmPassed && tests.targetedCommand ? tests.targetedCommand : ''
+  // The test files as they are before the first code round: what the tester's pass changes is counted against them. When
+  // the tests were written in this build, code also records them (`asWritten`), so that every later change is found.
+  const snapshotTests = async (asWritten, confirm = '') => Boolean(o.correctTests && testFiles.length > 0 && (await o.correctTests.snapshot(testFiles, asWritten, confirm)))
+  let guarded = await snapshotTests(!o.resume, confirmFirst)
+
+  // A resumed card does not write its tests again: what the first build saw comes back with the resume.
+  const unproven = o.resume ? o.resume.verifyPassedFirst || [] : passedNow
+  const verifyPassedFirst = unproven.length > 0
+  // Said at once, so that a card this build cannot finish keeps it with its parked work.
+  // An empty list is said too: it clears the record of an earlier build of this card.
+  if (isVerify && o.onVerifyPassedFirst) o.onVerifyPassedFirst(unproven)
+  if (verifyPassedFirst) log(`The verify tests passed on their first run, so nothing proved that they can fail: ${unproven.join(', ')}`)
+
+  if (!tests.testsFailAsExpected && !allPinned && !verifyPassedFirst && toRepair.length === 0) {
     // Stop here deliberately. Implementing against tests that already pass means
     // the loop below would go green on the first run and prove nothing at all.
     return {
@@ -237,18 +483,81 @@ Report the project's real verification command as testCommand.`,
     }
   }
 
+  // Every test of the card passed before any code: there is no code to write. One command, made by the run, confirms it
+  // and leaves the record the commit asks for; when it does not, the code round goes on as always.
+  if (verifyPassedFirst && !tests.testsFailAsExpected && !o.resume && o.confirmPassed && tests.targetedCommand && (await o.confirmPassed(tests.targetedCommand))) {
+    log('The tests pass and nothing is left to write: no code round')
+    return {
+      ok: true,
+      green: true,
+      rounds: 0,
+      ...(o.loop ? { loop: { outcome: 'resolved', rounds: 0 } } : {}),
+      ...(o.loop && o.loop.deferGreen ? { close: { round: 0 } } : {}),
+      testFiles: tests.filesWritten,
+      verifyPassedFirst: unproven,
+      briefsLoaded: o.briefsLoaded || [],
+      skillsLoaded: o.skillsLoaded || [],
+      filesChanged: tests.filesWritten,
+      notDone: [],
+      noticed: [],
+      decisions: [],
+      testsNotWritten: tests.notWritten || [],
+      history: [],
+      summary: tests.summary,
+      ...extras(),
+    }
+  }
+
   if (o.setPhase !== false) phase(ph.implement)
 
   let round = 0
-  let last = null
   let diagnosis = null
+  // The failure of the last red round, as loop-step hashes it.
+  let redHash = ''
+  // Rule 11. `analysing`: the answer of loop-step that asks for the root-cause step of this round. After that step,
+  // `failedApproach` (the summary of the round that failed) and its answer go to the next attempt.
+  let analysing = null
+  let failedApproach = ''
+  let analysis = null
+  const rootCauses = []
+  // Rule 21: the choices of the work as the last round leaves it. Each round is shown the choices declared before it
+  // and lists again the ones its work still holds, so a major one of a red round still stops the card while the work
+  // holds it, and one a later round undid does not. In the host-practice run, card v3's round 1 declared "did not edit
+  // scanReads" as major and round 2 edited it and went green: the card was parked for a choice it no longer held.
+  // Changes that code finds in the diff (a dependency, a schema, a removal...) are judged from the diff whatever is declared.
+  let choices = []
   const history = []
-  // 5.2.0, the unattended run only (`o.correctTests`): one pass of the tester for each build.
+  if (allPinned) log(`The tests that pass before the code are pinned: ${passing.join(', ')}`)
+  // The round in which a note for wiring was written: that round's green answer is asked with --noted.
+  let notedRound = 0
+  /** What the loop ended with, for the result. */
+  const loopOf = (outcome, step = {}) => (o.loop ? { loop: { outcome, rounds: round, ...(step.failedStep ? { failedStep: step.failedStep } : {}) } } : {})
+  const loopStop = (step) => ({
+    ok: false,
+    green: false,
+    stoppedAt: `round ${round}`,
+    ...resumed,
+    reason: `Verification failed ${round} times. The loop ended with a decision: ${step.reason || 'no reason given'}`,
+    ...(correction ? { testCorrection: correction } : {}),
+    diagnosis,
+    history,
+    testFiles: tests.filesWritten,
+    lastFailure: last && last.failureOutput,
+    escalation: `${escalationText(round, diagnosis, history, step.reason)}${analysesText(rootCauses)}`,
+    // What the run compares between two cards (rule 22): a stop on red tests, by its list of failing names. With names
+    // that code cannot read there is no list, and such a stop matches no other.
+    ...(step.hash || step.unreadable ? { redTests: true } : {}),
+    ...(step.hash ? { failureHash: step.hash } : {}),
+    ...extras(),
+    ...loopOf('decision', step),
+  })
+  // What the tester or the code round changed in the tests, for the result.
   let correction = null
-  const testFiles = tests.filesWritten || []
-  // The test files as they are before the first code round: code sees it when a code round changes one.
-  const guarded = Boolean(o.correctTests && testFiles.length > 0 && (await o.correctTests.snapshot(testFiles)))
-  const TESTER_RULES = `Verify every one of these tests against the plan, all in this one pass. The plan is what the user confirmed, so it decides. A test that does not agree with the plan: correct it so that it asserts what the plan says. A test the change does not need (the plan does not ask for what it checks, or it repeats another test): remove it. A test that agrees with the plan: leave it, and say so. While you are in these files, verify their other tests in the same way, so that the code is written one time against tests that are right. The aim is that these files hold the tests this change needs, and only those.
+  // The unattended run only (`o.correctTests`): one pass of the tester for each build.
+  let testerRan = false
+  const testerRules = () => `Verify every one of these tests against the plan, all in this one pass. The plan is what the user confirmed, so it decides. A test that does not agree with the plan: correct it so that it asserts what the plan says. A test that is wrong where the plan does not settle it: correct it to what the goal of the plan asks for, and say that the plan does not settle it. A test the change does not need (the plan does not ask for what it checks, or it repeats another test): remove it. A test that agrees with the plan: leave it, and say so. While you are in these files, verify their other tests in the same way, so that the code is written one time against tests that are right. The aim is that these files hold the tests this change needs, and only those.
+
+${envRule(round)}
 
 The plan decides, never the code: do not change or remove a test because the code fails it. Do not add a skip or an expected-failure mark: a test is right, corrected or removed. Do not touch any file that is not a test file: the implementation is not yours. ${o.testsCommitRule || TESTS_COMMIT_RULE}
 
@@ -256,41 +565,49 @@ Report one entry for each test you were sent, with its verdict, and one for each
   const testerOpts = { agentType: agentName('uw-implementer'), label: label('correct-tests'), phase: ph.verify, schema: CORRECTED, ...modelOpt(o.implementerModel) }
   /** After a pass of the tester: what code counted against the tests before it, and the new baseline. */
   const afterTester = async () => {
+    if (!guarded) return []
     const c = await o.correctTests.check()
-    await o.correctTests.snapshot(testFiles)
+    guarded = await snapshotTests(false)
     return c && Array.isArray(c.problems) ? c.problems : []
   }
 
-  while (round < ROUND_CAP) {
+  // With loop-step there is no round limit (rule 11): each round below ends the build or is judged by that command.
+  while (o.loop || round < ROUND_CAP) {
     round += 1
+    const retryNote = failedApproach ? retryNoteOf(failedApproach, analysis) : ''
+    failedApproach = ''
 
-    const attempt = await agent(
-      `${o.locate} ${EXPERT_NOTE}${o.brief}
+    const attempt = await ask(
+      `${o.locate} ${EXPERT_NOTE}${CODE_BRIEF}
 
 Write the minimal implementation that makes the tests pass. ${
   o.verify
-    ? o.fullAtEnd
+    ? o.targetedOnly
+      ? targetedRule(o.verify)
+      : o.fullAtEnd
       ? `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Never add --full and never run the full suite by hand: the run makes one full run after all the cards, and a full run here is time spent twice. Report green when that command passed after your last change; run it one more time if you changed anything after it passed.`
       : `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Do not run the full suite by hand while iterating. When it passes, run \`${o.verify} --full\` once. Report green only if that full run passed after your last change, and set fullSuiteGreen to say so. ${FAILED_FIRST}`
     : `Run \`${testCommand}\` and report whether it is green.`
-}
+} ${TEST_TIME_RULE}
 ${
   diagnosis
-    ? `\nThis is attempt ${round}. A previous attempt failed and a fresh reader diagnosed it:\n${JSON.stringify(diagnosis, null, 2)}\n\nUse that diagnosis. Do not re-derive it, and do not repeat the fix that already failed.`
+    ? `\nThis is attempt ${round}. A previous attempt failed and a fresh reader diagnosed it:\n${JSON.stringify(diagnosis, null, 2)}\n\nUse that diagnosis. Do not re-derive it, and do not repeat the fix that already failed.${o.loop && diagnosis.kind === 'env' ? ' The diagnosis says the environment is wrong: this is the one round that repairs it, inside the limits of the environment rule below. When you cannot, say why in your summary.' : ''}`
     : ''
-}
+}${retryNote}
 
 ${o.implementCommitRule || IMPLEMENT_COMMIT_RULE}
 
-Smallest change that works. Nothing beyond the plan. Do not improve adjacent code, reformat untouched lines, or rename anything not in scope -- every changed line must trace to a plan item. The plugin's own folder (the one that holds experts/, phases/ and hooks/) is read-only: never create or edit a file in it.
+${envRule(round)}
 
-List in decisions every choice you made that the plan does not state, each with major true or false. Major: a new or changed dependency, a schema or migration, an external service or environment variable, a removed or renamed exported name, security or permission configuration, a file outside this change's scope. Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.
+Smallest change that works. Nothing beyond the plan. Do not improve adjacent code, reformat untouched lines, or rename anything not in scope -- every changed line must trace to a plan item.${o.pluginDir ? ` The folder of the plugin that runs this build, \`${o.pluginDir}\`, is read-only: never create or edit a file in it. A file outside that folder is the project's, also when it is a copy of the plugin's code.` : ''}
 
-The tests are not yours. Never edit, add or delete a test file, not even to correct a test that is wrong: a test that the code round changes proves nothing about the code. Never make a test pass by special-casing its input. If a test does not agree with the plan, leave it failing, report green false, and say in your summary which test and which line of the plan: the tests then go back to the tester, and you get them again, corrected.
+List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} Minor: everything else (a helper's name, an error message, an internal structure). A major one is not committed without the user, so prefer the plan's way when there is one.${choices.length ? `\n\nEarlier rounds declared these choices:\n${choices.map((d) => `- ${d && d.what} (${d && d.major === true ? 'major' : 'minor'})`).join('\n')}\nIn decisions, list each one that the work still holds, and any new one. Leave out one that the work no longer holds.` : ''}
 
-Some tests may have been failing before this change and been accepted by the user as known (the plan lists them under "Known failures"). They are not yours: do not edit, skip or work around them. The full run already allows exactly those, and it says "N known failures ... and 0 new" when only they fail; any other failing test is yours.
+${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}${agentFiles ? ` With the Write tool write the account of the n-th test of testDisputes (n counts from 1) to the file ${cardFile(`dispute-${round}-<n>.txt`)}: one line, the test, a colon, why.` : ''}
 
-When not green, include the failure output verbatim.`,
+Some tests may have been failing before this change and be recorded as old (the plan lists them under "Known failures"). They are not yours: do not edit, skip or work around them. The full run already allows exactly those, and it says "N known failures ... and 0 new" when only they fail; any other failing test is yours.
+
+When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${RED_RUN_RULE}` : ''}${lessonsRule(true)}`,
       { agentType: agentName('uw-implementer'), label: label(`attempt-${round}`), phase: round === 1 ? ph.implement : ph.verify, schema: BUILT, ...modelOpt(o.implementerModel) }
     )
 
@@ -300,123 +617,103 @@ When not green, include the failure output verbatim.`,
     }
 
     last = attempt
+    const listed = []
+    for (const d of Array.isArray(attempt.decisions) ? attempt.decisions : []) {
+      if (!listed.some((x) => JSON.stringify([x.what, x.major]) === JSON.stringify([d && d.what, d && d.major]))) listed.push(d)
+    }
+    // An answer with no decisions field says nothing about them, so the choices declared before stay; an empty list is
+    // the round saying its work holds none.
+    if (Array.isArray(attempt.decisions)) choices = listed
     // With verify.js, green means the full suite passed at the end, not only the related tests.
     const green = attempt.green === true && (!o.verify || o.fullAtEnd === true || attempt.fullSuiteGreen === true)
     history.push({ round, green, summary: attempt.summary, ...(attempt.green && !green ? { note: 'reported green without a passing full run' } : {}) })
 
-    // The third real run (2026-11-19): two tests did not agree with the plan, the code round changed them itself, the
-    // round was green and nothing went back to the tester. The tests are the tester's: when code sees that a code round
-    // changed a test file, the tester verifies those tests against the plan before the round counts.
-    let codeRoundVerified = false
-    if (green && guarded) {
-      const seen = await o.correctTests.check()
-      const edited = seen && Array.isArray(seen.changed) ? seen.changed : []
-      if (edited.length > 0) {
-        if (correction) {
-          return {
-            ok: false,
-            green: false,
-            stoppedAt: `round ${round}`,
-            reason: `The code round changed test files (${edited.join(', ')}) after the tester had its one pass. That needs a decision, not another attempt.`,
-            testCorrection: correction,
-            history,
-            testFiles,
-            escalation: `The code round changed test files (${edited.join(', ')}) after the tester had its one pass for this card. Read the tests and the plan, and decide which is right.`,
-          }
-        }
-        correction = { round, byCodeRound: true, named: edited.map((f) => ({ test: f, why: 'changed by the code round' })), tests: [] }
-        const fixed = await agent(
-          `${o.locate}
-
-You are the tester of this change: its tests are yours. A code round changed test files, which is not its work, and then reported green. Nothing it changed in a test counts until you have verified it.
-
-The test files it changed, each with the path of the file as it was before the change:
-${JSON.stringify(seen.before || {}, null, 2)}
-
-What the code round said: ${JSON.stringify({ summary: attempt.summary, decisions: attempt.decisions || [] })}
-
-The test files of this change: ${JSON.stringify(testFiles)}
-
-Compare each changed test with its earlier form and with the plan. A change that the plan supports stands: verdict "agrees with the plan". A change that the plan does not support: put the test right yourself (the earlier form, or what the plan says), verdict "corrected". ${TESTER_RULES}`,
-          testerOpts
-        )
-        correction.tests = (fixed && Array.isArray(fixed.tests) ? fixed.tests : []).filter((x) => x && x.test)
-        correction.corrected = correction.tests
-        correction.counted = fixed ? await afterTester() : []
-        correction.outcome = !fixed ? 'the tester returned nothing' : fixed.changed === true ? 'corrected' : 'verified'
-        if (!fixed) {
-          return {
-            ok: false,
-            green: false,
-            stoppedAt: `round ${round}`,
-            reason: `The code round changed test files (${edited.join(', ')}), and the tester that had to verify them returned nothing. That needs a decision, not another attempt.`,
-            testCorrection: correction,
-            history,
-            testFiles,
-            escalation: `The code round changed test files (${edited.join(', ')}) and the tester did not verify them. Read the tests and the plan, and decide which is right.`,
-          }
-        }
-        history.push({ round, note: `the code round changed test files (${edited.join(', ')}); the tester verified them: ${correction.outcome}` })
-        if (correction.outcome === 'corrected' && round < ROUND_CAP) {
-          // The tester changed tests after the code was written: the code round runs again, with the full account.
-          diagnosis = {
-            cause: 'The last code round changed test files. The tests are the tester\'s, so the tester verified them against the plan and changed some.',
-            signature: 'code-round-changed-tests',
-            testsWereWrong: true,
-            testsChangedByTheTester: correction.tests,
-            testerSummary: fixed.summary,
-            suggestedFix: 'The tests changed since your last round: the tester verified them against the plan, and corrected or removed the ones listed. Read each changed test before you touch the code. Run the tests again, and change the code only where they still fail. Do not change the tests.',
-          }
-          continue
-        }
-        if (correction.outcome === 'corrected') {
-          return {
-            ok: false,
-            green: false,
-            stoppedAt: `round ${round}`,
-            reason: 'The tester changed tests after the last code round, and no round is left to run the code against them.',
-            testCorrection: correction,
-            history,
-            testFiles,
-            escalation: 'The tester changed tests after the last code round, and no round is left to run the code against them. Resume the card: it starts at the code, with the tests as the tester left them.',
-          }
-        }
-        codeRoundVerified = true
+    // Rules 12 and 13: no test change and no dispute about a test stops the build. The reason of each change goes to the
+    // commit, which finds the changed tests by code, and each dispute is flagged.
+    const edits = (Array.isArray(attempt.testEdits) ? attempt.testEdits : []).filter((e) => e && e.file)
+    reasonsOf(edits)
+    if (o.loop) {
+      for (const [i, d] of (Array.isArray(attempt.testDisputes) ? attempt.testDisputes : []).filter((x) => x && x.test).entries()) {
+        await flag('dispute', `dispute-${round}-${i + 1}`, `${d.test}: ${d.why}`, round, `the code round disputed a test and wrote no file for its account (dispute ${i + 1} of round ${round})`)
       }
+    }
+    if (green && o.loop && edits.length > 0) {
+      const entries = edits.map((e) => ({ test: e.file, verdict: 'corrected', planReference: e.planLine || '', why: e.why }))
+      correction = { round, byCodeRound: true, citedPlan: entries.every((e) => e.planReference), named: entries, tests: entries, corrected: entries, counted: [], outcome: 'corrected' }
+      history.push({ round, note: `the code round changed ${edits.length} test file(s): ${edits.map((e) => e.file).join(', ')}` })
     }
 
     if (green) {
-      log(`Green on round ${round}${codeRoundVerified ? '; the tester verified the tests the code round changed' : ''}`)
+      let step = null
+      // The run asks for this answer in its one close step (`card-close`), after the decisions are known.
+      if (o.loop && !o.loop.deferGreen) {
+        step = await loopStepOf(o.loop, label(`loop-${round}`), { card: o.loop.card, round, kind: o.loop.kind, status: 'green', noted: notedRound === round })
+        if (step.outcome !== 'resolved' && step.outcome !== 'resolved-note') return loopStop(step)
+      }
+      log(`Green on round ${round}`)
       return {
         ok: true,
         green: true,
         rounds: round,
+        ...(step ? loopOf(step.outcome) : {}),
+        ...(o.loop && o.loop.deferGreen ? { close: { round, noted: notedRound === round, stop: loopStop } } : {}),
         testFiles: tests.filesWritten,
+        ...(verifyPassedFirst ? { verifyPassedFirst: unproven } : {}),
         ...resumed,
         briefsLoaded: o.briefsLoaded || [],
         skillsLoaded: o.skillsLoaded || [],
         filesChanged: attempt.filesChanged,
         notDone: attempt.notDone || [],
         noticed: attempt.noticed || [],
-        decisions: attempt.decisions || [],
+        decisions: choices,
         testsNotWritten: tests.notWritten || [],
         history,
         summary: attempt.summary,
         ...(correction ? { testCorrection: correction } : {}),
+        ...extras(),
       }
     }
 
-    if (round >= ROUND_CAP) break
+    // Rule 14: after a diagnosis of kind env, this round was the one repair of the environment. The stop names what is
+    // missing and what that round said.
+    const repaired = o.loop && diagnosis && diagnosis.kind === 'env' ? diagnosis : null
+    const envStop = (found) => {
+      const why = `the environment is not ready: ${found.cause} Fix: ${found.suggestedFix} The repair round could not repair it: ${attempt.summary || 'it said nothing'}`
+      return {
+        ...(correction ? { testCorrection: correction } : {}),
+        ok: false,
+        green: false,
+        stoppedAt: `round ${round}`,
+        reason: why,
+        environment: why,
+        diagnosis: found,
+        history,
+        testFiles: tests.filesWritten,
+        escalation: `${why}${analysesText(rootCauses)}`,
+        ...extras(),
+      }
+    }
+
+    let redStep = null
+    if (o.loop) {
+      redStep = await loopStepOf(o.loop, label(`loop-${round}`), { card: o.loop.card, round, kind: o.loop.kind, status: 'red', failure: attempt.failureOutput || '' })
+      // A stop right after the repair of the environment, on the same tests or on names nobody can read, is its stop.
+      if (redStep.outcome !== 'continue') return repaired && (redStep.unreadable || (redStep.hash && redStep.hash === redHash)) ? envStop(repaired) : loopStop(redStep)
+      redHash = redStep.hash || ''
+      if (redStep.analyse) analysing = redStep
+    }
+
+    if (!o.loop && round >= ROUND_CAP) break
 
     // Diagnose in a fresh context. The agent that just failed is holding its own
     // wrong theories; a reader who has only the failure and the diff is better
     // placed to see what it actually says. This is also what keeps the raw stack
     // trace from ever reaching the conversation.
-    const next = await agent(
+    const next = await ask(
       `An implementation attempt failed. Diagnose it from the evidence, nothing else.
 
 FAILURE OUTPUT
-${attempt.failureOutput || (attempt.green ? 'The round reported green but no passing full run (verify --full) after its last change.' : '(none captured)')}
+${(redStep && redStep.failure) || attempt.failureOutput || (attempt.green ? 'The round reported green but no passing full run (verify --full) after its last change.' : '(none captured)')}${redStep && redStep.cut ? `\n(The failure text above is cut: ${redStep.dropped} characters were dropped from its end.)` : ''}
 
 WHAT WAS CHANGED
 ${JSON.stringify(attempt.filesChanged, null, 2)}
@@ -427,54 +724,83 @@ ${JSON.stringify(tests.filesWritten || [], null, 2)}
 THE PLAN
 ${o.plan || 'the active PLAN-*.md of this project, the most recently modified one'}
 
-Read the relevant code and tests. Say what is actually wrong -- not what might be. Give the failure a short stable signature so a repeat can be recognised as no progress.
+Read the relevant code and tests. Say what is actually wrong -- not what might be. Give the failure a short stable signature.
 
-If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.`,
-      { agentType: agentName('uw-reviewer'), label: label(`diagnose-${round}`), phase: ph.verify, schema: DIAGNOSIS, ...modelOpt(o.diagnoserModel) }
+If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.${o.loop ? '\n\nGive the diagnosis a kind. wiring: every piece works alone and nothing connects them, so the connection is to be written; that is a choice the run records. fix: the code is wrong. test-correction: the test is wrong. env: the failure comes from the machine or the checkout (something missing, down or refused), and no change of the code or the tests would be the right fix. Use env only for that; say in cause what is missing and in suggestedFix what repairs it: the next round may install the listed dependencies of the project inside the folder of the run, and the card stops when that round cannot repair it.' : ''}${analysing ? `\n\n${rootCauseTask(analysing, history.map((x) => x.summary || x.note))}` : ''}`,
+      { agentType: agentName('uw-reviewer'), label: label(`diagnose-${round}`), phase: ph.verify, schema: analysing ? rootCauseSchema(DIAGNOSIS) : DIAGNOSIS, ...modelOpt(o.diagnoserModel) }
     )
+    if (analysing) {
+      analysing = null
+      analysis = next
+      rootCauses.push(next)
+      failedApproach = attempt.summary || 'the change of the last round'
+      await flag('root-cause', `note-root-cause-${round}`, `round ${round}: ${analysisText(next)}`, round)
+    }
 
-    const priorSignature = diagnosis && diagnosis.signature
+    // The first diagnosis of kind env gives the next round its one repair (rule 14). A second one stops the card and the
+    // run: another round would fail the same way, or "fix" it with something the user never agreed to.
+    if (o.loop && next && next.kind === 'env') {
+      if (repaired) return envStop(next)
+      diagnosis = next
+      continue
+    }
+
     diagnosis = next
 
-    // 5.2.0: in three runs, one hold in four was "the test is wrong, the code is right", and each time the user
-    // resumed and the tests were changed to agree with the plan. The run now does that itself, one time for a build:
-    // the diagnosis names every wrong test of the change, all of them go back to the tester in one pass, the tester
-    // verifies each against the plan and corrects or removes what needs it, so that the files hold only the tests the
-    // change needs, and the next code round gets the full account of what changed. Code counts the tests and the
-    // assertions before and after (lib/test-guard.js) for the user to see; the counts stop nothing.
-    const named = next && next.testMayBeWrong ? (Array.isArray(next.wrongTests) ? next.wrongTests : []).filter((w) => w && w.test) : []
-    const settled = named.filter((w) => String(w.planReference || '').trim())
-    if (settled.length > 0 && guarded && !correction) {
-      correction = { round, named, tests: [] }
-      const snapped = guarded
-      const fixed = snapped
-        ? await agent(
-            `${o.locate}
+    // By hand with no loop-step, a dispute about a test goes to the user.
+    if (!o.loop && next && next.testMayBeWrong) {
+      return {
+        ok: false,
+        green: false,
+        stoppedAt: `round ${round}`,
+        reason: 'The diagnosis says the test may be wrong, not the code. That needs a decision, not another attempt.',
+        diagnosis: next,
+        history,
+        testFiles: tests.filesWritten,
+        escalation: escalationText(round, next, history),
+      }
+    }
+
+    // Rule 13: a dispute about a test never stops the build. The first time, the tests the diagnosis names go back to the
+    // tester in one pass, and the next code round gets the full account. When the tester changes nothing, and at
+    // every later dispute, the code round gets the dispute and may repair the test. Each dispute is flagged. A dispute
+    // that never settles ends as any failure does: the same tests fail again (rule 11). Code counts the tests and the
+    // assertions before and after the tester (lib/test-guard.js) for the user to see; the counts stop nothing.
+    if (next && next.testMayBeWrong) {
+      const named = (Array.isArray(next.wrongTests) ? next.wrongTests : []).filter((w) => w && w.test)
+      let pass = null
+      let fixed = null
+      if (named.length > 0 && o.correctTests && !testerRan) {
+        testerRan = true
+        fixed = await ask(
+          `${o.locate}
 
 You are the tester of this change: its tests are yours. A build round failed, and a fresh reader says that tests are wrong, not the code. These are all the tests it named, with what the plan says for each:
 ${JSON.stringify({ cause: next.cause, wrongTests: named }, null, 2)}
 
 The test files of this change: ${JSON.stringify(testFiles)}
 
-${TESTER_RULES}`,
-            testerOpts
-          )
-        : null
-      const checked = fixed && fixed.changed === true ? { problems: await afterTester() } : null
-      correction.tests = (fixed && Array.isArray(fixed.tests) ? fixed.tests : []).filter((x) => x && x.test)
-      correction.corrected = correction.tests.filter((x) => x.verdict === 'corrected' || x.verdict === 'removed')
-      // What code counted before and after: fewer tests, fewer assertions, a new skip mark, a file gone. It is shown
-      // to the user and stops nothing: a tester that keeps only the tests the change needs removes some.
-      correction.counted = checked && Array.isArray(checked.problems) ? checked.problems : []
-      correction.outcome = !snapped
-        ? 'the tests could not be recorded before the pass, so none was made'
-        : !fixed
-          ? 'the tester returned nothing'
-          : fixed.changed !== true
-            ? `the tester changed nothing: ${fixed.summary}`
-            : 'corrected'
-      if (correction.outcome === 'corrected') {
-        history.push({ round, note: `the tester corrected or removed ${correction.corrected.length || 'some'} test(s) to agree with the plan` })
+${testerRules()}`,
+          testerOpts
+        )
+        const answered = (fixed && Array.isArray(fixed.tests) ? fixed.tests : []).filter((x) => x && x.test)
+        pass = {
+          round,
+          named,
+          tests: answered,
+          corrected: answered.filter((x) => x.verdict === 'corrected' || x.verdict === 'removed'),
+          // What code counted before and after: fewer tests, fewer assertions, a new skip mark, a file gone. It is shown
+          // to the user and stops nothing: a tester that keeps only the tests the change needs removes some.
+          counted: fixed && fixed.changed === true ? await afterTester() : [],
+          outcome: !fixed ? 'the tester returned nothing' : fixed.changed !== true ? `the tester changed nothing: ${fixed.summary}` : 'corrected',
+        }
+        correction = pass
+        reasonsOf(pass.corrected)
+      }
+      const what = named.map((w) => `${w.test} (${w.why})`).join('; ') || 'a test of the change'
+      await flag('dispute', `dispute-${round}`, `${what}: ${next.cause}. ${pass ? `The tester: ${pass.outcome}` : 'The next code round got the dispute'}`, round)
+      if (pass && pass.outcome === 'corrected') {
+        history.push({ round, note: `the tester corrected or removed ${pass.corrected.length || 'some'} test(s) to agree with the plan` })
         // The full account for the code round: the diagnosis, every test the tester was sent with its verdict, and
         // every change with what it asserted, what it asserts now and the line of the plan.
         diagnosis = {
@@ -482,63 +808,47 @@ ${TESTER_RULES}`,
           signature: next.signature,
           confidence: next.confidence,
           testsWereWrong: true,
-          testsChangedByTheTester: correction.tests,
+          testsChangedByTheTester: pass.tests,
           testerSummary: fixed.summary,
           suggestedFix: 'The tests changed since your last round: the tester verified them against the plan, and corrected or removed the ones listed. Read each changed test before you touch the code. Run the tests again, and change the code only where they still fail. Do not change the tests back.',
         }
         continue
       }
+      diagnosis = { ...next, ...(pass ? { testerSaid: pass.outcome } : {}), suggestedFix: `${next.suggestedFix} No test was changed for this dispute. When a test is wrong, repair it yourself, as the rule about tests below says. When it is right, correct the code.` }
     }
 
-    if (next && next.testMayBeWrong) {
-      return {
-        ...(correction ? { testCorrection: correction } : {}),
-        ok: false,
-        green: false,
-        stoppedAt: `round ${round}`,
-        reason: correction ? `The diagnosis says tests may be wrong, not the code, and the one pass of the tester did not hold (${correction.outcome}). That needs a decision, not another attempt.` : 'The diagnosis says the test may be wrong, not the code. That needs a decision, not another attempt.',
-        diagnosis: next,
-        history,
-        testFiles: tests.filesWritten,
-        escalation: `${correction ? `The run sent the tests back to the tester one time, and that did not hold: ${correction.outcome}.\n\n` : ''}${escalationText(round, next, history)}`,
-      }
-    }
-
-    if (next && priorSignature && next.signature === priorSignature) {
-      return {
-        ok: false,
-        green: false,
-        stoppedAt: `round ${round}`,
-        reason: 'The same failure signature twice running -- no progress. Stopping before the cap rather than spending another round on it.',
-        diagnosis: next,
-        history,
-        testFiles: tests.filesWritten,
-        escalation: escalationText(round, next, history),
-      }
+    // A connection that nothing made: the agent writes it in the next round, and the run writes down that it did.
+    if (o.loop && next && next.kind === 'wiring') {
+      const written = await loopNoteOf(o.loop, label(`note-${round}`), { card: o.loop.card, round: round + 1, kind: 'wiring', text: next.cause })
+      if (!written.ok) return loopStop({ failedStep: 'loop-note', reason: 'loop-note did not write the note for the wiring' })
+      notedRound = round + 1
     }
   }
 
+  const silent = !history.length || history[history.length - 1].note === 'the implementer returned nothing'
   return {
     ok: false,
     green: false,
     stoppedAt: `round ${round}`,
     ...resumed,
-    reason: `Verification failed ${round} times. Round cap reached.`,
+    reason: silent ? `The implementer returned nothing in round ${round}.` : `Verification failed ${round} times. Round cap reached.`,
     ...(correction ? { testCorrection: correction } : {}),
     diagnosis,
     history,
     testFiles: tests.filesWritten,
     lastFailure: last && last.failureOutput,
     escalation: escalationText(round, diagnosis, history),
+    ...extras(),
   }
 }
 
 // The escalation is the blocker protocol the workflow already specifies:
 // state the problem, say what changed between attempts, give the signature,
 // and present options rather than picking one.
-function escalationText(rounds, dx, hist) {
+function escalationText(rounds, dx, hist, stop = '') {
   return [
     `Verification failed ${rounds} times. Stopping.`,
+    ...(stop ? [`Why it stopped: ${stop}`] : []),
     '',
     `What is wrong: ${dx ? dx.cause : 'not diagnosed'}`,
     `Failure signature: ${dx ? dx.signature : 'unknown'}`,
@@ -551,13 +861,30 @@ function escalationText(rounds, dx, hist) {
     '  2. Revisit the test -- it may be asserting the wrong thing.',
     '  3. Revisit the plan -- the approach may be wrong, not the code.',
     '',
-    'Pick one. Do not start a fourth attempt without a decision.',
+    'Pick one. Do not start another attempt without a decision.',
   ].join('\n')
 }
 // --- end build loop ---
 // @@end build-loop
 
+// @@section protocol-text
+// The workflow cannot read files, so experts.js sends the shared rules (experts/protocol.md) with the skills, under
+// `_protocol`, and they are pasted into each expert's prompt.
+const protocolText = args && args.skills && typeof args.skills === 'object' && typeof args.skills._protocol === 'string' ? args.skills._protocol.trim() : ''
+// @@end protocol-text
+
+// @@section skills-for
+// The skills code chose for an expert arrive as { <expert>: { skills: [{ name, path, when }] } }; the prompt lists
+// each path for the expert to Read.
+const skillsFor = (name) => {
+  const entry = args && args.skills && typeof args.skills === 'object' ? args.skills[name] : null
+  return (entry && Array.isArray(entry.skills) ? entry.skills : []).filter((x) => x && typeof x.name === 'string' && typeof x.path === 'string' && x.path !== '' && typeof x.when === 'string')
+}
+// @@end skills-for
+
 // @@section read-first
+// One line for each skill code chose: its name, the path the expert Reads, and when it applies.
+const skillList = (mine) => mine.map((x) => `- ${x.name} (${x.path}): ${x.when}`).join('\n')
 // How an expert is told where its stage reference is: the protocol is pasted in when the command passed it
 // (`protocolText`, declared by the script before this line), else named as a file to read first.
 const readFirst = (dir, name, stage) =>
@@ -565,21 +892,6 @@ const readFirst = (dir, name, stage) =>
   ? `Read ${dir}/${name}/references/${stage}.md.\n\nTHE PROTOCOL every expert follows:\n${protocolText}`
   : `Read ${dir}/protocol.md first (the rules every expert follows), then ${dir}/${name}/references/${stage}.md.`
 // @@end read-first
-
-// @@section recheck
-// The check of a diff for experts nobody selected (review, and every card of the run). The experts are chosen once,
-// at plan; this does not ask that question again. It asks which experts' areas the diff touches, and code adds
-// them (addOnly), so an answer can add and never remove.
-const recheckPrompt = (diffFile, available, selected) =>
-  `Report which domain experts' areas this change touches. The diff is saved at ${diffFile}; read it, and read the surrounding code where a hunk is not clear on its own.
-
-Available experts (the only names you may answer with):
-${available.map((e) => `- ${e.name}: ${e.description}`).join(String.fromCharCode(10))}
-
-Already selected: ${selected.length ? selected.join(', ') : 'none'}.
-
-List every available expert that is not already selected and whose area this diff touches, each with one sentence tying it to something in the diff. You are reporting what the diff touches; you are not choosing who reviews, and you cannot remove anyone. If none, return an empty list.`
-// @@end recheck
 
 // @@section core-lenses
 // The four lenses every review runs, by hand and at the end of a run.
@@ -592,8 +904,12 @@ const CORE_LENSES = ['correctness', 'simplicity', 'surgical-scope', 'test-covera
 // verdict says, the no-quota line and the basis rule.
 const FINDINGS = {
   type: 'object',
-  required: ['findings', 'lensVerdict'],
+  required: ['findings', 'lensVerdict', 'diffMarker'],
   properties: {
+    diffMarker: {
+      type: 'string',
+      description: 'The marker in the first line of the saved diff file you read (after "uw-review-marker:"); empty when the file has none',
+    },
     lensVerdict: {
       type: 'string',
       description: 'One sentence on the change through this lens, INCLUDING when nothing was found',
@@ -616,7 +932,7 @@ const FINDINGS = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['file', 'line', 'what', 'howItFails', 'confidence'],
+        required: ['file', 'line', 'what', 'howItFails', 'confidence', 'severity'],
         properties: {
           file: { type: 'string' },
           line: { type: 'integer' },
@@ -626,9 +942,9 @@ const FINDINGS = {
           wouldSettleIt: { type: 'string', description: 'What check would confirm or kill this' },
           evidence: { type: 'array', items: { type: 'string' }, description: 'Domain experts: one step per item, each with file and line (or the plan line, or a cited URL), ending at the failure' },
           category: { type: 'string', description: 'Domain experts: the category from your reference, or the owning expert when it is outside your domain' },
-          severity: { type: 'string', enum: ['high', 'medium', 'low'], description: 'Domain experts: by the protocol and your reference' },
+          severity: { type: 'string', enum: ['high', 'medium', 'low'], description: 'How bad the failure is. Only high confidence with high severity blocks. Domain experts: by the protocol and your reference' },
           fix: { type: 'string', description: 'Domain experts: the fix in one sentence, smaller than the problem' },
-          basis: { type: 'string', description: 'Domain experts: where this finding came from: "skill:<name>" for a skill pasted into your prompt, "reference:<category>" for your stage reference, or "general" for your own knowledge' },
+          basis: { type: 'string', description: 'Domain experts: where this finding came from: "skill:<name>" for a skill listed in your prompt that you read, "reference:<category>" for your stage reference, or "general" for your own knowledge' },
           basisQuote: { type: 'string', description: 'Domain experts, with a skill basis: the words of the skill row that made you see it, copied exactly' },
         },
       },
@@ -659,19 +975,18 @@ const NO_QUOTA =
   'You have no quota. Zero findings is a correct and common answer, and saying so plainly is more useful than padding. A reviewer who always finds something teaches the reader to skim past the one that mattered.'
 
 const BASIS_RULE =
-  ' For each finding set basis: "skill:<name>" when a row of a skill below is what made you see it, and copy that row\'s words into basisQuote; "reference:<category>" when it comes from your stage reference; "general" when it comes from your own knowledge. Say "general" rather than name a skill that did not lead you to it: the quote is checked against the skill.'
-// `mine` is the skills chosen for this expert: [{ name, text }].
+  ' For each finding set basis: "skill:<name>" when a row of a listed skill that you read is what made you see it, and copy that row\'s words into basisQuote; "reference:<category>" when it comes from your stage reference; "general" when it comes from your own knowledge. Say "general" rather than name a skill that did not lead you to it: the quote is checked against the skill.'
+// `mine` is the skills chosen for this expert: [{ name, path, when }].
 const skillBlock = (mine) => {
   return mine.length === 0
     ? `\n\nNo skill applies to this change by its files and lines. Do not open skill files.${BASIS_RULE}`
-    : `\n\nSKILLS for this change (${mine.map((x) => x.name).join(', ')}), chosen by the workflow from the diff. Read them before you look for findings. Do not open other skill files.${BASIS_RULE}\n\n${mine.map((x) => x.text.trim()).join('\n\n')}`
+    : `\n\nSKILLS for this change (${mine.map((x) => x.name).join(', ')}), chosen by the workflow from the diff. Read each file listed below before you look for findings.${BASIS_RULE}\n\n${skillList(mine)}`
 }
 // @@end review-core
 
 
 // @@section selection
-// The shape of an answer to "which experts": a name and one sentence each. Used by the plan question and by the
-// recheck of a diff.
+// The shape of an answer to "which experts": a name and one sentence each. Used by the plan question.
 const SELECTION = {
   type: 'object',
   required: ['experts'],
@@ -690,20 +1005,8 @@ const SELECTION = {
 
 // @@section experts-check
 // The steps of an experts check that the by-hand review and the run's one review take the same way (reviewRange calls them):
-// the recheck that can only add, an expert's finding as the lane records it, and the concerns an expert raised. Uses addOnly
-// from lane-helpers.
+// an expert's finding as the lane records it, and the concerns an expert raised.
 const CONCERN_CAP = 3
-
-// Ask which more experts apply: `ask(label)` returns the answer or null. With `retry`, a null is asked once more
-// under the same label with a retry mark. Code adds a name from the list and nothing else, so an answer can add and never remove.
-// Two nulls (or one without a retry) come back as `failed`, never as "no areas touched".
-async function recheckAdd(ask, label, selected, available, retry) {
-  let answer = await ask(label)
-  if (!answer && retry) answer = await ask(`${label}:retry`)
-  if (!answer) return { failed: true, selected, added: [], rejected: [] }
-  const merged = addOnly(selected, answer.experts, available)
-  return { failed: false, selected: merged.experts, added: merged.added, rejected: merged.rejected }
-}
 
 // One finding of an expert, in the form the lane records and the commit check reads.
 const laneFinding = (f, expert, status) => ({ expert, file: f.file, line: f.line, what: f.what, confidence: f.confidence, ...(f.severity ? { severity: f.severity } : {}), ...(typeof f.basis === 'string' ? { basis: f.basis } : {}), ...(typeof f.basisQuote === 'string' ? { basisQuote: f.basisQuote } : {}), status })
@@ -737,13 +1040,13 @@ function collectConcerns(pairs) {
 
 // @@section review-range
 // One review of a range, the same code for the by-hand review (phases/review.js) and the unattended run (phases/run.js):
-// the recheck that can only add, the four core lenses and the experts in parallel, and one verify pass. The caller
-// passes what differs: the range, the experts and their skills, the labels and phase names, whether an agent that
-// returns nothing is asked once more (`retry`), and, for a changed-only review, `delta`. It returns the result the
-// by-hand review always returned. Uses review-core, selection, lane-helpers, experts-check, recheck, core-lenses and
-// read-first, and the caller's agentName.
+// the four core lenses and the experts in parallel, and one verify pass. The caller passes what differs: the range, the
+// experts (chosen by experts.js prepare from the diff alone) and their skills, the labels and phase names, whether an
+// agent that returns nothing is asked once more (`retry`), and, for a changed-only review, `delta`. It returns the result
+// the by-hand review always returned. Uses review-core, lane-helpers, experts-check, core-lenses and read-first, and the
+// caller's agentName.
 async function reviewRange(o) {
-  const { range, rigor = 'normal', available = [], planned = [], noExperts = false, expertsOnly = false, retry = false } = o
+  const { range, rigor = 'normal', available = [], noExperts = false, expertsOnly = false, retry = false } = o
   const label = (s) => `${o.labelPrefix || ''}${s}`
   const ph = o.phases || {}
   const announce = (p) => {
@@ -759,62 +1062,25 @@ async function reviewRange(o) {
   const CORE = CORE_LENSES
   const extraLenses = o.extraLenses || []
 
-  // The experts of the last check stay selected while the changes are the same work in progress (`keep`, and the
-  // experts a changed-only review narrows): a recheck that answers "nobody" must not drop them, as it cannot drop the
-  // plan's. The recheck can still add.
-  const keptNames = [...(o.keep && Array.isArray(o.keep.experts) ? o.keep.experts : []), ...(o.deltaFile && o.delta && Array.isArray(o.delta.experts) ? o.delta.experts : [])]
-  const kept = keptNames.filter((n, i) => keptNames.indexOf(n) === i && available.some((e) => e.name === n) && !planned.includes(n))
-  let experts = [...planned, ...kept]
-  let added = []
-  let recheck = false
-  let recheckFailed = false
-  const notInstalled = []
-  if (!noExperts && available.length > 0 && o.recheck !== false) {
-    announce(ph.recheck)
-    const asked = await recheckAdd(
-      (l) => ask(recheckPrompt(o.diffFile, available, experts), { agentType: agentName('uw-explorer'), label: l, phase: ph.recheck, schema: SELECTION }),
-      label('recheck'), experts, available, retry
-    )
-    recheck = true
-    if (asked.failed) {
-      // Decided 2026-11-13: a recheck that answers nothing does not refuse the commit. The planned experts review, and the
-      // lane says the recheck failed, so it is named in the report and never read as "no areas touched".
-      recheckFailed = true
-      log('recheck failed; continuing with the planned experts only, and the report names the failed recheck')
-    } else {
-      experts = asked.selected
-      added = asked.added
-      notInstalled.push(...asked.rejected)
-      log(`recheck: ${added.length ? 'added ' + added.join(', ') : 'nothing to add'}${asked.rejected.length ? '; ignored unknown ' + asked.rejected.join(', ') : ''}`)
-    }
-  }
-  // An expert with `review-when-skills` joins whenever the diff selected one of those review skills, whether or not the
-  // plan or the recheck named it: quality reviews every change that touches tests.
-  if (!noExperts) {
-    for (const e of available) {
-      const selected = o.skillNames ? o.skillNames(e.name) : []
-      const triggers = Array.isArray(e.reviewWhenSkills) ? e.reviewWhenSkills : []
-      if (triggers.some((t) => selected.includes(t)) && !experts.includes(e.name)) {
-        experts = [...experts, e.name]
-        added = [...added, e.name]
-        log(`${e.name} joins: its review skills matched this diff`)
-      }
-    }
-  }
-  const reviewing = takingPart(available, experts, 'review')
+  const chosen = noExperts ? [] : o.experts || []
+  const experts = chosen.filter((n, i) => chosen.indexOf(n) === i)
+  // A changed-only review: an expert with no finding in the review it builds on does not look again (record carries its review).
+  const quietArgs = o.deltaFile && o.delta && Array.isArray(o.delta.quiet) ? o.delta.quiet : []
+  const quiet = experts.filter((n) => quietArgs.includes(n))
+  if (quiet.length) log(`not asked again, no finding in the review this builds on: ${quiet.join(', ')}`)
+  const reviewing = takingPart(available, experts.filter((n) => !quiet.includes(n)), 'review')
   const reviewingNames = reviewing.map((e) => e.name)
   const agentFor = Object.fromEntries(reviewing.map((e) => [e.name, e.agent]))
   const lenses = [
-    ...(expertsOnly ? [] : CORE),
+    ...(expertsOnly ? [] : o.coreLenses || CORE),
     ...(expertsOnly ? [] : extraLenses.filter((l) => !CORE.includes(l) && !reviewingNames.includes(l))),
     ...reviewingNames,
   ]
   announce(ph.lenses)
 
   const skillsFor = o.skillsFor || (() => [])
-  const droppedFor = o.droppedFor || (() => [])
   // A changed-only review: an expert whose last review covers the previous changes reads only what changed since, and
-  // what uses it. An expert the recheck added, and the recheck itself, read the full diff.
+  // what uses it. Any other expert reads the full diff.
   const deltaArgs = o.delta && o.deltaFile && Array.isArray(o.delta.experts) ? o.delta : null
   const narrowed = (lens) => Boolean(deltaArgs) && reviewingNames.includes(lens) && deltaArgs.experts.includes(lens)
   const usedDelta = reviewingNames.filter(narrowed)
@@ -837,8 +1103,10 @@ ${
           ? ` The plan is at ${o.plan}: find the "Expert input" section, read what you required from this change at planning time, and report any requirement the diff does not honour.`
           : ''
       }`
-    : 'Start by reading the diff: `git diff ' + range + '`.'
-} Read the surrounding code, not just the changed lines -- a hunk is rarely comprehensible on its own.
+    : o.marker && o.diffFile
+      ? `Start by reading the diff saved at ${o.diffFile}.`
+      : 'Start by reading the diff: `git diff ' + range + '`.'
+}${o.marker ? `\n\nThe first line of the saved diff file is \`# uw-review-marker: <marker>\`. Copy that marker into diffMarker of your answer. If the file is not there or has no marker, you are reading the wrong place: say so and stop.` : ''} Read the surrounding code, not just the changed lines -- a hunk is rarely comprehensible on its own.
 
 ${
   lens === 'surgical-scope'
@@ -866,35 +1134,38 @@ Every finding needs a file, a line, one sentence on the defect, and a concrete f
 
 Set lensVerdict whether or not you find anything.
 
-${NO_QUOTA}`,
+${NO_QUOTA}${o.runRecord || ''}`,
         { agentType: agentName(reviewingNames.includes(lens) ? agentFor[lens] : 'uw-reviewer'), label: label(lens), phase: ph.lenses, schema: FINDINGS }
       )
     )
   )
 
+  // A lane that did not echo the marker of the saved diff did not read it: it fails like a lane that answered nothing.
+  if (o.marker) lensResults.forEach((r, i) => { if (r && r.diffMarker !== o.marker) lensResults[i] = null })
   const failedLenses = lenses.filter((_, i) => !lensResults[i])
   // What an expert found is carried in the lane, because the lane is what gets recorded as evidence and what the commit gate
   // reads. Only findings from an expert's own lens, and only those the skeptic confirmed or never ruled on.
   const expertFindings = (list, status) => list.filter((f) => reviewingNames.includes(f.lens)).map((f) => laneFinding(f, f.lens, status))
+  // What a general lens found stands apart: it is no expert's evidence, and a commit does not ask for it. `record` gives
+  // each blocking one an id, so that the user can dismiss it.
+  const generalFindings = (list, status) => list.filter((f) => !reviewingNames.includes(f.lens)).map((f) => laneFinding(f, f.lens, status))
   // What an expert worried about without being able to call it a finding (a core lens's are ignored).
   const gathered = collectConcerns(lenses.map((lens, i) => [lens, reviewingNames.includes(lens) ? lensResults[i] : null]))
-  const lane = (found = []) => ({
+  // The general lenses that answered. Only their earlier blockers may be cleared by this review.
+  const generalRan = lenses.filter((l) => !reviewingNames.includes(l) && !failedLenses.includes(l))
+  const lane = (found = [], general = []) => ({
+    ...(general.length ? { general } : {}),
+    ...(generalRan.length ? { generalRan } : {}),
     stage: 'review',
     available: available.map((e) => e.name),
-    planned,
     selected: experts,
-    added,
     ran: reviewingNames.filter((n) => !failedLenses.includes(n)),
     skillsLoaded: Object.fromEntries(reviewingNames.map((n) => [n, skillsFor(n).map((x) => x.name)])),
-    skillsDropped: Object.fromEntries(reviewingNames.map((n) => [n, droppedFor(n)])),
     failed: reviewingNames.filter((n) => failedLenses.includes(n)),
-    recheck,
     findings: found,
     concerns: gathered.list,
     concernsDropped: gathered.dropped,
-    ...(usedDelta.length ? { delta: { base: deltaArgs.base, files: deltaArgs.files, removed: deltaArgs.removed || [], chain: deltaArgs.chain, experts: usedDelta } } : {}),
-    ...(recheckFailed ? { recheckFailed: true } : {}),
-    ...(notInstalled.length ? { ignoredUnknown: notInstalled } : {}),
+    ...(usedDelta.length || quiet.length ? { delta: { base: o.delta.base, files: o.delta.files, removed: o.delta.removed || [], chain: o.delta.chain, experts: usedDelta, ...(quiet.length ? { quiet } : {}) } } : {}),
     ...(noExperts ? { skipped: 'noExperts was passed, so domain experts were not considered' } : {}),
   })
   if (lenses.length === 0) {
@@ -1004,7 +1275,7 @@ Return one verdict per finding, by index. Do not soften -- confirmed or refuted,
     range,
     rigor,
     experts,
-    expertLane: lane([...expertFindings(confirmed, 'confirmed'), ...expertFindings(unverified, 'unverified')]),
+    expertLane: lane([...expertFindings(confirmed, 'confirmed'), ...expertFindings(unverified, 'unverified')], [...generalFindings(confirmed, 'confirmed'), ...generalFindings(unverified, 'unverified')]),
     lensVerdicts: verdicts,
     findings: confirmed,
     refuted,
@@ -1059,23 +1330,13 @@ const PROPOSALS = {
 
 
 // @@section cover-rule
-// Which files a card may change: its paths (globs, `dir/**`, `dir/`), and for a finding the test files its build wrote.
+// Which files are a card's own: its paths (globs, `dir/**`, `dir/`), and for a finding the test files its build wrote.
 // experts/cards.js `covers` is the same rule for code that can import; a test holds the two to the same answers.
 function covers(paths, file) {
-  // 5.2.0: `demo:src/a.js` is a file of the repository `demo` (lib/repos.js). A path of another repository, or of the
-  // main one, never covers it, whatever its glob. The name is taken off both before the glob is tried.
-  const split = (x) => {
-    const v = String(x || '').replace(/\\/g, '/').replace(/^\.\//, '')
-    if (/^[A-Za-z]:\//.test(v)) return { repo: '', path: v }
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*):(.*)$/.exec(v)
-    return m ? { repo: m[1], path: m[2].replace(/^\.\//, '') } : { repo: '', path: v }
-  }
-  const target = split(file)
-  const f = target.path
+  const clean = (x) => String(x || '').replace(/\\/g, '/').replace(/^\.\//, '')
+  const f = clean(file)
   return (paths || []).some((g) => {
-    const own = split(g)
-    if (own.repo !== target.repo) return false
-    const p = own.path
+    const p = clean(g)
     if (p.endsWith('/**')) return f === p.slice(0, -3) || f.startsWith(p.slice(0, -2))
     if (p.endsWith('/')) return f.startsWith(p)
     const re = new RegExp(`^${p.split('**/').map((s) => s.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('(?:.*/)?')}$`)
@@ -1084,7 +1345,7 @@ function covers(paths, file) {
 }
 
 /**
- * Whether a finding's file is one this card may change: under its paths, or one of the test files
+ * Whether a finding's file is one of this card's own: under its paths, or one of the test files
  * its build wrote. Agents often name a file by its absolute path, and the script has no project
  * root, so an absolute path is matched by its trailing segments.
  */
@@ -1098,46 +1359,3 @@ function inCard(card, file, testFiles = []) {
   return candidates.some((c) => covers(card.paths || [], c) || tests.some((t) => t === c || t.endsWith(`/${c}`)))
 }
 // @@end cover-rule
-
-
-// @@section measure-parser
-// How a `measure: bytes <glob> <= <number>` line of a plan is read. lib/claims.js evaluates this section and the tests
-// phase script has it pasted in, so there is one parser.
-const MEASURE = /^\s*[-*]\s+measure:\s*(.*)$/i;
-// 5.2.0: a note after the number is read past (`<= 5000 (4,300 now)`, `<= 5000 bytes`, `<= 5000 - the index`): the claims
-// check stopped on such a line and the plan author rewrote it. The note starts with a mark or the word "bytes", so a
-// unit (`<= 5 KB`, `<= 5k`) is still not understood and is never read as 5 bytes.
-const CLAIM = /^bytes\s+(\S+)\s+<=\s+([0-9][0-9_,]*)(?:\s*(?:[^A-Za-z0-9\s.]|bytes?\b).*)?$/i;
-// A glob is letters, digits, dot, dash, underscore, slash and star: no shell syntax, no backslash, no drive.
-const GLOB = /^[A-Za-z0-9._*/-]+$/;
-
-/** Why a glob is refused, or '' when it stays inside the root. */
-function globProblem(glob) {
-  if (/^[A-Za-z0-9][A-Za-z0-9._-]*:/.test(glob)) return 'a measure is of the main repository: a path with a repository name is not measured';
-  if (!GLOB.test(glob)) return 'the glob may hold only letters, digits, . _ - / and *';
-  if (glob.startsWith('/')) return 'the glob must be relative to the project root';
-  if (glob.split('/').includes('..')) return 'the glob must not leave the project root';
-  return '';
-}
-
-/** Every `measure:` line of the plan, read: `{ line, understood, glob, limit }` or `{ line, understood: false, why }`. */
-function parseMeasures(planText) {
-  const out = [];
-  for (const raw of String(planText || '').split(/\r?\n/)) {
-    const m = MEASURE.exec(raw);
-    if (!m) continue;
-    const line = m[1].trim().replace(/^`|`$/g, '');
-    const claim = CLAIM.exec(line);
-    if (!claim) {
-      out.push({ line, understood: false, why: 'not of the form "bytes <glob> <= <number>"' });
-      continue;
-    }
-    const glob = claim[1].replace(/^`|`$/g, '');
-    const why = globProblem(glob);
-    if (why) out.push({ line, understood: false, why });
-    else out.push({ line, understood: true, glob, limit: Number(claim[2].replace(/[_,]/g, '')) });
-  }
-  return out;
-}
-
-// @@end measure-parser

@@ -142,7 +142,7 @@ test('T3 an unresolved conflict, or edits not yet staged, fall back to the whole
   assert.ok(u.files.includes('src/f2.js'), 'worktree differs from the index: everything is reviewed');
 });
 
-test('T6 a changed-only recheck is refused while a merge is being committed', () => {
+test('T6 a changed-only review is refused while a merge is being committed', () => {
   const dir = mergeRepo({ conflict: true });
   resolve(dir);
   const p = withoutIdentity(() => experts.prepare(dir, 'working', PLUGIN, { delta: true }));
@@ -165,17 +165,20 @@ const hook = (dir, command) => {
     env: { ...process.env, ...NO_ID, ULTIMATE_WORKFLOW_GATES: 'on' },
   });
   const out = r.stdout ? JSON.parse(r.stdout) : null;
-  return (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecisionReason) || '';
+  const own = (out && out.hookSpecificOutput) || {};
+  // What the hook says: the reason of a refusal, or the context of an allow (by hand the test check only warns).
+  return own.permissionDecisionReason || own.additionalContext || '';
 };
+const TESTS_WARNING = /Commit check warning, Missing or old full test result/;
 const runVerify = (dir) => spawnSync(process.execPath, [VERIFY, '--full'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...NO_ID } });
 
 test('T4 committing a clean merge needs a passing full test run on the merged tree, and no experts', () => {
   const dir = mergeRepo();
-  assert.match(hook(dir, 'git commit -m merge'), /Gate G7/, 'no full run yet');
+  assert.match(hook(dir, 'git commit -m merge'), TESTS_WARNING, 'no full run yet');
   assert.equal(runVerify(dir).status, 0);
   assert.equal(hook(dir, 'git commit -m merge'), '', 'the full run covers the merged tree: allowed, so G6 did not hold it either');
   fs.appendFileSync(path.join(dir, 'src', 'f4.js'), '// edited after the full run\n');
-  assert.match(hook(dir, 'git commit -m merge'), /Gate G[67]/, 'an edit after the run is refused again');
+  assert.match(hook(dir, 'git commit -m merge'), /Gate G6|Missing or old full test result/, 'an edit after the run is seen again');
 });
 
 test('T4b a full run on one merge does not cover a different merge whose combined diff is also empty', () => {
@@ -189,7 +192,7 @@ test('T4b a full run on one merge does not cover a different merge whose combine
   git(dir, 'checkout', '-q', 'rewash');
   startMerge(dir, 'main');
   assert.deepEqual(withoutIdentity(() => experts.workingChanges(dir)).files, [], 'another clean merge: still nothing new for the experts');
-  assert.match(hook(dir, 'git commit -m merge'), /Gate G7/, 'but its tree was never tested');
+  assert.match(hook(dir, 'git commit -m merge'), TESTS_WARNING, 'but its tree was never tested');
 });
 
 test('T5 a merge that changes nothing in the tree, or only documents, is not held by G7', () => {
@@ -215,8 +218,9 @@ function rewriteRepo(command, front = []) {
   git(dir, 'config', 'core.autocrlf', 'false');
   git(dir, 'config', 'user.email', 't@t');
   git(dir, 'config', 'user.name', 't');
-  fs.writeFileSync(path.join(dir, 'test_times.json'), '{}\n');
-  fs.writeFileSync(path.join(dir, 'rewrite.js'), "require('fs').writeFileSync('test_times.json', JSON.stringify({ t: process.hrtime.bigint().toString() }) + '\\n')\n");
+  // 5.3.0: the root test_times.json is volatile by default, so the file a run rewrites here has another name.
+  fs.writeFileSync(path.join(dir, 'timings.json'), '{}\n');
+  fs.writeFileSync(path.join(dir, 'rewrite.js'), "require('fs').writeFileSync('timings.json', JSON.stringify({ t: process.hrtime.bigint().toString() }) + '\\n')\n");
   fs.writeFileSync(path.join(dir, 'quiet.js'), 'process.exit(0)\n');
   fs.writeFileSync(path.join(dir, '.gitignore'), '.ultimate-workflow/\n');
   git(dir, 'add', '-A');
@@ -227,28 +231,19 @@ function rewriteRepo(command, front = []) {
 
 test('T8 a run that rewrote a tracked file names it and prints the line to add; a quiet run, or a file already volatile, prints nothing', () => {
   const noisy = runVerify(rewriteRepo('rewrite.js'));
-  assert.match(noisy.stdout, /test_times\.json/);
-  assert.match(noisy.stdout, /volatile_paths: test_times\.json/);
+  assert.match(noisy.stdout, /timings\.json/);
+  assert.match(noisy.stdout, /volatile_paths: timings\.json/);
   assert.doesNotMatch(runVerify(rewriteRepo('quiet.js')).stdout, /volatile_paths/);
-  assert.doesNotMatch(runVerify(rewriteRepo('rewrite.js', ['volatile_paths: test_times.json'])).stdout, /volatile_paths/);
+  assert.doesNotMatch(runVerify(rewriteRepo('rewrite.js', ['volatile_paths: timings.json'])).stdout, /volatile_paths/);
   const more = runVerify(rewriteRepo('rewrite.js', ['volatile_paths: data/*.db']));
-  assert.match(more.stdout, /volatile_paths: data\/\*\.db, test_times\.json/, 'the line to add keeps what is already listed');
+  assert.match(more.stdout, /volatile_paths: data\/\*\.db, timings\.json/, 'the line to add keeps what is already listed');
 });
 
-test('T9 the stale-evidence refusals carry the volatile_paths hint; the never-checked one does not', () => {
-  const stale = { hash: 'h2', recheck: { hash: 'h1', final: [] }, records: {}, planExperts: [], available: ['security'] };
+test('T9 the stale-evidence refusals carry the volatile_paths hint; the never-reviewed one does not', () => {
+  const stale = { hash: 'h2', required: ['security'], records: { security: 'h1' }, available: ['security'] };
   assert.match(gates.commitGate(stale).reason, /volatile_paths/);
-  assert.match(gates.commitGate(stale).reason, /have not been re-checked against these changes/);
-  assert.doesNotMatch(gates.commitGate({ ...stale, recheck: null }).reason, /volatile_paths/);
-  const moved = gates.commitGate({ skip: 'x', tests: { command: 'node full.js', script: '', hash: 'h2', record: { mode: 'full', passed: true, fingerprint: 'h1' } } });
+  assert.match(gates.commitGate(stale).reason, /no review from security covers these changes/);
+  assert.doesNotMatch(gates.commitGate({ ...stale, records: {} }).reason, /volatile_paths/);
+  const moved = gates.commitGate({ run: true, skip: 'x', tests: { command: 'node full.js', script: '', hash: 'h2', record: { mode: 'full', passed: true, fingerprint: 'h1' } } });
   assert.match(moved.reason, /volatile_paths/);
-});
-
-test('T10 the docs and the changelog describe merges and the hint', () => {
-  const gatesDoc = fs.readFileSync(path.join(ROOT, 'docs', 'gates.md'), 'utf8');
-  assert.match(gatesDoc, /^### Merges \(4\.2\.1\)$/m);
-  assert.match(gatesDoc, /combined diff/);
-  const log = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
-  assert.match(log, /^## \[4\.2\.1\]/m);
-  assert.match(log, /merge/i);
 });

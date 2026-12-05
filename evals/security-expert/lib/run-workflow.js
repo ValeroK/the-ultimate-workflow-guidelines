@@ -40,7 +40,11 @@ function loadWorkflow(file, { transform } = {}) {
   let source = stripMeta(readScript(file));
   if (transform) source = transform(source);
 
-  return async function run(args, respond) {
+  // The fake of a run script answers the three steps that the close step of a card runs in one command (the loop step,
+  // the decisions, the commit); the close step is answered from them (lib/close-parts.js).
+  const closes = path.basename(file) === 'run.js' && path.basename(path.dirname(file)) === 'phases';
+  return async function run(args, answer) {
+    const respond = closes ? require('../../experts/lib/close-parts.js').closing(answer) : answer;
     const calls = [];
     const phases = [];
     const logs = [];

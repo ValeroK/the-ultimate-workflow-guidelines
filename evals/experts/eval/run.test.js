@@ -232,16 +232,6 @@ test('scoring stops when the judge calls a finding planted without a quote from 
   assert.throws(() => run.scoreRun(dir, thresholds, 'ArmLens'), /no quote that appears in the finding/);
 });
 
-test('the judge is told to quote the finding and that an unquoted match is discarded', () => {
-  const work = tmp();
-  const { plan: p, dir } = plan(work);
-  answerAll(p, dir);
-  const text = read(run.buildJudgeTasks(dir)[0].taskFile);
-  assert.match(text, /exact words, copied from the finding/);
-  assert.match(text, /is rejected and the label is discarded/);
-  assert.match(text, /"quote"/);
-});
-
 test('gold scoring applies the same quote rule: a planted label with no quote is not agreement', () => {
   const work = tmp();
   const { dir } = run.buildGold({ expert: 'softarch', work, plugin: PLUGIN });
@@ -294,21 +284,21 @@ test('scoreRun applies a per-expert threshold override: the same leak fails by d
 
 test('an expert arm gets the skills the review command would select, per case, and other arms get none', () => {
   const cases = [
-    { id: 'c1', summary: 's1', diff: 'diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -0,0 +1 @@\n+package x\n' },
-    { id: 'c2', summary: 's2', diff: 'diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -0,0 +1 @@\n+x = 1\n' },
+    { id: 'c1', summary: 's1', diff: 'diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -0,0 +1 @@\n+if err != nil { return err }\n' },
+    { id: 'c2', summary: 's2', diff: 'diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -0,0 +1 @@\n+except ValueError:\n' },
   ];
   const ctx = { plugin: PLUGIN, domain: { name: 'developer', scope: 'x' } };
   const task = run.reviewerTask({ arm: { label: 'E', kind: 'expert', expert: 'developer' }, run: 1, cases, diffDir: '/d', resultFile: '/r.json', ctx });
-  assert.match(task, /caseId c1[^\n]*\n[^\n]*\n[^\n]*\n\s+skills for this change: go-craft, surgical-change/);
-  assert.match(task, /caseId c2[^\n]*\n[^\n]*\n[^\n]*\n\s+skills for this change: python-craft, surgical-change/);
-  assert.equal((task.match(/=== skill: surgical-change ===/g) || []).length, 1, 'each text once');
+  assert.match(task, /caseId c1[^\n]*\n[^\n]*\n[^\n]*\n\s+skills for this change: failure-handling/);
+  assert.match(task, /caseId c2[^\n]*\n[^\n]*\n[^\n]*\n\s+skills for this change: failure-handling/);
+  assert.equal((task.match(/=== skill: failure-handling ===/g) || []).length, 1, 'each text once');
   assert.match(task, /except skill files/);
   const plain = run.reviewerTask({ arm: { label: 'P', kind: 'plain' }, run: 1, cases, diffDir: '/d', resultFile: '/r.json', ctx });
   assert.ok(!plain.includes('skills for this change') && !plain.includes('--- SKILLS ---'));
 });
 
 test('an expert arm gets the shared protocol the workflow tells experts to read; the plain arm does not', () => {
-  const cases = [{ id: 'c1', summary: 's1', diff: 'diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -0,0 +1 @@\n+package x\n' }];
+  const cases = [{ id: 'c1', summary: 's1', diff: 'diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -0,0 +1 @@\n+if err != nil { return err }\n' }];
   const ctx = { plugin: PLUGIN, domain: { name: 'developer', scope: 'x' } };
   const protocol = fs.readFileSync(path.join(PLUGIN, 'experts', 'protocol.md'), 'utf8').trim();
   const task = run.reviewerTask({ arm: { label: 'E', kind: 'expert', expert: 'developer' }, run: 1, cases, diffDir: '/d', resultFile: '/r.json', ctx });

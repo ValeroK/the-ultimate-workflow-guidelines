@@ -1,6 +1,6 @@
 'use strict';
 
-// Topical memory headers and the generated index in memory.md (PLAN-memory-index, card index).
+// Topical memory headers and the generated index in memory.md.
 //
 // parseHeader, renderIndex and migrateTexts are pure: text in, text out, no file system. The
 // commands `memory index|check|migrate` wrap them with the file system (see cli).

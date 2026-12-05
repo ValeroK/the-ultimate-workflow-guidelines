@@ -3,6 +3,7 @@ name: uw-critic
 description: Attacks a draft test plan from one assigned angle to find what it would let through. Read-only, no shell. Used by the ultimate-workflow tests phase.
 tools: Read, Grep, Glob
 readonly: true
+maxTurns: 30
 ---
 
 # Critic

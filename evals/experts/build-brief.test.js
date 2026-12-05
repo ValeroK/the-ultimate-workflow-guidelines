@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const { briefs } = require(path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'experts', 'experts.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const build = () => loadWorkflow(path.join(PLUGIN, 'phases', 'build.js'));
@@ -63,18 +64,6 @@ test('build: several briefs are all loaded, in the order given', async () => {
   assert.ok(p.indexOf('Always reuse') < p.indexOf('Never log a token.'));
 });
 
-test('build: the shipped developer brief is short, concrete and tells the implementer when not to add structure and what to report', () => {
-  const b = briefs(PLUGIN).briefs.find((x) => x.name === 'developer');
-  assert.ok(b, 'developer declares build');
-  assert.ok(Buffer.byteLength(b.text) < 3500, 'it is paid for on every build');
-  assert.match(b.text, /^## When not to$/m);
-  assert.match(b.text, /^## When you report$/m);
-  assert.match(b.text, /second real user/);
-  assert.match(b.text, /lint, format and type-check/);
-  assert.match(b.text, /No empty catch/);
-  assert.doesNotMatch(b.text, /\bSOLID\b|\bDRY\b/, 'rules, not principle names: AGENTS.md already says simplicity first');
-});
-
 test('command: build.md loads the briefs in code and builds them into the script from a file', () => {
   const fs = require('node:fs');
   const text = fs.readFileSync(path.join(PLUGIN, 'commands', 'build.md'), 'utf8');
@@ -82,6 +71,15 @@ test('command: build.md loads the briefs in code and builds them into the script
   assert.match(text, /script --phase build [^`]*--file briefs=\.ultimate-workflow\/run\/briefs\.json/);
   assert.match(text, /briefsLoaded/);
   assert.match(text, /no `args`/);
+});
+
+// A real light-tier run had no step that ran the plan's setup command, so the session ran it by hand before the baseline.
+test('command: build.md runs the plan\'s setup command before it takes the baseline', () => {
+  const text = require('node:fs').readFileSync(path.join(PLUGIN, 'commands', 'build.md'), 'utf8');
+  const setupAt = text.search(/has a `setup:` line[^\n]*experts\.js" setup --plan <plan file>/);
+  assert.match(text, /Never run a setup command yourself/);
+  assert.ok(setupAt > 0, 'build.md names the setup step');
+  assert.ok(setupAt < text.indexOf('verify.js" --baseline'), 'setup comes before the baseline');
 });
 
 // 4.0.2: a build stopped at the test step because accepted guards already pass could only be
@@ -115,7 +113,7 @@ test('brief --section: a card is read alone, so another card\'s CI job loads no 
   const fs = require('node:fs');
   const os = require('node:os');
   const { spawnSync } = require('node:child_process');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uw-section-'));
+  const dir = tmpDirs.make('uw-section-');
   const plan = path.join(dir, 'PLAN-x.md');
   fs.writeFileSync(plan, [
     '# Plan', '', '## Card 1: tokens', '', 'Change `web/src/app/globals.css` and `web/src/components/Sidebar.tsx`.', '',

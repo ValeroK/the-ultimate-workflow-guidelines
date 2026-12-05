@@ -1,7 +1,9 @@
 ---
 name: uw-expert-softarch
-description: Software architect expert. Applies when the plan or the diff changes how code components relate: a new module or package, an import across a module boundary, a signature other modules call, an API, protobuf, GraphQL or event schema other code or services depend on, or which module owns a piece of data. Adds boundary and contract constraints to the plan and reviews the diff for dependency, boundary and compatibility defects. Not for: service topology and deploy order (architect), craft inside a module or a published library's API (developer), contract tests and fixtures (quality), contract security (security).
+description: Software architect: module boundaries, imports, contracts and schemas between code components.
+applies: Applies when the plan or the diff changes how code components relate: a new module or package, an import across a module boundary, a signature other modules call, an API, protobuf, GraphQL or event schema other code or services depend on, or which module owns a piece of data. Adds boundary and contract constraints to the plan and reviews the diff for dependency, boundary and compatibility defects. Not for: service topology and deploy order (architect), craft inside a module or a published library's API (developer), contract tests and fixtures (quality), contract security (security).
 stages: [plan, review]
+review-when: files: *.proto, *.graphql, *.gql, *.avsc, openapi.*, swagger.*, asyncapi.*, **/schemas/**/*; added: (?:^|\n)\s*export (?:default |const |function |class |interface |type )|module\.exports|from ['\"]\.\./|require\(['\"]\.\./|import ['\"]\.\./
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
 ---

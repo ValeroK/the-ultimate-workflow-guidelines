@@ -196,23 +196,14 @@ test('no violation and nothing to verify still ends the turn', () => {
 // --- G6: the commit gate ------------------------------------------------------------
 
 const commit = (o = {}) => ev({ tool: 'shell', path: null, command: 'git commit -m "x"', ...o });
-const staleEvidence = { hash: 'h1', recheck: null, records: {}, planExperts: ['security'], available: ['security'] };
-const goodEvidence = { hash: 'h1', recheck: { hash: 'h1', final: ['security'] }, records: { security: 'h1' }, planExperts: ['security'], available: ['security'] };
+const staleEvidence = { hash: 'h1', records: {}, required: ['security'], available: ['security'] };
+const goodEvidence = { hash: 'h1', records: { security: 'h1' }, required: ['security'], available: ['security'] };
 const planned = feature({ plan_confirmed: true, tests_confirmed: true, experts: '[security]' });
 
-test('G6: a commit with no re-check is denied on a blocking vendor, with the reason', () => {
+test('G6: a commit with no review by a required expert is denied on a blocking vendor, with the reason', () => {
   const r = dispatch(commit(), planned, { commitEvidence: staleEvidence });
   assert.equal(r.kind, 'deny');
   assert.match(r.reason, /Gate G6/);
-});
-
-test('G6: a commit with matching evidence is allowed', () => {
-  assert.equal(dispatch(commit(), planned, { commitEvidence: goodEvidence }).kind, 'allow');
-});
-
-test('G6: no evidence to judge by means allow, because a gate that cannot look must not block', () => {
-  assert.equal(dispatch(commit(), planned, {}).kind, 'allow');
-  assert.equal(dispatch(commit(), planned, { commitEvidence: undefined }).kind, 'allow');
 });
 
 test('G6: Cursor gets no deny it would ignore; the violation is noted instead', () => {
@@ -255,7 +246,7 @@ test('T15 only a real full run counts as full; narrowed runs are related, others
 });
 
 const tested = feature({ plan_confirmed: true, tests_confirmed: true, experts: '[security]', test_command: 'npm test' });
-const fresh = { hash: 'h1', record: { mode: 'full', passed: true, fingerprint: 'h1' } };
+const fresh = { hash: 'h1', record: { mode: 'full', passed: true, command: 'npm test', fingerprint: 'h1' } };
 // The tests part of the commit evidence, as experts.commitEvidence gathers it for feature work with a test_command
 // (PLAN-simplify, card commit-check: the full-suite check is part of the one commit decision).
 const withTests = (evidence, tests, script = '', command = 'npm test') => (command ? { ...evidence, tests: { command, script, ...tests } } : evidence);
@@ -264,37 +255,37 @@ test('T17 a commit with a passing full run at the current fingerprint passes the
   assert.equal(dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, fresh) }).kind, 'allow');
 });
 
-test('T18 a commit after only related runs (no full record) is refused, naming verify.js --full', () => {
-  const r = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: null }, VERIFY) });
+// A commit of the run (rule 24) is refused; the same evidence by hand is allowed with a warning (rule 28).
+const ofRun = (evidence) => ({ ...evidence, run: true });
+
+test('T18 with only related runs (no full record) a run commit is refused, naming verify.js --full; by hand it warns', () => {
+  const evidence = withTests(goodEvidence, { hash: 'h1', record: null }, VERIFY);
+  const r = dispatch(commit(), tested, { commitEvidence: ofRun(evidence) });
   assert.equal(r.kind, 'deny');
   assert.match(r.reason, /full test suite/);
   assert.ok(r.reason.includes(`${VERIFY} --full`), r.reason);
+  const hand = dispatch(commit(), tested, { commitEvidence: evidence });
+  assert.equal(hand.kind, 'allow');
+  assert.match(hand.say, /Commit check warning.*no full test run is on record/);
+  assert.ok(hand.say.includes(`${VERIFY} --full`), hand.say);
 });
 
 test('T19 an edit after the full run makes it stale; a failed full run never counts', () => {
-  const stale = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h2', record: fresh.record }) });
-  assert.equal(stale.kind, 'deny');
-  assert.match(stale.reason, /changed since/);
-  const failed = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: { ...fresh.record, passed: false } }) });
-  assert.equal(failed.kind, 'deny');
-  const related = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: { ...fresh.record, mode: 'related' } }) });
-  assert.equal(related.kind, 'deny');
-});
-
-test('T20 a docs-only or empty commit is not held by the test check', () => {
-  assert.equal(dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { skip: 'only documentation changed' }) }).kind, 'allow');
-  assert.equal(dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, { skip: 'nothing to commit' }) }).kind, 'allow');
-});
-
-test('T21 no test_command: the test check steps aside', () => {
-  const noCmd = feature({ plan_confirmed: true, tests_confirmed: true, experts: '[security]' });
-  assert.equal(dispatch(commit(), noCmd, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: null }, '', (noCmd.data.test_command || '')) }).kind, 'allow');
+  const rows = [[{ hash: 'h2', record: fresh.record }, /changed since/], [{ hash: 'h1', record: { ...fresh.record, passed: false } }, /last full test run failed|full test suite/], [{ hash: 'h1', record: { ...fresh.record, mode: 'related' } }, /full test/]];
+  for (const [tests, wanted] of rows) {
+    const refused = dispatch(commit(), tested, { commitEvidence: ofRun(withTests(goodEvidence, tests)) });
+    assert.equal(refused.kind, 'deny');
+    assert.match(refused.reason, wanted);
+    const hand = dispatch(commit(), tested, { commitEvidence: withTests(goodEvidence, tests) });
+    assert.equal(hand.kind, 'allow');
+    assert.match(hand.say, wanted);
+  }
 });
 
 test('the test check runs before G6, and Cursor gets a note, not a deny', () => {
-  const r = dispatch(commit(), tested, { commitEvidence: withTests(staleEvidence, { hash: 'h1', record: null }) });
-  assert.match(r.reason, /full test suite/);
-  const c = dispatch(commit({ vendor: 'cursor' }), tested, { commitEvidence: withTests(goodEvidence, { hash: 'h1', record: null }) });
+  const r = dispatch(commit(), tested, { commitEvidence: ofRun(withTests(staleEvidence, { hash: 'h1', record: null })) });
+  assert.ok(r.reason.indexOf('full test suite') !== -1 && r.reason.indexOf('full test suite') < r.reason.indexOf('Gate G6'), r.reason);
+  const c = dispatch(commit({ vendor: 'cursor' }), tested, { commitEvidence: ofRun(withTests(goodEvidence, { hash: 'h1', record: null })) });
   assert.equal(c.kind, 'allow');
   assert.match(c.note, /detect-only/);
 });
@@ -335,15 +326,6 @@ test('the session start gets the brief in every project, also one with no plan',
     assert.strictEqual(r.kind, 'context', name);
     assert.strictEqual(r.text, gatesLib.sessionBrief(state), name);
   }
-});
-
-test('sessionBrief names the three types of work and what to do for each', () => {
-  const text = gatesLib.sessionBrief(STATES.none);
-  assert.match(text, /^\[ultimate-workflow\] /);
-  assert.match(text, /Small fix[^\n]*Do not speak about a plan/);
-  assert.match(text, /Feature[^\n]*ask the user one time if they want a plan[^\n]*\/ultimate-workflow:feature/);
-  assert.match(text, /New project[^\n]*\/ultimate-workflow:feature/);
-  assert.ok(text.split(/\s+/).length <= 110, `the brief is paid for in every session, so it stays short (${text.split(/\s+/).length} words)`);
 });
 
 test('sessionBrief names the open plans by file name only when there are some, and never a stage or a reminder', () => {

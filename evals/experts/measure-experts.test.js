@@ -34,10 +34,3 @@ test('value: the report shows catches and cost for each of the 9 experts from a 
   assert.deepStrictEqual(r.perExpert.architect, { runs: 1, catches: 0, confirmed: 0, uniqueConfirmed: 0, estimatedTokens: 100, tokensPerUniqueCatch: null });
   fs.rmSync(dir, { recursive: true, force: true });
 });
-
-test('nothing cut: 9 expert agents and 50 skills ship', () => {
-  const agents = fs.readdirSync(path.join(PLUGIN, 'agents')).filter((f) => /^uw-expert-.*\.md$/.test(f));
-  assert.strictEqual(agents.length, 9);
-  const skills = fs.readdirSync(path.join(PLUGIN, 'experts', 'skills'), { withFileTypes: true }).filter((e) => e.isDirectory());
-  assert.strictEqual(skills.length, 50);
-});

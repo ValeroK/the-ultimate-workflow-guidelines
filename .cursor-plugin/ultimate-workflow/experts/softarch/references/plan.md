@@ -27,5 +27,5 @@ For a wire format, a published package's API or a public schema, the plan names 
 ## In this domain
 
 - **constraints** name the module, import, contract or owner they bind.
-- **questions** are the user's decisions, such as whether a breaking change is acceptable or a boundary rule may be loosened.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: whether a breaking change is acceptable or a boundary rule may be loosened.
 - Do not ask for a new layer, port, interface or module split the repository does not already use.

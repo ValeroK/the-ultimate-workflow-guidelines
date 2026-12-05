@@ -23,7 +23,7 @@ Understand → **plan** (confirm with the user) → **test plan** (confirm) → 
 
 On Claude Code, `/ultimate-workflow:feature <request>` runs the whole loop for a feature or PRD, choosing the tier below. Here, hold the same sequence by hand.
 
-Both confirmation points are real stops, not politeness. The plan lives on disk as `PLAN-<feature>.md`, which survives context compaction in a way chat history does not.
+A confirmation stop is real, not politeness. Only larger work waits for the user to confirm the plan, and only a big question goes to the user. On Claude Code code confirms the tests; here, show the tests and ask. The plan lives on disk as `PLAN-<feature>.md`, which survives context compaction in a way chat history does not.
 
 When a session ends with work still in flight, run `/handoff` (`commands/handoff.md`, shipped with this plugin). It writes `HANDOFF-<topic>.md` so the next agent inherits the in-flight state that no committed document carries. Where it is not installed, write the same document by hand.
 
@@ -42,11 +42,11 @@ Cursor has subagents but no scriptable orchestrator, so the phases are invoked r
 | Harvest lessons | `/uw-harvester` | No |
 | Domain expert input | `/uw-expert-<name>` at the stages in its `stages`; the quality expert at every test plan | No |
 
-**What this loses, stated plainly:** the ordering is advisory here, not structural. Experts are not chosen for you, their shared skills are not pasted in, and no evidence is recorded: read the skills an expert's reference lists yourself. There is no round counter and no gate — the caps and stops below are numbers you honour, not numbers enforced. On Claude Code the same phases run as scripts and the ordering is guaranteed by construction.
+**What this loses, stated plainly:** the ordering is advisory here, not structural. Experts are not chosen for you, their shared skills are not pasted in, and no evidence is recorded: read an expert's skills yourself: `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" skills --stage plan` (at tests `--stage tests --plan <plan file>`) prints them; at build and review `experts.js brief` and `prepare` choose them. There is no round counter and no gate — the caps and stops below are numbers you honour, not numbers enforced. On Claude Code the same phases run as scripts and the ordering is guaranteed by construction.
 
 **What it keeps:** a fresh context per phase, one narrow job per agent, and write access confined to the implementer.
 
-Hold the sequence yourself: wait for every parallel agent before synthesising, stop at both confirmation points, and stop after three failed verification rounds rather than trying a fourth. A plan split into cards runs one card per session here (on Claude Code the Full tier of `/ultimate-workflow:feature` does them all in one unattended run): after each card's commit, leave the next session its handoff and journal lines with `experts.js handoff` and `journal add`, and tell the user the next card's command, as "Hosts without the Workflow tool" in `phases/run.md` says.
+Hold the sequence yourself: wait for every parallel agent before synthesising, and stop at each confirmation. There is no round limit while the failing tests change: when the same tests fail again, analyse the root cause and plan a different fix before you try again, and stop when failing tests seen before come back after that, showing the analysis. When you cannot tell which tests failed, stop after 5 failed rounds. A plan split into cards runs one card per session here (on Claude Code the Full tier of `/ultimate-workflow:feature` does them all in one unattended run): after each card's commit, leave the next session its handoff and journal lines with `experts.js handoff` and `journal add`, and tell the user the next card's command, as "Hosts without the Workflow tool" in `phases/run.md` says.
 
 Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project.
 
@@ -54,36 +54,14 @@ Run the tests the change needs: while iterating, only the tests related to the c
 
 ## When to skip
 
-**Decide the type of each new request before you work on it.** Small fix: do it; do not speak about a plan. Feature, or a change of requirements: before you read code or build anything, ask the user one time if they want a plan; on yes, run `/ultimate-workflow:feature` with the request. New project: offer `/ultimate-workflow:feature` with the PRD or the idea. An open plan in the project matters only when the request is about it. Three tiers, chosen by `/ultimate-workflow:feature` (or by you when running phases by hand):
+**Decide the type of each new request before you work on it.** Small fix: do it; do not speak about a plan. Feature, or a change of requirements: before you read code or build anything, ask the user one time if they want a plan; on yes, run `/ultimate-workflow:feature` with the request. New project: offer `/ultimate-workflow:feature` with the PRD or the idea. Bug report (a symptom of existing behaviour): Diagnose first, then plan or fix. An open plan in the project matters only when the request is about it. Three tiers, chosen by `/ultimate-workflow:feature` (or by you when running phases by hand):
 
 - **Skip** -- typos and formatting, single-line fixes with an obvious cause, pure-doc edits, trivial renames with no behavioural change. Just make the change.
-- **Light** -- a small, clear change of a few files with no new module, contract, schema or external service: plan without experts, tests, build, experts check.
-- **Full** -- everything else, and any PRD or new project: plan with experts, tests, build per card, review, experts check, harvest. A PRD runs the bootstrap first, then the full tier once per roadmap milestone.
+- **Light** -- a small, clear change of a few files with no new module, contract, schema or external service: plan without experts, tests, build, experts check; with a `## Cards` section, on Claude Code only, the unattended run of the Full tier instead.
+- **Full** -- everything else, and any PRD or new project: plan with experts, tests, build per card, review (its record is what the commit needs), harvest. A PRD runs the bootstrap first, then the full tier once per roadmap milestone.
 
 When in doubt, take the bigger tier.
 
 ## Where things live
 
-Each row below also ships as an on-demand rule (`rules/uw-*.mdc`, `alwaysApply: false`) that Cursor selects on its own — that is Cursor's retrieval mechanism, and it is why these topicals are reachable here at all. If one fires, follow it. If none does, read `memory.md` and open whatever its **Read when** cues match:
-
-| Read when | File |
-|---|---|
-| Deciding what belongs in always-on context; editing `AGENTS.md` | `memory/context-boundary.md` |
-| Touching `hooks/**`, adapters, `status.js`; adding a host | `memory/hooks-and-gates.md` |
-| Touching `phases/*.js` or `agents/uw-*.md` | `memory/workflows-authoring.md` |
-| Editing `SKILL.md`, `rules/*.mdc`, `references/`, `agents/` | `memory/mirrors.md` |
-| Marketplace sources, `/add-plugin`, release ZIP, empty Cursor install | `memory/cursor-install.md` |
-| A feature has landed and its lessons need a home | `skills/the-ultimate-workflow-guidelines/references/memory-protocol.md` |
-
-## Hard constraints
-
-- **No `package.json`, no build step, no dependency.** The one-command, no-install path across five host apps is the criterion that decided this architecture.
-- **No emojis in code.** They break Windows terminals and corrupt pipelines. Prose and docs are fine.
-- **Verify with `node --test ".cursor-plugin/ultimate-workflow/hooks/**/*.test.js" "evals/**/*.test.js" mirrors.test.js`.** Quoted, so Node expands the globs rather than the shell. `mirrors.test.js` sits at the repo root and neither glob reaches it, so the shorter form skips the mirror-drift check entirely and goes green locally while CI goes red.
-
-## Gotchas
-
-> Defensive one-liners with no topical cue. Subsystem warnings live in the `memory/` topicals above.
-- **Don't do backslash string surgery through `node -e` or a heredoc.** The pipeline collapses a doubled backslash before Node sees it, so a replacement meant to emit `C:\\Users` emits `C:\Users` — invalid inside a JSON string. It has corrupted a test file, a regex, and a directory of fixtures, each time silently until something downstream failed to parse.
-- **Don't assert on `stderr` from `execFileSync`.** It returns stdout alone and forwards the child's stderr to the parent's, so `result.stderr` is `undefined` and every stderr assertion passes vacuously. Use `spawnSync`, which captures both.
-- **Don't run `node --test <dir>`.** Node resolves a directory argument as a module path, not a search root. Use the quoted glob above.
+Read the project's `memory.md`, when it has one, and open whatever its **Read when** cues match. When a feature has landed and its lessons need a home, follow `skills/the-ultimate-workflow-guidelines/references/memory-protocol.md`.

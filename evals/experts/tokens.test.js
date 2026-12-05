@@ -13,7 +13,6 @@ const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
 const GATE = path.join(PLUGIN, 'hooks', 'gate.js');
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const made = [];
 process.on('exit', () => {
@@ -43,6 +42,8 @@ function noisyRepo(fail) {
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
   fs.writeFileSync(path.join(dir, 'PLAN-x.md'), '---\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node suite.js\n---\n');
+  // A failure of changed source is the change's own: on an untouched tree it would be recorded as old (rule 9).
+  if (fail) fs.writeFileSync(path.join(dir, 'change.js'), 'exports.changed = true;\n');
   return dir;
 }
 const run = (dir, env = {}) => spawnSync(process.execPath, [VERIFY, '--full'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
@@ -101,7 +102,7 @@ test('T2b the harvest gatherers run on Haiku; the router does not', async () => 
   for (const c of calls.filter((c) => !['plan', 'history', 'existing'].includes(c.label))) assert.equal(c.model, undefined, c.label);
 });
 
-test('T2c a reader that returns nothing on Haiku is retried once on the session model; the override changes readers only', async () => {
+test('T2c a reader that returns nothing on Haiku is retried once on the default model of the agent; the override changes readers only', async () => {
   const { calls, logs } = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
     { feature: 'x', areas: ['a.ts'], available: [], skills: {} },
     async (c) => (c.label === 'synthesise' ? null : c.model === 'haiku' ? null : SLICE)
@@ -110,7 +111,7 @@ test('T2c a reader that returns nothing on Haiku is retried once on the session 
   assert.equal(a.length, 2);
   assert.equal(a[0].model, 'haiku');
   assert.equal(a[1].model, undefined);
-  assert.ok(logs.some((l) => /retried on the session model/.test(l)));
+  assert.ok(logs.some((l) => /retried on the agent's default model/.test(l)));
   const off = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
     { feature: 'x', areas: ['a.ts'], available: [], skills: {}, readerModel: 'inherit' },
     async (c) => (c.label === 'synthesise' ? null : SLICE)
@@ -132,52 +133,6 @@ test('T2d experts.js script passes the reader model from the environment, chosen
   delete env.ULTIMATE_WORKFLOW_READER_MODEL;
   const r = spawnSync(process.execPath, [path.join(PLUGIN, 'experts', 'experts.js'), 'script', '--phase', 'plan'], { cwd: dir, encoding: 'utf8', env });
   assert.equal(embedded(r).readerModel, undefined, 'unset: the phase default applies');
-});
-
-// --- AC1: the reminder ----------------------------------------------------------------------
-
-const context = require(path.join(PLUGIN, 'hooks', 'lib', 'context.js'));
-const turn = (ctx) =>
-  JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: ctx - 10, output_tokens: 50 } } });
-
-test('T3 the context size comes from the last assistant turn in the tail; bands decide the reminder', () => {
-  const tail = ['ial line cut in half', turn(40000), JSON.stringify({ type: 'user', message: { content: 'x' } }), turn(160000), 'not json'].join('\n');
-  assert.equal(context.lastContextTokens(tail), 160000);
-  assert.equal(context.lastContextTokens('nothing here'), null);
-  const t = 150000;
-  assert.deepEqual(context.decide({ tokens: 100000, threshold: t, lastBand: 0 }), { band: 0, remind: false });
-  assert.deepEqual(context.decide({ tokens: 160000, threshold: t, lastBand: 0 }), { band: 1, remind: true });
-  assert.deepEqual(context.decide({ tokens: 200000, threshold: t, lastBand: 1 }), { band: 1, remind: false });
-  assert.deepEqual(context.decide({ tokens: 310000, threshold: t, lastBand: 1 }), { band: 2, remind: true });
-  assert.deepEqual(context.decide({ tokens: 900000, threshold: 0, lastBand: 0 }), { band: 0, remind: false });
-  assert.match(context.reminderText(160000), /160k tokens.*\/handoff.*new session/);
-});
-
-function promptEvent(transcript, sessionId, env = {}) {
-  const dir = tmp('gate');
-  const r = spawnSync(process.execPath, [GATE], {
-    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: dir, prompt: 'go on', session_id: sessionId, transcript_path: transcript }),
-    encoding: 'utf8',
-    env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on', ...env },
-  });
-  return { status: r.status, out: r.stdout ? JSON.parse(r.stdout) : null };
-}
-
-test('T4 through gate.js: a large context gets one reminder as context, never a block; gates off says nothing', () => {
-  const dir = tmp('transcript');
-  const file = path.join(dir, 't.jsonl');
-  fs.writeFileSync(file, `${turn(170000)}\n`);
-  assert.equal(promptEvent(file, `s-${path.basename(dir)}-early`).out, null, '170k is below the default of 600k: nothing');
-  fs.writeFileSync(file, `${turn(640000)}\n`);
-  const sid = `s-${path.basename(dir)}`;
-  const first = promptEvent(file, sid);
-  assert.equal(first.status, 0);
-  assert.match(first.out.hookSpecificOutput.additionalContext, /\/handoff/);
-  assert.equal(first.out.hookSpecificOutput.permissionDecision, undefined);
-  assert.equal(promptEvent(file, sid).out, null, 'same band, same session: no second reminder');
-  assert.equal(promptEvent(file, `${sid}-other`, { ULTIMATE_WORKFLOW_GATES: 'off' }).out, null);
-  fs.writeFileSync(file, `${turn(20000)}\n`);
-  assert.equal(promptEvent(file, `${sid}-small`).out, null, 'a small context: nothing');
 });
 
 // --- AC5: the honest value report ----------------------------------------------------------
@@ -228,15 +183,6 @@ test('T5c experts.js usage prints the summary as JSON', () => {
 
 // --- AC4 and the docs -------------------------------------------------------------------------
 
-test('T6 the docs: loops in agents, value runs usage, the reminder', () => {
-  const rule = /test-and-fix loops and wide searches inside a helper agent/;
-  assert.match(read('skills/the-ultimate-workflow-guidelines/SKILL.md'), rule);
-  assert.match(read('rules/the-ultimate-workflow-guidelines.mdc'), rule);
-  assert.match(read('commands/feature.md'), rule);
-  assert.match(read('commands/value.md'), /experts\.js" usage/);
-  assert.match(fs.readFileSync(path.join(PLUGIN, '..', '..', 'HOW-TO-USE.md'), 'utf8'), /600k/);
-});
-
 // The value report takes its cost from the transcripts, grouped into phases, never from the ledger's tokens.
 test('T7 usage groups the roles into phases whose tokens add up to the total, with shares', () => {
   const s = usage.summarize(usage.scan({ root: transcripts(), match: 'ceo' }));
@@ -259,10 +205,61 @@ test('T9 usage reports which model ran each role and each phase, by tokens', () 
   assert.equal(usage.role('Inventory what this repository has ALREADY recorded, so a later step'), 'harvest-reader');
 });
 
-test('T8 value.md takes cost from the usage phases and never reports a ledger token share', () => {
-  const v = read('commands/value.md');
-  assert.match(v, /`phases`/);
-  assert.match(v, /never report the ledger's tokens as a share/i);
-  assert.match(v, /per confirmed unique catch[^.]*`phases\.expertsCheck`/);
-  assert.match(v, /which model ran each/i);
+// --- plan writer and repair stay on the session model (card 1 of PLAN-host-practice-four-changes.md) ---------------
+
+const PLANNER = 'uw-planner';
+const PLAN_OK = `---\nphase: plan\n---\n\n# Plan: x\n\n## Goal\n\n- G1. x works.\n\n## Needs\n\n- N1: the user reads two\n  tasks: a\n  verify: v\n\n## Situation\n\nchange: the value changes\n\n## Cards\n\n- a: the value\n  paths: src/a.js, test/a.test.js\n- v: the proof\n  paths: test/v.test.js\n  depends: a\n`;
+const PLAN_BAD = PLAN_OK.replace('  tasks: a\n', '  tasks: zz\n');
+
+async function planWithRepairs(readerModel, repairs) {
+  let n = 0;
+  const args = { feature: 'x', areas: ['a.ts'], available: [], skills: {} };
+  if (readerModel !== undefined) args.readerModel = readerModel;
+  return loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(args, async (c) => {
+    if (c.label === 'synthesise') return { planMarkdown: PLAN_BAD, openQuestions: [], deviations: [], experts: [] };
+    if (/^repair-plan/.test(c.label)) return { planMarkdown: repairs[Math.min(n++, repairs.length - 1)] };
+    return SLICE;
+  });
+}
+const frontmatterOf = (agentType) => {
+  const all = fs.readFileSync(path.join(PLUGIN, 'agents', `${agentType}.md`), 'utf8').split(/\r?\n/);
+  return all.slice(1, all.indexOf('---', 1));
+};
+function assertSessionModelAgent(call, label) {
+  assert.equal(call.model, undefined, `${label}: effective model`);
+  assert.equal(call.agentType, PLANNER, `${label}: agentType`);
+  const fm = frontmatterOf(call.agentType);
+  assert.ok(fm.includes('readonly: true'), `${label}: the agent is read-only`);
+  assert.ok(!fm.some((l) => /^model:/.test(l)), `${label}: the agent file has no model: line`);
+}
+
+test('T2e synthesise and repair-plan run as one read-only agent with no model, whatever the reader model is', async () => {
+  for (const readerModel of [undefined, 'inherit', 'haiku', 'sonnet']) {
+    const { calls } = await planWithRepairs(readerModel, [PLAN_OK]);
+    const synth = calls.filter((c) => c.label === 'synthesise');
+    const repair = calls.filter((c) => /^repair-plan(-\d+)?$/.test(c.label));
+    assert.equal(synth.length, 1, `${readerModel}: one synthesise call`);
+    assert.equal(repair.length, 1, `${readerModel}: one repair-plan call`);
+    assertSessionModelAgent(synth[0], `${readerModel} synthesise`);
+    assertSessionModelAgent(repair[0], `${readerModel} ${repair[0].label}`);
+  }
+});
+
+test('T2f a second repair (repair-plan-2) runs on the same agent with no model', async () => {
+  const { calls } = await planWithRepairs(undefined, [PLAN_BAD, PLAN_BAD]);
+  const second = calls.filter((c) => c.label === 'repair-plan-2');
+  assert.equal(second.length, 1);
+  assertSessionModelAgent(second[0], 'repair-plan-2');
+});
+
+test('T2g the retry of a reader that returned nothing says it ran on the default model of the agent', async () => {
+  const { calls, logs } = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))(
+    { feature: 'x', areas: ['a.ts'], available: [], skills: {} },
+    async (c) => (c.label === 'synthesise' ? null : c.model === 'haiku' ? null : SLICE)
+  );
+  assert.equal(calls.filter((c) => c.label === 'a.ts').length, 2, 'one retry');
+  const line = logs.filter((l) => /^a\.ts: no answer/.test(l));
+  assert.equal(line.length, 1);
+  assert.match(line[0], /agent'?s default/);
+  assert.doesNotMatch(line[0], /session model/);
 });

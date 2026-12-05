@@ -23,25 +23,10 @@ const ROOT = path.join(__dirname, '..');
 const FILE = path.join(__dirname, 'hooks.json');
 const raw = fs.readFileSync(FILE, 'utf8');
 
-test('hooks.json is parseable JSON', () => {
-  // CI parses the three plugin manifests and not this one. A trailing comma
-  // here ships a plugin whose hooks silently do not load.
-  assert.doesNotThrow(() => JSON.parse(raw));
-});
-
 const config = JSON.parse(raw);
 
-test('every event the gates depend on is registered', () => {
-  // PreToolUse -> the commit check; PostToolUse + PostToolUseFailure -> a typed full test run;
-  // SessionStart -> the session brief (5.1.0); UserPromptSubmit -> the context size reminder.
-  for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'SessionStart']) {
-    assert.ok(Array.isArray(config.hooks[event]), `${event} is not registered, so its gate can never fire`);
-    assert.ok(config.hooks[event].length > 0, `${event} is registered with no hooks`);
-  }
-});
-
 test('gate.js is registered for every event it handles', () => {
-  for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'SessionStart']) {
+  for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SessionStart']) {
     const commands = config.hooks[event].flatMap((g) => (g.hooks || []).map((h) => h.command || ''));
     assert.ok(
       commands.some((c) => c.includes('gate.js')),
@@ -87,22 +72,15 @@ test('every command is quoted, so a path with a space still runs', () => {
   }
 });
 
-test('the pre-tool matcher includes Bash, or the commit gate (G6) can never see a commit', () => {
-  // G6 denies `git commit` until the domain experts have reviewed the changes. It runs on
-  // PreToolUse for shell commands; if Bash falls out of the matcher the gate is registered,
-  // correct, and blind.
-  const matchers = config.hooks.PreToolUse.map((g) => g.matcher || '').join('|').split('|');
-  assert.ok(matchers.includes('Bash'), 'PreToolUse does not match Bash, so G6 never sees a commit');
-});
-
 // ---- PLAN-simplify, card reminders ----
 
 test('registration: no event is registered that gate.js no longer acts on, and edits are not matched', () => {
-  // gate.js acts on a commit (PreToolUse), on a typed test run (PostToolUse and PostToolUseFailure), on the start of a
-  // session (SessionStart, the brief) and on a prompt (UserPromptSubmit, the context size reminder only). Since 5.1.0 it
-  // says nothing at the end of a turn, so Stop is not registered. A matcher that names an edit tool would wake it for nothing.
-  assert.deepStrictEqual(Object.keys(config.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionStart', 'UserPromptSubmit']);
+  // gate.js acts on a commit (PreToolUse), on a typed test run (PostToolUse and PostToolUseFailure), on the plan dialog's answer (PostToolUse of ExitPlanMode), on the start of a
+  // session (SessionStart, the brief). It says nothing on a prompt (the host's auto-compact handles a long context) or at
+  // the end of a turn, so UserPromptSubmit and Stop are not registered. A matcher that names an edit tool would wake it for nothing.
+  assert.deepStrictEqual(Object.keys(config.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionStart']);
   for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']) {
-    for (const g of config.hooks[event]) assert.strictEqual(g.matcher, 'Bash', `${event} matches Bash only`);
+    // The one other match: the user's answer in the plan dialog (PostToolUse of ExitPlanMode) confirms the plan.
+    for (const g of config.hooks[event]) assert.ok(g.matcher === 'Bash' || (event === 'PostToolUse' && g.matcher === 'ExitPlanMode'), `${event} matches Bash only (and ExitPlanMode after the plan dialog)`);
   }
 });

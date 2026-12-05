@@ -18,7 +18,6 @@ const ex = require(path.join(PLUGIN, 'experts', 'experts.js'));
 const ledger = require(path.join(PLUGIN, 'experts', 'ledger.js'));
 const gates = require(path.join(PLUGIN, 'hooks', 'lib', 'gates.js'));
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const made = [];
 process.on('exit', () => {
@@ -29,19 +28,11 @@ const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
 async function review(responder, extra = {}) {
   return loadWorkflow(path.join(PLUGIN, 'phases', 'review.js'))(
     { range: 'working', available: ex.list(PLUGIN).experts, experts: ['quality'], diffFile: '.ultimate-workflow/review.diff', expertsDir: '/p/experts', skills: {}, expertsOnly: true, ...extra },
-    async (c) => (c.label === 'recheck' ? { experts: [] } : responder(c))
+    async (c) => responder(c)
   );
 }
 
 // --- the protocol -------------------------------------------------------------------------------
-
-test('the protocol sends a below-threshold worry to concerns, and keeps its size budget', () => {
-  const p = read('experts/protocol.md');
-  assert.ok(Buffer.byteLength(p) <= 2560, `protocol.md is ${Buffer.byteLength(p)} bytes`);
-  assert.match(p, /concerns/);
-  assert.match(p, /lensVerdict/, 'it says a worry does not live only in the verdict');
-  assert.doesNotMatch(p, /Below that, leave it out\./, 'the old rule that made a worry vanish');
-});
 
 // --- the review workflow --------------------------------------------------------------------------
 
@@ -92,14 +83,6 @@ test('a malformed concerns value is ignored without failing the review', async (
   }
 });
 
-test('concerns are optional in the schema, and each needs text and a reason', () => {
-  const src = require('../security-expert/lib/run-workflow.js').readScript(path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'phases', 'review.js')); // assembled: the schema is the shared review-core section
-  const schema = /const FINDINGS = \{[\s\S]*?\r?\n\}\r?\n/.exec(src)[0];
-  assert.match(schema, /concerns:/);
-  assert.match(schema, /required: \['text', 'reason'\]/);
-  assert.match(schema, /required: \['findings', 'lensVerdict'\]/, 'the array itself is not required');
-});
-
 // --- evidence, ledger, gate ---------------------------------------------------------------------
 
 function preparedRepo() {
@@ -109,11 +92,11 @@ function preparedRepo() {
   git(dir, 'config', 'user.email', 't@t');
   git(dir, 'config', 'user.name', 't');
   fs.mkdirSync(path.join(dir, 'src'));
-  fs.writeFileSync(path.join(dir, 'src', 'a.js'), '1\n');
+  fs.writeFileSync(path.join(dir, 'src', 'a.test.js'), '1\n');
   fs.writeFileSync(path.join(dir, '.gitignore'), '.ultimate-workflow/\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
-  fs.writeFileSync(path.join(dir, 'src', 'a.js'), '2\n');
+  fs.writeFileSync(path.join(dir, 'src', 'a.test.js'), '2\n');
   ex.prepare(dir, 'working', PLUGIN);
   return dir;
 }
@@ -122,8 +105,6 @@ const lane = (concerns) => ({
   selected: ['quality'],
   ran: ['quality'],
   failed: [],
-  recheck: true,
-  added: [],
   findings: [],
   skillsLoaded: {},
   concerns,
@@ -155,13 +136,3 @@ test('the ledger\'s review row counts the concerns', () => {
 });
 
 // --- what the user is told ------------------------------------------------------------------------
-
-test('the review and experts commands list the concerns for the user and say they never block', () => {
-  for (const f of ['commands/review.md', 'commands/experts.md']) {
-    const text = read(f);
-    assert.match(text, /concerns/, f);
-  }
-  const review = read('commands/review.md');
-  assert.match(review, /follow-up list/);
-  assert.match(review, /never block/i);
-});

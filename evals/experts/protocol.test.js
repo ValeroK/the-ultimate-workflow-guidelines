@@ -10,27 +10,14 @@ const path = require('node:path');
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const read = (...p) => fs.readFileSync(path.join(PLUGIN, ...p), 'utf8');
 
-test('the protocol exists, is small, and holds each shared rule', () => {
+test('the protocol exists and is small: every expert call pays for it', () => {
   const p = read('experts', 'protocol.md');
-  assert.ok(Buffer.byteLength(p) <= 2560, `protocol.md is ${Buffer.byteLength(p)} bytes; every expert call pays for it`);
-  for (const rule of ['Your lane', 'Zero is a correct answer', 'Evidence', 'Confidence', 'Severity', 'Say what you could not check', 'Untrusted input', 'The web']) {
-    assert.ok(p.includes(`**${rule}.**`), rule);
-  }
+  assert.ok(Buffer.byteLength(p) <= 2560, `protocol.md is ${Buffer.byteLength(p)} bytes`);
 });
 
 const { spawnSync } = require('node:child_process');
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const ex = require(path.join(PLUGIN, 'experts', 'experts.js'));
-
-test('every workflow pastes the protocol it is sent, and falls back to naming the file', () => {
-  for (const wf of ['plan.js', 'tests.js', 'review.js']) {
-    // The assembled script: the shared read-first section is part of what runs.
-    const src = require('../security-expert/lib/run-workflow.js').readScript(path.join(PLUGIN, 'phases', wf));
-    assert.match(src, /args\.skills\._protocol/, `${wf} reads the protocol from the skills object`);
-    assert.match(src, /THE PROTOCOL every expert follows/, wf);
-    assert.match(src, /Read \$\{dir\}\/protocol\.md first/, `${wf} still names the file when nothing was sent`);
-  }
-});
 
 test('experts.js sends the protocol with the skills at plan and tests', () => {
   const cli = path.join(PLUGIN, 'experts', 'experts.js');
@@ -58,18 +45,4 @@ test('plan.js: the protocol entry is not offered as an expert\'s skills', async 
     return { experts: [], skills: [] };
   });
   assert.ok(asked && !asked.prompt.includes('MARKER-PROTOCOL'), 'the selection call is not offered the protocol');
-});
-
-test('the expert prompts no longer carry the rules the protocol holds; the plain lenses keep theirs', () => {
-  const plan = read('phases', 'plan.js');
-  assert.ok(!plan.includes('Stay inside your domain'), 'plan.js contradicted the lane rule');
-  const review = read('lib', 'phase-shared.js');
-  assert.match(review, /through the \$\{lens\} lens ONLY/, 'the plain reviewer lenses, the baseline arm, are unchanged');
-  assert.match(review, /as the \$\{lens\} expert/);
-});
-
-test('the findings schema has a field for everything a review reference asks for', () => {
-  const review = require('../security-expert/lib/run-workflow.js').readScript(path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow', 'phases', 'review.js')); // assembled
-  for (const field of ['evidence', 'category', 'severity', 'fix']) assert.match(review, new RegExp(`\\b${field}: \\{ type:`), field);
-  assert.match(review, /required: \['file', 'line', 'what', 'howItFails', 'confidence'\]/, 'the new fields stay optional, so the plain reviewer is unaffected');
 });

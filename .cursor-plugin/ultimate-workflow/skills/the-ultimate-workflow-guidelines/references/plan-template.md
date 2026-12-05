@@ -8,17 +8,19 @@ full_suite_paths: ""
 volatile_paths: ""
 ---
 
-> The block above is read by the commit check. Leave it in place; edit `plan_confirmed` and `tests_confirmed`
-> only when the user has actually confirmed that stage. Set `test_command` to the project's
-> real verification command -- the commit check quotes it back when it refuses.
+> The block above is read by the commit check. Leave it in place; `plan_confirmed` and `tests_confirmed`
+> are set through `experts.js present --confirm` on the user's yes (code may confirm the tests, with
+> `experts.js code-confirm`). Small work may add `tier: light`: it needs no confirmation of the plan.
+> Set `test_command` to the project's real verification command -- the commit check quotes it back.
 > `test_related_command` (optional) is the same runner narrowed to the change, with
 > `{files}` or `{tests}`: `node hooks/verify.js` then runs only the related tests
-> while you work, and the full suite once before a commit (G7), at the end of a
+> while you work, and the full suite once before a commit (G7; by hand a missing run only warns), at the end of a
 > build, and whenever config, a lockfile or more than 20 files changed.
 > `full_suite_paths` (optional, comma-separated globs) always runs the full suite.
 > `volatile_paths` (optional, comma-separated globs): files that tools rewrite on every
 > run (a test-timing file, a live database). They do not count as changes, so they
-> never make the experts' review or the full test run look out of date.
+> never make the experts' review or the full test run look out of date. `test_times.json`
+> at the repository root is one of them by default; the entry `!test_times.json` turns that off.
 > When the feature's commit has landed, set `phase: done`: the gates then ignore this
 > file and read the next plan. Never before the commit.
 > Gates do nothing at all if this file is absent, so trivial work is unaffected.

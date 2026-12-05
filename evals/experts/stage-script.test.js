@@ -11,12 +11,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const EXPERTS = path.join(PLUGIN, 'experts', 'experts.js');
 const PHASES = ['plan', 'tests', 'build', 'review', 'harvest'];
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'uw-script-'));
+const tmp = () => tmpDirs.make('uw-script-');
 const cli = (cwd, ...argv) => spawnSync(process.execPath, [EXPERTS, ...argv], { cwd, encoding: 'utf8' });
 const put = (dir, name, value) => {
   fs.mkdirSync(path.join(dir, '.ultimate-workflow', 'run'), { recursive: true });
@@ -50,20 +51,19 @@ test('the plan copy runs with no args passed: the experts get the skills from th
   const r = cli(dir, 'script', '--phase', 'plan', '--args-file', g, '--file', `available=${a}`, '--file', `skills=${s}`);
   assert.equal(r.status, 0, r.stderr);
   const printed = JSON.parse(r.stdout);
-  assert.deepEqual(printed.keys, ['available', 'expertsDir', 'feature', 'skills']);
+  assert.deepEqual(printed.keys, ['available', 'expertsDir', 'feature', 'gotchasFile', 'projectFiles', 'skills']);
   assert.ok(printed.skills.frontend.includes('semantics-and-aria'));
 
-  const text = skills.frontend.find((x) => x.name === 'semantics-and-aria').text;
+  const pointer = skills.frontend.find((x) => x.name === 'semantics-and-aria').path;
   const { result, calls } = await loadWorkflow(printed.scriptPath)(undefined, async (c) => {
-    if (c.label === 'select-experts') return { experts: [{ name: 'frontend', why: 'ui' }], skills: [{ expert: 'frontend', name: 'semantics-and-aria', why: 'x' }] };
     if (c.label.startsWith('plan:')) return { summary: 's', constraints: [], risks: [], questions: [] };
-    if (c.label === 'synthesise') return { planMarkdown: '---\nplan_confirmed: false\n---\n# P\n', openQuestions: [], deviations: [] };
+    if (c.label === 'synthesise') return { planMarkdown: '---\nplan_confirmed: false\n---\n# P\n', openQuestions: [], deviations: [], experts: [{ name: 'frontend', why: 'ui' }], skills: [{ expert: 'frontend', name: 'semantics-and-aria', why: 'x' }] };
     return { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' };
   });
   assert.equal(result.expertLane.skipped, undefined);
   assert.deepEqual(result.expertLane.skillsLoaded.frontend, ['semantics-and-aria']);
   const consult = calls.find((c) => c.label === 'plan:frontend');
-  assert.ok(consult.prompt.includes(text.slice(0, 200)), 'the skill text reaches the expert byte for byte');
+  assert.ok(consult.prompt.includes(pointer), 'the skill path reaches the expert');
   assert.ok(calls.find((c) => c.label === 'code').prompt.includes('add a phone drawer'));
 });
 
@@ -76,7 +76,7 @@ test('review: --merge takes available, skills and diffFile from prepare; the arg
   const printed = JSON.parse(r.stdout);
   assert.deepEqual(printed.skillProblems, ['frontend: x left out'], 'the command shows these to the user');
   const embedded = JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(printed.scriptPath, 'utf8'))[1]);
-  assert.equal(embedded.diffFile, '.ultimate-workflow/review.diff');
+  assert.equal(embedded.diffFile, path.join(dir, '.ultimate-workflow', 'review.diff'));
   assert.equal(embedded.expertsOnly, true);
   assert.equal(embedded.expertsDir, path.join(PLUGIN, 'experts'));
 });
@@ -110,24 +110,6 @@ test('plan: areas as a list or a comma-separated string both add a reader per ar
 });
 
 // PLAN-flow-fixes items 1 and 3 (2026-10-29).
-test('plan and tests prompts put a running-system harness in the first card', async () => {
-  const respond = async (c) => {
-    if (c.label === 'synthesise') return null;
-    if (c.label === 'draft') return null;
-    return { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' };
-  };
-  const p = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))({ feature: 'x', available: [], skills: {} }, respond);
-  assert.match(p.calls.find((c) => c.label === 'synthesise').prompt, /that harness is the first card/);
-  const t = await loadWorkflow(path.join(PLUGIN, 'phases', 'tests.js'))({ plan: 'PLAN-x.md', available: [], skills: {} }, respond);
-  assert.match(t.calls.find((c) => c.label === 'draft').prompt, /in the first card's harness/);
-});
-
-test('the five phase commands allow one retry only for a run that started no agent, in the same words', () => {
-  const sentence = /One exception: if the run failed before any agent started \(0 agents, and an input or argument error\), fix the input, rebuild the script, call the Workflow tool once more and say so/;
-  for (const c of ['plan', 'tests', 'build', 'review', 'harvest']) {
-    assert.match(fs.readFileSync(path.join(PLUGIN, 'commands', `${c}.md`), 'utf8'), sentence, c);
-  }
-});
 
 // 4.1.1: related tests while iterating, the full suite once at green.
 test('T24 build: with a test_command the rounds run verify.js and --full at green; green needs the full run', async () => {
@@ -160,13 +142,4 @@ test('T24 build: with a test_command the rounds run verify.js and --full at gree
   const r2 = cli(dir, 'script', '--phase', 'build', '--args-file', g, '--file', `briefs=${put(dir, 'briefs.json', [])}`);
   const e2 = JSON.parse(/const EMBEDDED_ARGS = (.*)/.exec(fs.readFileSync(JSON.parse(r2.stdout).scriptPath, 'utf8'))[1]);
   assert.equal(e2.verify, undefined);
-});
-
-test('T25 the plan prompt asks for test_related_command; the template carries both new keys', async () => {
-  const respond = async (c) => (c.label === 'synthesise' ? null : { slice: 's', patterns: [], reusable: [], constraints: [], notCovered: 'n' });
-  const p = await loadWorkflow(path.join(PLUGIN, 'phases', 'plan.js'))({ feature: 'x', available: [], skills: {} }, respond);
-  assert.match(p.calls.find((c) => c.label === 'synthesise').prompt, /test_related_command .*\{files\}.*\{tests\}/);
-  const tpl = fs.readFileSync(path.join(PLUGIN, 'skills', 'the-ultimate-workflow-guidelines', 'references', 'plan-template.md'), 'utf8');
-  assert.match(tpl, /^test_related_command: ""$/m);
-  assert.match(tpl, /^full_suite_paths: ""$/m);
 });

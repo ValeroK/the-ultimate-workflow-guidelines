@@ -47,7 +47,7 @@ function repo() {
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.com');
   git(dir, 'config', 'user.name', 't');
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 1;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 1;\n');
   write(path.join(dir, 'README.md'), '# x\n');
   write(path.join(dir, 'PLAN-x.md'), stampedPlan('---\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\n---\nbody\n'));
   git(dir, 'add', '-A');
@@ -63,7 +63,7 @@ function pluginWith(files) {
 }
 
 const agentText = (name, extra = {}) => {
-  const fm = { name: `uw-expert-${name}`, description: `${name} expert. Applies when the work touches ${name}.`, stages: '[plan, review]', tools: 'Read, Grep, Glob', ...extra };
+  const fm = { name: `uw-expert-${name}`, description: `${name} expert. Applies when the work touches ${name}.`, stages: '[plan, review]', 'review-when': 'always', tools: 'Read, Grep, Glob', ...extra };
   const lines = Object.entries(fm).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${v}`);
   return `---\n${lines.join('\n')}\n---\n\n# ${name}\n`;
 };
@@ -81,8 +81,27 @@ test('the plugin discovers the security expert from its agent file, with name, a
   assert.deepStrictEqual(problems, []);
   const sec = experts.find((e) => e.name === 'security');
   assert.strictEqual(sec.agent, 'uw-expert-security');
-  assert.deepStrictEqual(sec.stages, ['plan', 'tests', 'review']);
-  assert.match(sec.description, /^Security expert\. Applies when/);
+  assert.deepStrictEqual(sec.stages, ['plan', 'review']);
+  assert.match(sec.description, /^Security expert[^\n]*Applies when/);
+});
+
+test('list: `applies` is joined to the short description for selection, and an expert with no `applies` keeps its description as it is', () => {
+  const root = pluginWith({ 'uw-expert-a.md': agentText('a', { description: 'A short line.', applies: 'Applies when a changes. Not for: b.' }), 'uw-expert-b.md': agentText('b') });
+  const found = ex.list(root).experts;
+  assert.strictEqual(found.find((e) => e.name === 'a').description, 'A short line. Applies when a changes. Not for: b.');
+  assert.strictEqual(found.find((e) => e.name === 'b').description, 'b expert. Applies when the work touches b.');
+});
+
+test('the shipped experts have a one-line description for the host and their selection text in `applies`', () => {
+  const dir = path.join(PLUGIN, 'agents');
+  const files = fs.readdirSync(dir).filter((f) => /^uw-expert-.*\.md$/.test(f));
+  assert.strictEqual(files.length, 9);
+  for (const f of files) {
+    const head = fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n---/)[0];
+    const description = /^description: (.*)$/m.exec(head)[1];
+    assert.ok(description.length <= 110 && !/Applies when/.test(description), `${f}: ${description.length} characters`);
+    assert.match(head, /^applies: Applies when /m, f);
+  }
 });
 
 test('dropping an agent file into the folder is the whole of adding an expert', () => {
@@ -112,11 +131,17 @@ test('a malformed expert is reported and left out, never guessed at', () => {
     'uw-expert-c.md': agentText('c', { stages: '[plan, ship]' }),
     'uw-expert-d.md': agentText('d', { stages: '[]' }),
     'uw-expert-e.md': 'no frontmatter at all',
+    'uw-expert-f.md': agentText('f', { 'review-when': undefined }),
+    'uw-expert-g.md': agentText('g', { 'review-when': 'added: [unclosed' }),
+    'uw-expert-h.md': agentText('h', { stages: '[plan]' }),
     'uw-expert-good.md': agentText('good'),
   });
   const { experts, problems } = ex.list(root);
   assert.deepStrictEqual(experts.map((e) => e.name), ['good']);
-  assert.strictEqual(problems.length, 5, problems.join(' | '));
+  assert.strictEqual(problems.length, 8, problems.join(' | '));
+  assert.ok(problems.some((p) => /uw-expert-f\.md/.test(p) && /review-when is required/.test(p)));
+  assert.ok(problems.some((p) => /uw-expert-g\.md/.test(p) && /review-when: /.test(p)));
+  assert.ok(problems.some((p) => /uw-expert-h\.md/.test(p) && /only with it/.test(p)));
   assert.ok(problems.some((p) => /uw-expert-a\.md/.test(p) && /expected "uw-expert-a"/.test(p)));
   assert.ok(problems.some((p) => /uw-expert-b\.md/.test(p) && /description/.test(p)));
   assert.ok(problems.some((p) => /uw-expert-c\.md/.test(p) && /stages/.test(p)));
@@ -133,94 +158,6 @@ test('an unreadable plugin root is a problem, not a crash', () => {
   assert.strictEqual(r.problems.length, 1);
 });
 
-test('expertsFor keeps selection order and only the experts that take part at the stage', () => {
-  const a = [
-    { name: 'x', stages: ['plan', 'review'] },
-    { name: 'y', stages: ['review'] },
-    { name: 'z', stages: ['plan'] },
-  ];
-  assert.deepStrictEqual(ex.expertsFor(a, ['z', 'y', 'x'], 'plan').map((e) => e.name), ['z', 'x']);
-  assert.deepStrictEqual(ex.expertsFor(a, ['z', 'y', 'x'], 'review').map((e) => e.name), ['y', 'x']);
-  assert.deepStrictEqual(ex.expertsFor(a, ['ghost'], 'plan'), []);
-});
-
-// ---- add-only ------------------------------------------------------------
-
-test('mergeAdd adds, keeps everything that was there, and returns unknown names instead of applying them', () => {
-  const r = ex.mergeAdd(['a'], ['b', 'ghost', 'a'], ['a', 'b', 'c']);
-  assert.deepStrictEqual(r.experts, ['a', 'b']);
-  assert.deepStrictEqual(r.added, ['b']);
-  assert.deepStrictEqual(r.rejected, ['ghost']);
-});
-
-test('no input to mergeAdd removes an expert (a property over many inputs)', () => {
-  const names = ['a', 'b', 'c', 'd'];
-  let seed = 7;
-  const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
-  const pick = () => names.filter(() => rnd() < 0.5);
-  for (let i = 0; i < 200; i++) {
-    const current = pick();
-    const additions = [...pick(), 'ghost'];
-    const r = ex.mergeAdd(current, additions, names);
-    for (const n of current) assert.ok(r.experts.includes(n), `lost ${n} from ${JSON.stringify(current)} with ${JSON.stringify(additions)}`);
-    assert.ok(!r.experts.includes('ghost'));
-  }
-});
-
-// ---- the plan's experts: line ----------------------------------------------
-
-test('readExperts reads an inline list, an empty list, and an absent line', () => {
-  assert.deepStrictEqual(ex.readExperts('---\nexperts: [security, devops]\n---\n'), { present: true, experts: ['security', 'devops'] });
-  assert.deepStrictEqual(ex.readExperts("---\nexperts: ['security', \"devops\"]\n---\n").experts, ['security', 'devops']);
-  assert.deepStrictEqual(ex.readExperts('---\nexperts: []\n---\n'), { present: true, experts: [] });
-  assert.deepStrictEqual(ex.readExperts('---\nplan_confirmed: true\n---\n'), { present: false, experts: [] });
-  assert.deepStrictEqual(ex.readExperts('no frontmatter'), { present: false, experts: [] });
-  assert.match(ex.readExperts('---\nexperts:\n---\n').error, /inline list/);
-});
-
-test('an experts: line in the body is not the frontmatter', () => {
-  assert.strictEqual(ex.readExperts('---\nplan_confirmed: true\n---\nexperts: [security]\n').present, false);
-});
-
-test('setExperts inserts at the end of the frontmatter or replaces in place, keeping BOM and line endings', () => {
-  assert.strictEqual(ex.setExperts('---\na: 1\n---\nbody\n', ['x']), '---\na: 1\nexperts: [x]\n---\nbody\n');
-  assert.strictEqual(ex.setExperts('---\na: 1\nexperts: [x]\nb: 2\n---\nbody\n', ['x', 'y']), '---\na: 1\nexperts: [x, y]\nb: 2\n---\nbody\n');
-  assert.strictEqual(ex.setExperts('---\r\na: 1\r\n---\r\nbody\r\n', []), '---\r\na: 1\r\nexperts: []\r\n---\r\nbody\r\n');
-  assert.ok(ex.setExperts('﻿---\na: 1\n---\n', ['x']).startsWith('﻿---'));
-  assert.throws(() => ex.setExperts('no frontmatter', ['x']), /frontmatter/);
-});
-
-test('selectIntoPlan adds to the plan and never removes what a person wrote', () => {
-  const dir = tmp('plan');
-  const file = path.join(dir, 'PLAN-x.md');
-  write(file, '---\nplan_confirmed: false\nexperts: [devops]\n---\nbody\n');
-  const r = ex.selectIntoPlan(file, ['security'], ['devops', 'security']);
-  assert.deepStrictEqual(r.experts, ['devops', 'security']);
-  assert.deepStrictEqual(r.added, ['security']);
-  assert.match(fs.readFileSync(file, 'utf8'), /experts: \[devops, security\]/);
-
-  const again = ex.selectIntoPlan(file, [], ['devops', 'security']);
-  assert.deepStrictEqual(again.experts, ['devops', 'security'], 'adding nothing removes nothing');
-  assert.strictEqual(again.wrote, false);
-});
-
-test('selectIntoPlan with an empty list records "none apply" as a decision', () => {
-  const dir = tmp('plan');
-  const file = path.join(dir, 'PLAN-x.md');
-  write(file, '---\nplan_confirmed: false\n---\nbody\n');
-  ex.selectIntoPlan(file, [], ['security']);
-  assert.deepStrictEqual(ex.readExperts(fs.readFileSync(file, 'utf8')), { present: true, experts: [] });
-});
-
-test('selectIntoPlan with an unknown expert throws and leaves the file untouched', () => {
-  const dir = tmp('plan');
-  const file = path.join(dir, 'PLAN-x.md');
-  const text = '---\nplan_confirmed: false\n---\nbody\n';
-  write(file, text);
-  assert.throws(() => ex.selectIntoPlan(file, ['security', 'ghost'], ['security']), /ghost/);
-  assert.strictEqual(fs.readFileSync(file, 'utf8'), text);
-});
-
 // ---- the working tree --------------------------------------------------------
 
 test('the fingerprint is stable, and changes when a tracked file, a new file or a deletion changes the tree', () => {
@@ -229,7 +166,7 @@ test('the fingerprint is stable, and changes when a tracked file, a new file or 
   assert.strictEqual(ex.fingerprint(dir), clean, 'stable');
   assert.deepStrictEqual(ex.workingChanges(dir).files, []);
 
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 2;\n');
   const edited = ex.fingerprint(dir);
   assert.notStrictEqual(edited, clean);
 
@@ -247,7 +184,7 @@ test('the fingerprint is stable, and changes when a tracked file, a new file or 
 
 test('evidence and the plan file are outside the fingerprint, or recording evidence would make it stale', () => {
   const dir = repo();
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 2;\n');
   const before = ex.fingerprint(dir);
   write(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'security.json'), '{}');
   write(path.join(dir, '.ultimate-workflow', 'review.diff'), 'x');
@@ -258,15 +195,14 @@ test('evidence and the plan file are outside the fingerprint, or recording evide
 });
 
 test('a plan kept in a subfolder is outside the fingerprint too', () => {
-  // 4.7.1: the exclude matched PLAN-*.md at the root only. A run whose plan was in internal/plans/
-  // had every card's commit refused by G6, because record writes the plan's experts line.
+  // The run writes to its plan, wherever the plan is kept.
   const dir = repo();
   write(path.join(dir, 'internal', 'plans', 'PLAN-y.md'), '---\nplan_confirmed: true\n---\nbody\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'plan in a subfolder');
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 2;\n');
   const before = ex.fingerprint(dir);
-  write(path.join(dir, 'internal', 'plans', 'PLAN-y.md'), '---\nplan_confirmed: true\nexperts: [quality]\n---\nbody\n');
+  write(path.join(dir, 'internal', 'plans', 'PLAN-y.md'), '---\nplan_confirmed: true\ntests_confirmed: true\n---\nbody\n');
   write(path.join(dir, 'docs', 'deep', 'PLAN-new.md'), 'an untracked plan\n');
   assert.strictEqual(ex.fingerprint(dir), before);
   assert.deepStrictEqual(ex.workingChanges(dir).files, ['src/a.js']);
@@ -283,13 +219,14 @@ test('a repository with no commit yet still fingerprints', () => {
 
 test('prepare saves the diff the experts will read, records what it fingerprinted, and lists the experts', () => {
   const dir = repo();
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 2;\n');
   const p = ex.prepare(dir, 'working', PLUGIN);
-  assert.strictEqual(p.diffFile, path.join('.ultimate-workflow', 'review.diff'));
-  assert.match(fs.readFileSync(path.join(dir, p.diffFile), 'utf8'), /\+module\.exports = 2;/);
+  assert.strictEqual(p.diffFile, path.join(dir, '.ultimate-workflow', 'review.diff'));
+  assert.match(fs.readFileSync(p.diffFile, 'utf8'), /\+exports\.v = 2;/);
   assert.strictEqual(p.hash, ex.fingerprint(dir));
   assert.deepStrictEqual(p.files, ['src/a.js']);
   assert.ok(p.available.some((e) => e.name === 'security'));
+  assert.deepStrictEqual(p.experts, ['developer', 'security'], 'chosen from the changed file, plus security for a final review');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'experts', 'prepared.json'), 'utf8')).hash, p.hash);
 });
 
@@ -309,9 +246,9 @@ test('prepare gives each expert every matching review skill, with none left out'
   const got = fe.skills.map((s) => s.name);
   assert.deepStrictEqual(got.slice(0, 2), ['semantics-and-aria', 'visual-accessibility'], 'still in skills.md order');
   assert.ok(got.includes('ui-on-real-data') && got.includes('motion'), got.join(','));
-  assert.deepStrictEqual(fe.dropped, []);
+  assert.equal('dropped' in fe, false);
   assert.ok(!(p.skillProblems || []).some((x) => /left out/.test(x)), JSON.stringify(p.skillProblems));
-  for (const [name, v] of Object.entries(p.skills)) if (name !== '_protocol') assert.deepStrictEqual(v.dropped, [], name);
+  for (const [name, v] of Object.entries(p.skills)) if (name !== '_protocol') assert.equal('dropped' in v, false, name);
 });
 
 test('prepare with a git range saves that range, while the fingerprint stays the working tree', () => {
@@ -321,7 +258,7 @@ test('prepare with a git range saves that range, while the fingerprint stays the
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'feature');
   const p = ex.prepare(dir, 'main..HEAD', PLUGIN);
-  assert.match(fs.readFileSync(path.join(dir, p.diffFile), 'utf8'), /b\.js/);
+  assert.match(fs.readFileSync(p.diffFile, 'utf8'), /b\.js/);
   assert.deepStrictEqual(p.files, ['src/b.js'], 'the files of the saved range, not of the working tree (fault 20)');
 });
 
@@ -329,7 +266,7 @@ test('prepare with a git range saves that range, while the fingerprint stays the
 
 const reviewResult = (over = {}) => ({
   ok: true,
-  expertLane: { stage: 'review', available: ['security'], planned: [], selected: ['security'], added: ['security'], ran: ['security'], failed: [], recheck: true, ...over },
+  expertLane: { stage: 'review', available: ['developer', 'security'], selected: ['developer', 'security'], ran: ['developer', 'security'], failed: [], ...over },
 });
 
 test('record refuses a result that is not ok, has no lane for the stage, or was skipped', () => {
@@ -355,72 +292,42 @@ test('a review record needs the prepared fingerprint, so it says what was review
   assert.throws(() => ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN }), /prepare/);
 });
 
-test('record writes one file per expert that ran and the recheck, against the prepared fingerprint', () => {
+test('record writes one file per expert that ran and the mark of the review, against the prepared fingerprint', () => {
   const dir = repo();
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 2;\n');
   const p = ex.prepare(dir, 'working', PLUGIN);
   const out = ex.record(dir, 'review', reviewResult({ failed: ['devops'] }), { pluginRoot: PLUGIN });
-  assert.deepStrictEqual(out.recorded, ['security']);
+  assert.deepStrictEqual(out.recorded, ['developer', 'security']);
   const rec = JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'security.json'), 'utf8'));
   assert.strictEqual(rec.hash, p.hash);
   const re = JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', '_recheck.json'), 'utf8'));
-  assert.deepStrictEqual(re.final, ['security']);
+  assert.deepStrictEqual(re.final, ['developer', 'security']);
   assert.strictEqual(re.hash, p.hash);
   assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'devops.json')), 'a failed expert has no record');
 });
 
-test('a review whose recheck failed stores the failure in the recheck record, and a changed-only review does not narrow from it', () => {
-  const dir = repo();
-  ex.prepare(dir, 'working', PLUGIN);
-  // 2026-11-13: a failed recheck does not refuse the commit, so the lane says recheck true and recheckFailed true.
-  ex.record(dir, 'review', reviewResult({ recheck: true, recheckFailed: true }), { pluginRoot: PLUGIN });
-  const marker = JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', '_recheck.json'), 'utf8'));
-  assert.strictEqual(marker.recheckFailed, true);
-  write(path.join(dir, 'src', 'b.js'), 'b\n');
-  const p = ex.prepare(dir, 'working', PLUGIN, { delta: true });
-  assert.match(p.deltaRefused || '', /no answer from its recheck/);
-  // A lane with recheck false (the recheck was switched off) still leaves no record.
-  const dir2 = repo();
-  ex.prepare(dir2, 'working', PLUGIN);
-  ex.record(dir2, 'review', reviewResult({ recheck: false }), { pluginRoot: PLUGIN });
-  assert.ok(!fs.existsSync(path.join(dir2, '.ultimate-workflow', 'experts', 'review', '_recheck.json')));
-});
-
-test('record adds the lane\'s selected experts to the plan, add-only, and an empty selection still writes the decision', () => {
+test('record never writes the plan file', () => {
   const dir = repo();
   const plan = path.join(dir, 'PLAN-x.md');
-  const withDevops = { pluginRoot: PLUGIN };
-  // A plan may name an expert that is not installed here. Recording never removes it; the review
-  // is what stops, naming it (see review-fanout.test.js).
-  fs.writeFileSync(plan, '---\nplan_confirmed: true\nexperts: [devops]\n---\nbody\n');
-  ex.record(dir, 'plan', { ok: true, expertLane: { stage: 'plan', selected: ['security'], ran: ['security'], failed: [] } }, { ...withDevops, planFile: plan });
-  assert.deepStrictEqual(ex.readExperts(fs.readFileSync(plan, 'utf8')).experts, ['devops', 'security'], 'the person\'s entry is kept');
-
-  fs.writeFileSync(plan, '---\nplan_confirmed: true\n---\nbody\n');
-  ex.record(dir, 'plan', { ok: true, expertLane: { stage: 'plan', selected: ['security'], ran: ['security'], failed: [] } }, { ...withDevops, planFile: plan });
-  assert.deepStrictEqual(ex.readExperts(fs.readFileSync(plan, 'utf8')).experts, ['security']);
-  ex.record(dir, 'plan', { ok: true, expertLane: { stage: 'plan', selected: [], ran: [], failed: [] } }, { ...withDevops, planFile: plan });
-  assert.deepStrictEqual(ex.readExperts(fs.readFileSync(plan, 'utf8')).experts, ['security'], 'a later empty selection does not remove it');
-
-  const dir2 = repo();
-  const plan2 = path.join(dir2, 'PLAN-x.md');
-  fs.writeFileSync(plan2, '---\nplan_confirmed: true\n---\nbody\n');
-  ex.record(dir2, 'plan', { ok: true, expertLane: { stage: 'plan', selected: [], ran: [], failed: [] } }, { ...withDevops, planFile: plan2 });
-  assert.deepStrictEqual(ex.readExperts(fs.readFileSync(plan2, 'utf8')), { present: true, experts: [] });
+  const text = fs.readFileSync(plan, 'utf8');
+  ex.record(dir, 'plan', { ok: true, expertLane: { stage: 'plan', selected: ['security'], ran: ['security'], failed: [] } }, { pluginRoot: PLUGIN });
+  ex.prepare(dir, 'working', PLUGIN);
+  ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN });
+  assert.strictEqual(fs.readFileSync(plan, 'utf8'), text);
 });
 
 // ---- the commit gate's view of the evidence -----------------------------------
 
 function ready() {
   const dir = repo();
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 2;\n');
   const plan = path.join(dir, 'PLAN-x.md');
-  fs.writeFileSync(plan, stampedPlan('---\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\nexperts: [security]\n---\nbody\n'));
+  fs.writeFileSync(plan, stampedPlan('---\nplan_confirmed: true\ntests_confirmed: true\ntest_command: node --test x\n---\nbody\n'));
   return { dir, plan };
 }
 const verdict = (dir, plan) => gates.commitGate(ex.commitEvidence(dir, plan, PLUGIN));
 
-test('the commit is blocked until the experts were re-checked, and the message names the command to run', () => {
+test('the commit is blocked until the experts the changes call for reviewed them, and the message names the command to run', () => {
   const { dir, plan } = ready();
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
@@ -428,50 +335,42 @@ test('the commit is blocked until the experts were re-checked, and the message n
   assert.match(v.reason, /\/ultimate-workflow:experts/);
 });
 
-test('a recheck without a review by every selected expert is still blocked, naming the expert', () => {
+test('a review without the expert the changes call for is blocked, naming the expert', () => {
   const { dir, plan } = ready();
   ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult({ ran: [], failed: ['security'] }), { pluginRoot: PLUGIN });
+  ex.record(dir, 'review', reviewResult({ ran: ['security'], failed: ['developer'] }), { pluginRoot: PLUGIN });
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /security/);
+  assert.match(v.reason, /no review from developer covers these changes/);
 });
 
-test('re-checked and reviewed by every selected expert: the commit is allowed', () => {
+test('reviewed by every expert the changes call for: the commit is allowed', () => {
   const { dir, plan } = ready();
   ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN, planFile: plan });
+  ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN });
   assert.deepStrictEqual(verdict(dir, plan), { allow: true });
 });
 
 test('any change after the review makes the evidence stale and the gate fires again', () => {
   const { dir, plan } = ready();
   ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN, planFile: plan });
+  ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN });
   assert.strictEqual(verdict(dir, plan).allow, true);
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 3;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 3;\n');
   assert.strictEqual(verdict(dir, plan).allow, false);
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 2;\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 2;\n');
   assert.strictEqual(verdict(dir, plan).allow, true, 'putting it back makes the old evidence true again');
 });
 
-test('a re-check whose final set drops an expert the plan named is blocked, even with a matching fingerprint', () => {
-  const { dir, plan } = ready();
-  ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult({ selected: [], ran: [], added: [] }), { pluginRoot: PLUGIN });
-  const v = verdict(dir, plan);
-  assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /dropped security/);
-});
-
-test('with no expert selected anywhere, a recorded recheck is still required: "none" must be a decision', () => {
-  const { dir } = ready();
+test('the gate asks for the experts of the changes, not of the plan: a change no expert reads needs no review, a code file needs developer', () => {
+  const dir = repo();
   const plan = path.join(dir, 'PLAN-x.md');
-  fs.writeFileSync(plan, '---\nplan_confirmed: true\nexperts: []\n---\nbody\n');
-  assert.strictEqual(verdict(dir, plan).allow, false);
-  ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult({ selected: [], ran: [], added: [] }), { pluginRoot: PLUGIN });
+  write(path.join(dir, 'config', 'app.json'), '{"a":1}\n');
+  assert.deepStrictEqual(ex.commitEvidence(dir, plan, PLUGIN).required, []);
   assert.strictEqual(verdict(dir, plan).allow, true);
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 99;\n');
+  assert.deepStrictEqual(ex.commitEvidence(dir, plan, PLUGIN).required, ['developer']);
+  assert.strictEqual(verdict(dir, plan).allow, false);
 });
 
 test('a commit with nothing to review is allowed: no changes, documentation only, no experts installed', () => {
@@ -509,41 +408,12 @@ test('cli list --plugin-root reads another plugin root and prints problems on st
   assert.match(r.stderr, /uw-expert-a\.md/);
 });
 
-test('cli select and read round-trip, and an unknown name exits 2 with the file untouched', () => {
-  const dir = tmp('cli');
-  const plan = path.join(dir, 'PLAN-x.md');
-  const text = '---\nplan_confirmed: false\n---\nbody\n';
-  write(plan, text);
-  const bad = cli(dir, ['select', '--plan', plan, '--add', 'ghost']);
-  assert.strictEqual(bad.status, 2);
-  assert.match(bad.stderr, /ghost/);
-  assert.strictEqual(fs.readFileSync(plan, 'utf8'), text);
-
-  const ok = cli(dir, ['select', '--plan', plan, '--add', 'security']);
-  assert.strictEqual(ok.status, 0, ok.stderr);
-  const read = JSON.parse(cli(dir, ['read', '--plan', plan]).stdout);
-  assert.deepStrictEqual({ file: read.file, present: read.present, experts: read.experts }, { file: plan, present: true, experts: ['security'] });
-  // Without cards, the effective set is the plan's own line (item 7 adds `effective`).
-  assert.deepStrictEqual({ source: read.effective.source, experts: read.effective.experts }, { source: 'plan', experts: ['security'] });
-
-  const none = cli(dir, ['select', '--plan', plan]);
-  assert.strictEqual(none.status, 2, '--add is required, so forgetting it is not "none apply"');
-});
-
-test('cli never picks a plan for you', () => {
-  for (const cmd of ['read', 'select']) {
-    const r = cli(process.cwd(), [cmd, ...(cmd === 'select' ? ['--add', ''] : [])]);
-    assert.strictEqual(r.status, 2, cmd);
-    assert.match(r.stderr, /--plan/);
-  }
-});
-
 test('cli record reads the workflow result from stdin, and says why when it refuses', () => {
   const dir = repo();
   cli(dir, ['prepare']);
   const ok = cli(dir, ['record', '--stage', 'review'], JSON.stringify(reviewResult()));
   assert.strictEqual(ok.status, 0, ok.stderr);
-  assert.deepStrictEqual(JSON.parse(ok.stdout).recorded, ['security']);
+  assert.deepStrictEqual(JSON.parse(ok.stdout).recorded, ['developer', 'security']);
 
   const garbage = cli(dir, ['record', '--stage', 'review'], 'not json');
   assert.strictEqual(garbage.status, 2);
@@ -560,7 +430,7 @@ test('cli record --result reads the Workflow output file whole, wrapper and all,
   fs.writeFileSync(file, JSON.stringify({ summary: 's', agentCount: 2, logs: [], result: reviewResult() }, null, 2));
   const ok = cli(dir, ['record', '--stage', 'review', '--result', file]);
   assert.strictEqual(ok.status, 0, ok.stderr);
-  assert.deepStrictEqual(JSON.parse(ok.stdout).recorded, ['security']);
+  assert.deepStrictEqual(JSON.parse(ok.stdout).recorded, ['developer', 'security']);
 
   const missing = cli(dir, ['record', '--stage', 'review', '--result', path.join(dir, 'absent.json')]);
   assert.strictEqual(missing.status, 2);
@@ -590,33 +460,22 @@ test('cli check exits 0 with ok when a commit would be allowed and 1 with the re
 test('cli with an unknown command or argument exits 2 and says what it expected', () => {
   const a = cli(process.cwd(), ['frobnicate']);
   assert.strictEqual(a.status, 2);
-  assert.match(a.stderr, /expected list, brief, skills, read, select/);
+  assert.match(a.stderr, /expected list, brief, skills, prepare/);
   const b = cli(process.cwd(), ['list', '--nope']);
   assert.strictEqual(b.status, 2);
   assert.match(b.stderr, /unknown argument/);
 });
 
-test('"none apply" goes stale too: a change after a recheck that selected nobody needs the recheck again', () => {
-  const { dir } = ready();
-  const plan = path.join(dir, 'PLAN-x.md');
-  fs.writeFileSync(plan, '---\nplan_confirmed: true\nexperts: []\n---\nbody\n');
-  ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult({ selected: [], ran: [], added: [] }), { pluginRoot: PLUGIN });
-  assert.strictEqual(verdict(dir, plan).allow, true);
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 99;\n');
-  assert.strictEqual(verdict(dir, plan).allow, false, 'nobody was selected, so only the recheck itself can notice the change');
-});
-
-test('a review record from older changes does not satisfy the gate even when the recheck is current', () => {
+test('a review record from older changes does not satisfy the gate even when the mark of the last review is current', () => {
   const { dir, plan } = ready();
   ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN, planFile: plan });
-  const file = path.join(dir, '.ultimate-workflow', 'experts', 'review', 'security.json');
+  ex.record(dir, 'review', reviewResult(), { pluginRoot: PLUGIN });
+  const file = path.join(dir, '.ultimate-workflow', 'experts', 'review', 'developer.json');
   const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({ ...rec, hash: 'an-older-fingerprint' }));
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /security/);
+  assert.match(v.reason, /developer/);
 });
 
 // ---- findings that must be resolved before a commit -------------------------------------
@@ -627,16 +486,16 @@ const withFindings = (...fs_) => reviewResult({ findings: fs_ });
 function reviewed(findings) {
   const { dir, plan } = ready();
   ex.prepare(dir, 'working', PLUGIN);
-  const out = ex.record(dir, 'review', withFindings(...findings), { pluginRoot: PLUGIN, planFile: plan });
+  const out = ex.record(dir, 'review', withFindings(...findings), { pluginRoot: PLUGIN });
   return { dir, plan, out };
 }
 
-test('an open high-confidence finding blocks the commit, and the reason lists it with its id, file and line', () => {
+test('an open blocking finding blocks the commit, and the reason lists it with its id, file and line', () => {
   const { dir, plan, out } = reviewed([found()]);
   assert.strictEqual(out.open.length, 1);
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /1 high-confidence finding is still open/);
+  assert.match(v.reason, /1 blocking finding is still open/);
   assert.ok(v.reason.includes(`[${out.open[0].id}]`));
   assert.ok(v.reason.includes('src/a.js:3'));
   assert.match(v.reason, /Do not dismiss one on your own authority/);
@@ -655,10 +514,10 @@ test('a finding nobody ruled on blocks exactly as a confirmed one does', () => {
 test('fixing the code resolves a finding: the next review no longer reports it, and the commit is allowed', () => {
   const { dir, plan } = reviewed([found()]);
   assert.strictEqual(verdict(dir, plan).allow, false);
-  write(path.join(dir, 'src', 'a.js'), 'module.exports = 3; // fixed\n');
+  write(path.join(dir, 'src', 'a.js'), 'exports.v = 3; // fixed\n');
   assert.strictEqual(verdict(dir, plan).allow, false, 'the old review is stale, so the gate asks for a new one');
   ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', withFindings(), { pluginRoot: PLUGIN, planFile: plan });
+  ex.record(dir, 'review', withFindings(), { pluginRoot: PLUGIN });
   assert.strictEqual(verdict(dir, plan).allow, true);
 });
 
@@ -666,7 +525,7 @@ test('a finding that is still there after an unrelated edit stays open', () => {
   const { dir, plan } = reviewed([found()]);
   write(path.join(dir, 'src', 'b.js'), 'x\n');
   ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', withFindings(found({ line: 40 })), { pluginRoot: PLUGIN, planFile: plan });
+  ex.record(dir, 'review', withFindings(found({ line: 40 })), { pluginRoot: PLUGIN });
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
   assert.match(v.reason, /src\/a\.js:40/);
@@ -698,7 +557,7 @@ test('a dismissal holds when the same finding is reported again by a later revie
   ex.resolve(dir, out.open[0].id, 'accepted by the user for the demo', PLUGIN);
   write(path.join(dir, 'src', 'b.js'), 'x\n');
   ex.prepare(dir, 'working', PLUGIN);
-  const again = ex.record(dir, 'review', withFindings(found({ line: 9 })), { pluginRoot: PLUGIN, planFile: plan });
+  const again = ex.record(dir, 'review', withFindings(found({ line: 9 })), { pluginRoot: PLUGIN });
   assert.strictEqual(again.open.length, 0, 'the record reports it as dismissed');
   assert.strictEqual(verdict(dir, plan).allow, true);
 });
@@ -709,22 +568,22 @@ test('a dismissal covers that finding only', () => {
   ex.resolve(dir, out.open[0].id, 'accepted by the user', PLUGIN);
   const v = verdict(dir, plan);
   assert.strictEqual(v.allow, false);
-  assert.match(v.reason, /1 high-confidence finding is still open/);
+  assert.match(v.reason, /1 blocking finding is still open/);
   assert.match(v.reason, /written to the log/);
 });
 
 test('a failed expert leaves no findings and no record, so the gate asks for the review, not for nothing', () => {
   const { dir, plan } = ready();
   ex.prepare(dir, 'working', PLUGIN);
-  ex.record(dir, 'review', reviewResult({ ran: [], failed: ['security'], findings: [found()] }), { pluginRoot: PLUGIN, planFile: plan });
-  assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'security.json')));
-  assert.match(verdict(dir, plan).reason, /security/);
+  ex.record(dir, 'review', reviewResult({ ran: ['security'], failed: ['developer'], findings: [found({ expert: 'developer', confidence: 'low' })] }), { pluginRoot: PLUGIN });
+  assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow', 'experts', 'review', 'developer.json')));
+  assert.match(verdict(dir, plan).reason, /no review from developer/);
 });
 
 test('findings from an expert that did not run in this review are not recorded against it', () => {
   const { dir, plan } = ready();
   ex.prepare(dir, 'working', PLUGIN);
-  const out = ex.record(dir, 'review', reviewResult({ findings: [found({ expert: 'devops' })] }), { pluginRoot: PLUGIN, planFile: plan }).findings;
+  const out = ex.record(dir, 'review', reviewResult({ findings: [found({ expert: 'devops' })] }), { pluginRoot: PLUGIN }).findings;
   assert.strictEqual(out, 0);
 });
 
@@ -797,8 +656,6 @@ test('briefs: a missing, empty or oversized build.md is reported and left out, n
 
 test('briefs: the build stage is declarable but is not a lane stage, so nothing can be recorded for it', () => {
   const x = require(path.join(PLUGIN, 'experts', 'experts.js'));
-  assert.deepEqual(x.STAGES, ['plan', 'tests', 'review']);
-  assert.deepEqual(x.DECLARABLE, ['plan', 'tests', 'review', 'build']);
   assert.throws(() => x.record(os.tmpdir(), 'build', { ok: true, expertLane: { stage: 'build' } }), /unknown stage "build"/);
 });
 
@@ -852,4 +709,120 @@ test('reference and general bases are counted, not checked against a skill', () 
   const { report } = attributed([found({ what: 'one', basis: 'reference:Data exposure' }), found({ what: 'two', basis: 'general' })], []);
   assert.deepEqual(report.byBasis, { skill: 0, reference: 1, general: 1, missing: 0 });
   assert.deepEqual(report.problems, []);
+});
+
+// ---- offered, read and cited (PLAN-host-practice-four-changes.md, card 3) ---------------------------------------
+
+// A review that offered `skillsLoaded` to each expert, with `findings`, and the transcript results `reads` (the scan's output).
+function measured(findings, skillsLoaded, reads) {
+  const { dir } = ready();
+  ex.prepare(dir, 'working', PLUGIN);
+  ex.record(dir, 'review', reviewResult({ findings, skillsLoaded }), { pluginRoot: PLUGIN });
+  return ex.attribution(dir, PLUGIN, { reads });
+}
+const rowOf = (r, name) => r.experts.find((e) => e.expert === name);
+const A = 'failure-handling';
+const B = 'go-craft';
+const C = 'test-craft';
+
+test('rates from records: offered, read, cited, both rates and the never-read skills, for each expert and for each skill', () => {
+  const r = measured(
+    [found({ what: 'one', basis: `skill:${A}`, basisQuote: quoteOf(A) })],
+    { security: [A, B, C], developer: [A] },
+    [
+      { expert: 'security', stage: 'review', reads: { [A]: 1, [B]: 4 } },
+      { expert: 'developer', stage: 'review', reads: {} },
+    ]
+  );
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual(Object.fromEntries(Object.entries(x.skills).map(([s, v]) => [s, [v.offered, v.read, v.cited]])), { [A]: [1, 1, 1], [B]: [1, 1, 0], [C]: [1, 0, 0] });
+  assert.strictEqual(x.offeredToRead, 2 / 3);
+  assert.strictEqual(x.readToCited, 1 / 2);
+  assert.deepStrictEqual(x.neverRead, [C]);
+  const y = rowOf(r, 'developer');
+  assert.deepStrictEqual([y.skills[A].offered, y.skills[A].read], [1, 0]);
+  assert.deepStrictEqual(y.neverRead, [A]);
+  const across = r.perSkill[A];
+  assert.deepStrictEqual([across.offered, across.read, across.cited, across.offeredToRead], [2, 1, 1, 1 / 2]);
+});
+
+test('a Read of a skill that was not offered does not count, and no rate is above 1', () => {
+  const r = measured([], { security: [A], developer: [] }, [{ expert: 'security', stage: 'review', reads: { [A]: 1, [B]: 2 } }]);
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual(Object.keys(x.skills), [A]);
+  assert.deepStrictEqual([x.skills[A].offered, x.skills[A].read], [1, 1]);
+  assert.strictEqual(x.offeredToRead, 1);
+  assert.strictEqual(r.perSkill[B], undefined);
+  for (const v of [...Object.values(x.skills), ...Object.values(r.perSkill), x]) for (const k of ['offeredToRead', 'readToCited']) assert.ok(v[k] === null || v[k] <= 1, `${k} is ${v[k]}`);
+});
+
+test('a skill that is cited but not read is its own count, outside read-to-cited', () => {
+  const q = quoteOf(A);
+  const r = measured(
+    [found({ what: 'one', basis: `skill:${A}`, basisQuote: q }), found({ expert: 'developer', what: 'two', basis: `skill:${A}`, basisQuote: q })],
+    { security: [A], developer: [A] },
+    [
+      { expert: 'security', stage: 'review', reads: {} },
+      { expert: 'developer', stage: 'review', reads: { [A]: 1 } },
+    ]
+  );
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual([x.skills[A].cited, x.skills[A].citedNotRead, x.readToCited], [1, 1, null]);
+  assert.strictEqual(r.perSkill[A].cited, 2);
+  assert.strictEqual(r.perSkill[A].citedNotRead, 1);
+  assert.strictEqual(r.perSkill[A].readToCited, 1);
+});
+
+test('cited counts only a basis that passes checkBasis: a quote that is not in the skill is not cited', () => {
+  const r = measured(
+    [found({ what: 'one', basis: `skill:${A}`, basisQuote: quoteOf(A) }), found({ what: 'two', basis: `skill:${B}`, basisQuote: 'a rule that this skill has never said anywhere at all' })],
+    { security: [A, B], developer: [] },
+    [{ expert: 'security', stage: 'review', reads: { [A]: 1, [B]: 1 } }]
+  );
+  const x = rowOf(r, 'security');
+  assert.deepStrictEqual([x.skills[A].cited, x.skills[B].cited], [1, 0]);
+  assert.strictEqual(x.readToCited, 1 / 2);
+});
+
+test('no transcript means read unknown: read is null, and the offer is left out of both rates and of never-read', () => {
+  const r = measured([], { security: [A, B], developer: [A] }, [{ expert: 'developer', stage: 'review', reads: { [A]: 1 } }, { expert: 'security', stage: 'review', reads: null }]);
+  const x = rowOf(r, 'security');
+  assert.strictEqual(x.skills[A].read, null);
+  assert.strictEqual(x.skills[A].offered, 1);
+  assert.deepStrictEqual([x.offeredToRead, x.readToCited, x.neverRead], [null, null, []]);
+  assert.strictEqual(r.perSkill[A].read, 1, 'only the offer with a transcript is read');
+  assert.strictEqual(r.perSkill[A].offeredToRead, 1, 'the unlinked offer is not in the denominator');
+  const none = ex.attribution(measuredDir(), PLUGIN);
+  assert.strictEqual(rowOf(none, 'security').skills[A].read, null, 'with no scan at all, read is unknown');
+});
+
+function measuredDir() {
+  const { dir } = ready();
+  ex.prepare(dir, 'working', PLUGIN);
+  ex.record(dir, 'review', reviewResult({ skillsLoaded: { security: [A], developer: [] } }), { pluginRoot: PLUGIN });
+  return dir;
+}
+
+test('the skills offered to the implementer get a report row beside the experts', () => {
+  const dir = measuredDir();
+  const led = require(path.join(PLUGIN, 'experts', 'ledger.js'));
+  led.addRun(dir, 'build', { runId: 'wf_b', tokens: 10 }, { ok: true, green: true, skillsLoaded: [C] });
+  const r = ex.attribution(dir, PLUGIN, { reads: [{ expert: 'uw-implementer', stage: 'build', reads: { [C]: 3 } }] });
+  const impl = rowOf(r, 'uw-implementer');
+  assert.ok(impl, 'a row for the implementer');
+  assert.deepStrictEqual([impl.skills[C].offered, impl.skills[C].read], [1, 1], 'three Reads of the file are one read');
+  assert.ok(rowOf(r, 'security'), 'the experts keep their rows');
+});
+
+test('attribution on the command line with no transcripts reports read unknown, never 0', () => {
+  const dir = measuredDir();
+  const home = tmp('home');
+  const run = spawnSync(process.execPath, [CLI, 'attribution', '--cwd', dir], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude') } });
+  assert.strictEqual(run.status, 0, run.stderr);
+  const r = JSON.parse(run.stdout);
+  const x = rowOf(r, 'security');
+  assert.strictEqual(x.skills[A].offered, 1);
+  assert.strictEqual(x.skills[A].read, null);
+  assert.deepStrictEqual([x.offeredToRead, x.readToCited, x.neverRead], [null, null, []]);
+  assert.ok(!run.stdout.includes(os.homedir()), 'no path under the real home');
 });

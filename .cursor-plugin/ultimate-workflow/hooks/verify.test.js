@@ -126,21 +126,24 @@ function hook(dir, payload) {
   const r = spawnSync(process.execPath, [GATE], { input: JSON.stringify({ cwd: dir, ...payload }), encoding: 'utf8', env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on' } });
   return r.stdout ? JSON.parse(r.stdout) : null;
 }
-const commitReason = (dir) => {
+// All the hook says on a commit: the reason of a refusal, or the context of an allow.
+const commitSaid = (dir) => {
   const out = hook(dir, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git commit -m x' } });
-  return (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecisionReason) || '';
+  const own = (out && out.hookSpecificOutput) || {};
+  return own.permissionDecisionReason || own.additionalContext || '';
 };
+const TESTS_WARNING = /Commit check warning, Missing or old full test result/;
 
-test('end to end: related runs do not allow a commit; a full run does; an edit after it does not', () => {
+test('end to end: related runs leave the warning by hand; a full run ends it; an edit after it brings it back', () => {
   const dir = repo();
   edit(dir);
   run(dir);
-  assert.match(commitReason(dir), /Gate G7: no passing full test suite run/);
-  assert.match(commitReason(dir), /verify\.js" --full/);
+  assert.match(commitSaid(dir), /only the related tests ran/);
+  assert.match(commitSaid(dir), /verify\.js" --full/);
   run(dir, ['--full']);
-  assert.doesNotMatch(commitReason(dir), /Gate G7/);
+  assert.doesNotMatch(commitSaid(dir), TESTS_WARNING);
   edit(dir);
-  assert.match(commitReason(dir), /Gate G7: the changes have changed since/);
+  assert.match(commitSaid(dir), /the last passing full test run is old/);
 });
 
 test('end to end: the configured command typed directly is recorded as a full run; a narrowed one is not', () => {
@@ -150,14 +153,82 @@ test('end to end: the configured command typed directly is recorded as a full ru
   assert.equal(record(dir), null);
   hook(dir, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'node full.js' }, tool_response: { success: true } });
   assert.equal(record(dir).passed, true);
-  assert.doesNotMatch(commitReason(dir), /Gate G7/);
+  assert.doesNotMatch(commitSaid(dir), TESTS_WARNING);
 });
 
-test('a commit that changes only requirements.txt is not docs-only: it needs the full run', () => {
+test('a commit that changes only requirements.txt is not docs-only: it asks for the full run', () => {
   const dir = repo();
   fs.writeFileSync(path.join(dir, 'requirements.txt'), 'requests==2.0\n');
-  assert.match(commitReason(dir), /Gate G7/);
+  assert.match(commitSaid(dir), TESTS_WARNING);
   const docs = repo();
   fs.writeFileSync(path.join(docs, 'NOTES.md'), 'note\n');
-  assert.doesNotMatch(commitReason(docs), /Gate G7/);
+  assert.doesNotMatch(commitSaid(docs), TESTS_WARNING);
+});
+
+// A runner that prints a long node:test style report and exits with FAIL.
+const NOISY = `const n = 300; for (let i = 0; i < n; i++) { console.log('✔ case ' + i + ' (1ms)'); if (process.env.FAIL && i === 7) console.log('✖ case 7 failed: assertion error') } console.log('ℹ tests ' + n); console.log('ℹ pass ' + (process.env.FAIL ? n - 1 : n)); console.log('ℹ fail ' + (process.env.FAIL ? 1 : 0)); console.log('ℹ duration_ms 12'); process.exitCode = process.env.FAIL ? 1 : 0\n`;
+
+test('H6 a passing run prints the counts and the last lines, not the whole output; the log holds it all', () => {
+  for (const [name, args] of [['related', []], ['full', ['--full']]]) {
+    const dir = repo({ related: 'node noisy.js {files}', full: 'node noisy.js' });
+    fs.writeFileSync(path.join(dir, 'noisy.js'), NOISY);
+    edit(dir);
+    const r = run(dir, args);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.split('\n').length < 40, `${name}: ${r.stdout.split('\n').length} lines`);
+    assert.doesNotMatch(r.stdout, /case 2[0-8]\d/, name);
+    assert.match(r.stdout, /ℹ tests 300/, name);
+    assert.match(r.stdout, /ℹ pass 300/, name);
+    assert.match(r.stdout, /ℹ duration_ms 12/, name);
+    assert.match(r.stdout, /verify: (related|full) run passed/, name);
+    assert.match(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'verify.log'), 'utf8'), /case 150/, name);
+  }
+});
+
+test('H6 a passing run prints count lines that sit before the last 5 lines', () => {
+  const dir = repo({ related: 'node early.js {files}', full: 'node early.js' });
+  fs.writeFileSync(path.join(dir, 'early.js'), "console.log('ℹ tests 41'); console.log('ℹ pass 41'); console.log('ℹ fail 0'); for (let i = 0; i < 60; i++) console.log('trailing chatter ' + i)\n");
+  edit(dir);
+  const r = run(dir, []);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /verify: counts:\nℹ tests 41\nℹ pass 41\nℹ fail 0\nverify: last lines:/);
+  assert.doesNotMatch(r.stdout, /trailing chatter 3\b/);
+  assert.match(r.stdout, /trailing chatter 59/);
+});
+
+test('H6 a targeted passing run prints the short summary and the --json line stays last', () => {
+  const dir = repo();
+  fs.writeFileSync(path.join(dir, 'noisy.js'), NOISY);
+  fs.writeFileSync(path.join(dir, 'targeted.txt'), 'node noisy.js\n');
+  const r = run(dir, ['--targeted-file', 'targeted.txt', '--json']);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /case 2[0-8]\d/);
+  assert.match(r.stdout, /ℹ pass 300/);
+  assert.strictEqual(r.stdout.trim().split('\n').pop(), '{"ok":true}');
+});
+
+test('H6 a failing run keeps its failure lines and a long tail', () => {
+  const dir = repo({ related: 'node noisy.js {files}', full: 'node noisy.js' });
+  fs.writeFileSync(path.join(dir, 'noisy.js'), NOISY);
+  edit(dir);
+  const r = run(dir, [], { FAIL: '1' });
+  assert.notStrictEqual(r.status, 0);
+  assert.match(r.stdout, /verify: lines that look like failures:/);
+  assert.match(r.stdout, /✖ case 7 failed/);
+  assert.match(r.stdout, /case 299/);
+  assert.match(r.stdout, /case 250/, 'the failing tail is the last 80 lines');
+});
+
+test('in a folder of the unattended run, a change under full_suite_paths runs the related command; outside it, the full suite', () => {
+  const dir = repo({ extra: 'full_suite_paths: src/**' });
+  edit(dir);
+  const outside = run(dir, ['--plan', 'PLAN-x.md']);
+  assert.equal(outside.status, 0, outside.stderr);
+  assert.equal(ran(dir).mode, 'full');
+  fs.mkdirSync(path.join(dir, '.ultimate-workflow', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.ultimate-workflow', 'run', 'active.json'), JSON.stringify({ feature: 'x' }));
+  const inside = run(dir, ['--plan', 'PLAN-x.md']);
+  assert.equal(inside.status, 0, inside.stderr);
+  assert.equal(ran(dir).mode, 'related');
+  assert.match(inside.stdout, /verify: related because 1 changed file; src\/calc\.js matches full_suite_paths, and the run makes the full run after all the cards/);
 });

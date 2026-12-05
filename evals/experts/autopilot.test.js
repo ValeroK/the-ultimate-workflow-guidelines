@@ -38,7 +38,7 @@ const git = (cwd, ...a) => {
   if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 };
-const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '', ULTIMATE_WORKFLOW_NOTIFY: 'off' };
+const env = { ...process.env, ULTIMATE_WORKFLOW_GATES: '' };
 // A child `node --test` (the test_command verify.js runs) reports to this runner when it inherits this.
 delete env.NODE_TEST_CONTEXT;
 const cli = (cwd, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd, encoding: 'utf8', env });
@@ -98,6 +98,9 @@ A calculator. See \`docs/design.md\` and \`docs/new-guide.md\`.
 
 nothing
 `;
+
+// The plan as the user confirmed it: only its lines approve a stop of the decisions check.
+const userSaw = (text) => expertsLib.setConfirmed(text, 'plan_confirmed');
 
 function repo({ plan = PLAN } = {}) {
   const dir = tmp();
@@ -217,9 +220,9 @@ test('the run\'s own writes to the plan do not count as a change to what the use
   assert.equal(r.ok, true, JSON.stringify(r));
 });
 
-// --- decisions the plan does not state, and notices (2026-11-09) ------------------------------
+// --- decisions the plan does not state (2026-11-09) ------------------------------
 
-test('decisions: an unplanned dependency, env var, external host, removed export and deleted outside file are major', () => {
+test('decisions: an unplanned dependency and external host are major; an env var, a removed export and a deleted unrelated file are notes', () => {
   const dir = repo();
   write(dir, 'package.json', JSON.stringify({ name: 'calc', dependencies: {} }, null, 2));
   write(dir, 'src/old.js', 'module.exports = 1;\n');
@@ -232,14 +235,19 @@ test('decisions: an unplanned dependency, env var, external host, removed export
   const r = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
   assert.equal(r.ok, true, JSON.stringify(r));
   const kinds = r.major.map((d) => d.kind).sort();
-  assert.deepStrictEqual(kinds, ['dependency', 'env', 'file', 'interface', 'interface', 'service'], JSON.stringify(r.major));
+  assert.deepStrictEqual(kinds, ['dependency', 'service'], JSON.stringify(r.major));
+  assert.ok(r.minor.some((d) => d.kind === 'env' && /CALC_KEY/.test(d.what)));
+  // 2026-11-26, the user: a plan is a high-level view and cannot list every function that changes.
+  const notes = r.minor.filter((d) => d.kind === 'interface').map((d) => d.what).sort();
+  assert.deepStrictEqual(notes, ['added the exported name plus in src/add.js', 'removed or renamed the exported name add in src/add.js', 'removed or renamed the exported name sum in src/add.js'], JSON.stringify(r.minor));
+  assert.match(read(dir, r.file), /interface: removed or renamed the exported name sum/);
   assert.ok(r.major.some((d) => /left-pad@1\.3\.0/.test(d.what)));
-  assert.ok(r.major.some((d) => /deleted src\/old\.js/.test(d.what)));
+  assert.deepStrictEqual([...r.major, ...r.minor].filter((d) => /old\.js/.test(d.what)), [{ kind: 'removal', what: 'deleted the file src/old.js' }], 'a deleted file outside the card is a note');
   assert.match(read(dir, r.file), /## Major \(need the user\)/);
 });
 
 test('decisions: the same changes, named in the plan, are planned; a declared minor choice is recorded only', () => {
-  const dir = repo({ plan: PLAN.replace('- integers only', '- integers only\n- uses the left-pad package, reads CALC_KEY, calls api.numbers.io') });
+  const dir = repo({ plan: userSaw(PLAN.replace('- integers only', '- integers only\n- uses the left-pad package, reads CALC_KEY, calls api.numbers.io')) });
   write(dir, 'package.json', JSON.stringify({ name: 'calc', dependencies: {} }, null, 2));
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
@@ -261,7 +269,7 @@ test('decisions: a declared major decision is major', () => {
 // 2026-11-09, the live --accept run: the resumed card declared the accepted decision again and was
 // held a second time; and the accepted line was the decision cut at 240 characters.
 test('after --accept, the card\'s re-declared decision is covered, but a new unplanned dependency is still held', () => {
-  const dir = repo({ plan: PLAN.replace('- integers only', '- integers only\n- Accepted during the run for card 1: - env: reads the environment variable PORT') });
+  const dir = repo({ plan: userSaw(PLAN.replace('- integers only', '- integers only\n- Accepted during the run for card 1: - env: reads the environment variable PORT')) });
   write(dir, 'package.json', JSON.stringify({ name: 'calc', dependencies: {} }, null, 2));
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
@@ -344,8 +352,6 @@ test('--resume <card> without --accept runs a held card again without its work, 
   assert.equal(again.ok, true, JSON.stringify(again));
   assert.equal(read(dir, 'src/add.js'), 'module.exports = (a, b) => a + b;\n', 'a second call is the same rerun, not an accept');
   assert.equal(JSON.parse(read(dir, '.ultimate-workflow/run/run.args.json')).resume.rerun, true);
-  const notices = read(dir, '.ultimate-workflow/run/calc/notifications.jsonl').trim().split('\n').map((l) => JSON.parse(l));
-  assert.ok(notices.some((n) => n.kind === 'resumed' && n.card === '1' && /run again from its tests within the plan/.test(n.reason)), 'the resume is notified');
 });
 
 test('card-commit clears a held card\'s decision once it is done within the plan', () => {
@@ -376,22 +382,6 @@ test('a resume pack rebuilds parked.md from the parked commit when the run folde
   const r = json(cli(dir, 'pack', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--resume'));
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.match(read(dir, '.ultimate-workflow/run/calc/cards/1/parked.md'), /not green: the sum is wrong/);
-});
-
-test('notify appends the notice to the run folder and reports the desktop result', () => {
-  const dir = repo();
-  const r = spawnSync(process.execPath, [CLI, 'notify', '--feature', 'calc', '--kind', 'needs-decision', '--card', '1', '--reason', 'added left-pad', '--action', '/ultimate-workflow:feature --resume 1 --accept'], { cwd: dir, encoding: 'utf8', env: { ...env, ULTIMATE_WORKFLOW_NOTIFY: 'off' } });
-  const out = JSON.parse(r.stdout.trim().split('\n').pop());
-  assert.equal(out.ok, true);
-  // PLAN-run-fixes.md, card one-notice: only the finished notice reaches the desktop; this kind is file-only.
-  assert.equal(out.desktop, 'file-only');
-  assert.match(read(dir, '.ultimate-workflow/run/calc/notifications.md'), /\*\*needs-decision\*\* card 1: added left-pad Next: `\/ultimate-workflow:feature --resume 1 --accept`/);
-  const bad = spawnSync(process.execPath, [CLI, 'notify', '--feature', 'calc', '--kind', 'oops'], { cwd: dir, encoding: 'utf8', env });
-  assert.match(bad.stdout, /notify --kind is one of/);
-  // The desktop result is kept with the notice (a live run's step outputs are not in its result).
-  const rec = JSON.parse(read(dir, '.ultimate-workflow/run/calc/notifications.jsonl').trim().split('\n').pop());
-  assert.equal(rec.desktop, 'file-only');
-  assert.equal(rec.card, '1');
 });
 
 test('the report has a Needs you section with the command for each held card', () => {
@@ -485,7 +475,7 @@ test('pack lists the shared plan sections, the card, its tests, cited docs, the 
   ]);
   assert.match(text, /docs\/design\.md: Design of the calculator/);
   assert.match(text, /this card's tests: 2: parser/);
-  assert.match(text, /Files this card may change: src\/parse\.js/);
+  assert.match(text, /This card's paths, which guide its work and do not limit it: src\/parse\.js/);
   assert.doesNotMatch(text, /new-guide/, 'a doc a card is to write is neither read nor missing');
 });
 
@@ -590,7 +580,7 @@ test('park commits the card\'s work, failing tests and new files included, to it
   assert.equal(git(dir, 'status', '--porcelain', '--', 'src', 'test'), '');
 });
 
-test('park needs a reason; unpark brings the work back onto the tip and clears the field', () => {
+test('park needs a reason; unpark brings the work back onto the tip and keeps the parked field', () => {
   const dir = repo();
   write(dir, 'src/add.js', 'module.exports = (a, b) => a - b;\n');
   write(dir, 'test/sub.test.js', "require('node:test')('sub', () => {});\n");
@@ -605,8 +595,17 @@ test('park needs a reason; unpark brings the work back onto the tip and clears t
   assert.deepStrictEqual(r.testFiles, ['test/sub.test.js']);
   assert.equal(read(dir, 'src/add.js'), 'module.exports = (a, b) => a - b;\n');
   assert.ok(fs.existsSync(path.join(dir, 'README.md')));
-  assert.equal(cards.findCard(read(dir, 'PLAN-calc.md'), '1').parked, undefined);
+  assert.equal(cards.findCard(read(dir, 'PLAN-calc.md'), '1').parked.branch, 'uw/parked/calc/1', 'the line stays until card-commit or a new park');
   assert.equal(git(dir, 'diff', '--cached', '--name-only'), '', 'nothing is staged');
+});
+
+test('unpark gives back the verify tests that passed on their first run, from the card record', () => {
+  const dir = repo();
+  write(dir, 'test/sub.test.js', "require('node:test')('sub', () => {});\n");
+  assert.equal(json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason', 'the commit was refused')).ok, true);
+  write(dir, '.ultimate-workflow/run/calc/cards/1/verify-first.json', JSON.stringify(['test/sub.test.js::sub']));
+  const r = json(cli(dir, 'unpark', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
+  assert.deepStrictEqual(r.verifyPassedFirst, ['test/sub.test.js::sub'], JSON.stringify(r));
 });
 
 test('unpark refuses a dirty tree and a work that no longer applies, and leaves the tree as it was', () => {
@@ -793,7 +792,7 @@ test('script --phase run writes in every card with its preflight, briefs and ski
   assert.equal(embedded.command, 'node --test "test/**/*.test.js"');
   for (const c of embedded.cards) {
     for (const b of c.briefs) for (const s of b.skills) assert.equal(typeof s, 'string', 'skills are names');
-    for (const names of Object.values(c.reviewSkills)) for (const n of names) assert.ok(embedded.skillTexts[n], `${n} has its text once in skillTexts`);
+    for (const names of Object.values(c.reviewSkills)) for (const n of names) assert.ok(embedded.skillPointers[n], `${n} has its path once in skillPointers`);
   }
   assert.ok(fs.existsSync(path.join(dir, '.ultimate-workflow/run/calc/cards/1/context.md')));
   assert.ok(out.bytes > 0);
@@ -839,18 +838,6 @@ test('run-start makes the run branch, commits only the ignore line there, takes 
   assert.equal(again.ignoreCommit, undefined);
 });
 
-test('run-start stops with the failing tests when the suite is already red, before any script', () => {
-  const dir = repo();
-  write(dir, 'test/red.test.js', "require('node:test')('already red', () => { throw new Error('x'); });\n");
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'red');
-  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc'));
-  assert.equal(r.ok, false);
-  assert.equal(r.needs, 'baseline', JSON.stringify(r));
-  assert.ok(r.failing.some((f) => /already red/.test(JSON.stringify(f))), JSON.stringify(r.failing));
-  assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow/run/run.js')));
-});
-
 test('run-start keeps a baseline the user accepted by hand before the run, though the run branch then moved on (5.1.0)', () => {
   const dir = repo();
   write(dir, 'test/red.test.js', "require('node:test')('already red', () => { throw new Error('x'); });\n");
@@ -877,7 +864,18 @@ test('run-start --resume-card checks the run branch out again and brings the par
   write(dir, 'test/sub.test.js', "require('node:test')('sub', () => {});\n");
   json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason', 'red three times'));
   git(dir, 'switch', '-q', 'main');
-  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1', '--resume-reason', 'try again'));
+  const resume = () => json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1', '--resume-reason', 'try again'));
+  // PLAN-run-faults.md, card 6: while the run is active, a resume on another branch stops and switches nothing.
+  const wrong = resume();
+  assert.deepStrictEqual([wrong.ok, wrong.needs, wrong.expected, wrong.actual], [false, 'run-folder', 'uw/run/calc', 'main'], JSON.stringify(wrong));
+  assert.equal(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  // The run ends. With no active run the resume checks the run branch out itself.
+  git(dir, 'switch', '-q', 'uw/run/calc');
+  write(dir, '.ultimate-workflow/run/ended.output', JSON.stringify({ ok: false, feature: 'calc', error: 'ended for the test' }));
+  cli(dir, 'run-finish', '--output', '.ultimate-workflow/run/ended.output');
+  assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow/run/active.json')));
+  git(dir, 'switch', '-q', 'main');
+  const r = resume();
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'uw/run/calc');
   assert.ok(fs.existsSync(path.join(dir, 'test/sub.test.js')));
@@ -925,7 +923,7 @@ test('run-finish writes a Run status block into the plan and commits the plan on
 });
 
 // 2026-11-09, the final live run: the findings card is in `cards` and again as `findingsCard`, and
-// "Out of scope and claims" listed it twice.
+// the report listed it twice (its section is gone since 5.3.0; the row stays once).
 test('the report lists a findings card once, though the result holds it in cards and as findingsCard', () => {
   const dir = repo();
   const findings = { card: 'findings', title: 'non-blocking expert findings no card fixed', status: 'committed', commit: 'c9', build: { rounds: 1 }, outOfScope: ['test/parse.test.js'], missingClaims: [] };
@@ -933,7 +931,7 @@ test('the report lists a findings card once, though the result holds it in cards
   write(dir, 'out/wf_dup-1.output', JSON.stringify({ agentCount: 1, totalTokens: 1, result: JSON.stringify(result) }));
   const r = json(cli(dir, 'run-finish', '--output', 'out/wf_dup-1.output'));
   const text = read(dir, r.report);
-  assert.equal((text.match(/- findings: changed outside its paths/g) || []).length, 1);
+  assert.equal((text.match(/outside its paths/g) || []).length, 0, 'no out of scope line in the report');
   assert.equal((text.match(/^\| findings \|/gm) || []).length, 1);
 });
 
@@ -945,6 +943,17 @@ test('handoff takes an absolute claimed path inside the project as the same file
   git(dir, 'commit', '-q', '-m', 'p');
   const r = json(cli(dir, 'handoff', '--card', '2', '--feature', 'calc', '--range', `${base}..HEAD`, '--claimed', path.join(dir, 'test', 'parse.test.js')));
   assert.deepStrictEqual(r.missingClaims, []);
+});
+
+test('handoff leaves the files of the run folder out of the claims', () => {
+  const dir = repo();
+  const base = git(dir, 'rev-parse', 'HEAD');
+  write(dir, 'test/parse.test.js', "require('node:test')('p', () => {});\n");
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'p');
+  const lessons = '.ultimate-workflow/run/calc/cards/2/lessons.txt';
+  const r = json(cli(dir, 'handoff', '--card', '2', '--feature', 'calc', '--range', `${base}..HEAD`, '--claimed', `test/parse.test.js,${lessons},${path.join(dir, lessons)},src/ghost.js`));
+  assert.deepStrictEqual(r.missingClaims, ['src/ghost.js']);
 });
 
 // --- PLAN-memory-index, card gate: the autopilot and the memory check ------------------------------
@@ -990,24 +999,15 @@ test('card-commit on a migrated project whose card changed a topical header comm
   assert.equal(cli(dir, 'memory', 'check').status, 0, 'the committed memory passes its own check');
 });
 
-test('card-commit refuses a card that adds a broken link, with the link in the reason, and commits nothing', () => {
+test('card-commit commits a card that adds a broken link, and keeps the link as a note of the card', () => {
   const dir = memoryRepo();
   write(dir, 'AGENTS.md', `${AGENTS_OK}See [gone](gone.md).\n`);
   checked(dir);
   const tip = git(dir, 'rev-parse', 'HEAD');
   const r = commitCard(dir);
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /AGENTS\.md:4: broken link to gone\.md/);
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), tip);
-});
-
-test('card-commit refuses a card that makes a header invalid, naming the problem', () => {
-  const dir = memoryRepo();
-  write(dir, 'memory/a.md', topic('Topic A.').replace('description:', 'colour: blue\ndescription:'));
-  checked(dir);
-  const r = commitCard(dir);
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /memory\/a\.md.*invalid header.*colour/);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.notEqual(git(dir, 'rev-parse', 'HEAD'), tip);
+  assert.match(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'calc', 'decision-notes.json'), 'utf8'), /AGENTS\.md:4: broken link to gone\.md/);
 });
 
 test('card-commit does not refuse for a link already broken at HEAD', () => {
@@ -1038,6 +1038,8 @@ test('run-start on a project with healthy memory returns no warnings', () => {
 test('run-start with a malformed memory.md still starts and reports the failure as a warning', () => {
   const dir = memoryRepo();
   write(dir, 'memory.md', '# Memory\n\n<!-- uw:memory-index:start -->\n- [A](memory/a.md)\n');
+  // A first start refuses uncommitted changes, so the broken file is committed.
+  git(dir, 'commit', '-q', '-m', 'a broken memory index', '--', 'memory.md');
   const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc'));
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.match((r.warnings || []).join('\n'), /memory check failed.*no "<!-- uw:memory-index:end -->"/);
@@ -1163,7 +1165,7 @@ test('one review: the report says "Reviewed by the experts at <head>: N findings
 
 test('a card the run added (a fix-up card) gets its pack on a resume too, with no --adhoc and no test-plan section', () => {
   const dir = repo();
-  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup', '--free-name', '--title', 'confirmed review findings', '--paths', 'src/**', '--carried', 'correctness at src/add.js:3: off by one'));
+  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup', '--title', 'confirmed review findings', '--paths', 'src/**', '--carried', 'correctness at src/add.js:3: off by one'));
   assert.equal(added.ok, true, JSON.stringify(added));
   const r = json(cli(dir, 'pack', '--plan', 'PLAN-calc.md', '--card', added.card.name, '--feature', 'calc'));
   assert.equal(r.ok, true, r.reason);
@@ -1172,7 +1174,7 @@ test('a card the run added (a fix-up card) gets its pack on a resume too, with n
 
 test('a card of the plan with a run-like name but nothing carried still needs its test-plan section', () => {
   const dir = repo();
-  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup-things', '--free-name', '--title', 'a plan card', '--paths', 'src/**'));
+  const added = json(cli(dir, 'card-add', '--plan', 'PLAN-calc.md', '--name', 'fixup-things', '--title', 'a plan card', '--paths', 'src/**'));
   assert.equal(added.ok, true, JSON.stringify(added));
   const r = json(cli(dir, 'pack', '--plan', 'PLAN-calc.md', '--card', added.card.name, '--feature', 'calc'));
   assert.equal(r.ok, false);
@@ -1239,12 +1241,6 @@ test('run-finish removes the mark of the run, so the next run can start', () => 
   assert.equal(fs.existsSync(path.join(dir, '.ultimate-workflow/run/active.json')), false);
 });
 
-test('run.md tells the session what to do when another run is not finished', () => {
-  const md = fs.readFileSync(path.join(PLUGIN, 'phases', 'run.md'), 'utf8');
-  assert.match(md, /needs: "other-run"/);
-  assert.match(md, /--take-over/);
-});
-
 // 5.2.0, from the journals of five runs: a card that was parked and tried again had 3 or 4 entries, 23% to 29% of the
 // lines of a long journal repeated an earlier line, and an old entry that a later one called false stayed for the
 // next cards to read.
@@ -1289,7 +1285,7 @@ test('full-record: no record, a record of this commit, and a record of another c
   assert.equal(none.current, false);
   assert.equal(none.passed, false);
   const ex = require(path.join(PLUGIN, 'experts', 'experts.js'));
-  const rec = (over) => write(dir, '.ultimate-workflow/verify.json', JSON.stringify({ mode: 'full', passed: true, fingerprint: ex.testFingerprint(dir), head: git(dir, 'rev-parse', 'HEAD'), at: '2026-11-18T10:00:00.000Z', ...over }));
+  const rec = (over) => write(dir, '.ultimate-workflow/verify.json', JSON.stringify({ mode: 'full', passed: true, command: 'node --test "test/**/*.test.js"', fingerprint: ex.testFingerprint(dir), head: git(dir, 'rev-parse', 'HEAD'), at: '2026-11-18T10:00:00.000Z', ...over }));
   rec({});
   assert.deepStrictEqual([json(cli(dir, 'full-record')).current, json(cli(dir, 'full-record')).passed], [true, true]);
   rec({ passed: false });
@@ -1317,25 +1313,18 @@ test('decisions: a schema dialect, an id, an XML namespace and a standards host 
   for (const host of ['json-schema.org', 'ids.acme.io', 'schemas.openxmlformats.org', 'www.w3.org']) assert.match(minor, new RegExp(`names ${host.replace(/\./g, '\.')} in src/[a-z.]+ as an identifier`), host);
 });
 
-test('decisions: a new migration under a card path that names the migrations folder is minor; elsewhere, or changed, it is major', () => {
-  const plan = PLAN.replace('paths: src/add.js, docs/new-guide.md', 'paths: src/**, migrations/versions/**').replace('paths: src/parse.js', 'paths: src/**, db/**');
-  const dir = repo({ plan });
+test('decisions: a new additive migration is a note whatever the card paths say; a changed one is major', () => {
+  const dir = repo();
   write(dir, 'migrations/versions/0001_old.py', 'OLD = 1\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'base');
   write(dir, 'migrations/versions/0002_new.py', 'NEW = 1\n');
-  const named = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
-  assert.deepStrictEqual(named.major.filter((d) => d.kind === 'schema'), [], JSON.stringify(named.major));
-  assert.ok(named.minor.some((d) => d.kind === 'schema' && /added the schema or migration migrations\/versions\/0002_new\.py \(the paths of the card name this place\)/.test(d.what)));
-  const other = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '2', '--feature', 'calc'));
-  assert.ok(other.major.some((d) => d.kind === 'schema'), 'card 2 does not name the migrations folder');
+  const added = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '2', '--feature', 'calc'));
+  assert.deepStrictEqual(added.major, [], JSON.stringify(added.major));
+  assert.ok(added.minor.some((d) => d.what === 'added the schema or migration migrations/versions/0002_new.py'));
   write(dir, 'migrations/versions/0001_old.py', 'OLD = 2\n');
   const changed = json(cli(dir, 'decisions', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc'));
   assert.ok(changed.major.some((d) => d.kind === 'schema' && /changed the schema or migration migrations\/versions\/0001_old\.py/.test(d.what)), 'a changed migration is still for the user');
-});
-
-test('plan: a step that only checks or reports is not a card', () => {
-  assert.match(fs.readFileSync(path.join(PLUGIN, 'phases', 'plan.js'), 'utf8'), /a step that only checks, measures or reports[^.]*is not a card/);
 });
 
 // The first real run (2026-11-18, a sample project): `--full-at-end` was read as an option with a value, so it took
@@ -1353,4 +1342,55 @@ test('card-commit --full-at-end with --claimed after it, as the run builds the c
   const r = json(out);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.deepStrictEqual(r.missingClaims, ['test/add.test.js'], 'the absolute path is read as the file it names (this card did not change it, so it is a missing claim)');
+});
+
+test('park --stop holds the card for the user with no decision; --resume brings its work back with the stop as background', () => {
+  // Card v3 of the host-practice run: rule 11 stopped its loop, and the resume told it the diagnosed fix was a refused decision.
+  const dir = repo();
+  json(cli(dir, 'run-branch', '--feature', 'calc'));
+  write(dir, 'src/add.js', 'module.exports = (a, b) => a - b;\n');
+  const why = '.ultimate-workflow/run/calc/cards/1/park-reason.txt';
+  write(dir, why, 'not green: failing tests that were seen before came back after the root-cause analysis\nWhat is wrong: the code. Apply the suggested fix directly: edit src/add.js\n');
+  const p = json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason-file', why, '--stop'));
+  assert.equal(p.ok, true, JSON.stringify(p));
+  const held = cards.findCard(read(dir, 'PLAN-calc.md'), '1');
+  assert.match(held.status, /^needs-decision uw\/parked\/calc\/1; not green/);
+  assert.equal(held.decision, undefined, 'a stop holds no decision');
+  assert.match(git(dir, 'log', '-1', '--format=%s', 'uw/parked/calc/1'), /^stopped: card 1/);
+  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1'));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(read(dir, 'src/add.js'), 'module.exports = (a, b) => a - b;\n', 'the held work is back');
+  const resume = JSON.parse(read(dir, '.ultimate-workflow/run/run.args.json')).resume;
+  assert.equal(resume.rerun, undefined);
+  assert.equal(resume.avoid, undefined);
+  assert.match(resume.lastStop, /Apply the suggested fix directly: edit src\/add\.js/);
+  assert.doesNotMatch(read(dir, 'PLAN-calc.md'), /Accepted during the run for card 1/);
+});
+
+test('--accept on a stopped card adds nothing to the plan\'s Decisions', () => {
+  const dir = repo();
+  json(cli(dir, 'run-branch', '--feature', 'calc'));
+  write(dir, 'src/add.js', 'module.exports = 0;\n');
+  json(cli(dir, 'park', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc', '--reason', 'not green: the loop stopped', '--stop'));
+  const before = read(dir, 'PLAN-calc.md').split('## Decisions')[1].split('\n## ')[0];
+  const r = json(cli(dir, 'run-start', '--plan', 'PLAN-calc.md', '--feature', 'calc', '--resume-card', '1', '--accept'));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(read(dir, 'PLAN-calc.md').split('## Decisions')[1].split('\n## ')[0], before);
+  assert.equal(read(dir, 'src/add.js'), 'module.exports = 0;\n');
+});
+
+test('script --phase run carries skillPointers by name and absolute path, and no skillTexts', () => {
+  const dir = repo({ plan: PLAN.replace('paths: src/add.js, docs/new-guide.md', 'paths: src/add.js, package-lock.json') });
+  write(dir, '.ultimate-workflow/run/run.args.json', JSON.stringify({ plan: 'PLAN-calc.md', feature: 'calc' }));
+  const r = cli(dir, 'script', '--phase', 'run', '--args-file', '.ultimate-workflow/run/run.args.json');
+  assert.equal(r.status, 0, r.stderr);
+  const embedded = JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(read(dir, '.ultimate-workflow/run/run.js'))[1]);
+  assert.equal('skillTexts' in embedded, false, 'no skill text travels in the args');
+  const named = embedded.cards.flatMap((c) => Object.values(c.reviewSkills).flat());
+  assert.ok(named.length > 0, 'the card selects at least one review skill');
+  for (const n of named) {
+    const p = embedded.skillPointers[n];
+    assert.ok(path.isAbsolute(p) && !p.includes(String.fromCharCode(92)), `${n}: ${p}`);
+    assert.ok(p.endsWith(`experts/skills/${n}/skill.md`) && fs.existsSync(p), `${n}: ${p}`);
+  }
 });

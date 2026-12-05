@@ -27,5 +27,5 @@ For a new identity provider, token format, key hierarchy or secret store, the pl
 ## In this domain
 
 - **constraints** name the entry point, the sink or the check they bind.
-- **questions** are the user's decisions, such as accepting a risk or choosing an identity provider.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: accepting a risk or choosing an identity provider.
 - Do not ask for general hardening, compliance work or a rate limit the change does not need.

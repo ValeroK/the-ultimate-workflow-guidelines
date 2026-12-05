@@ -14,7 +14,6 @@ const experts = require(path.join(PLUGIN, 'experts', 'experts.js'));
 const stateLib = require(path.join(PLUGIN, 'hooks', 'lib', 'state.js'));
 const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
 const GATE = path.join(PLUGIN, 'hooks', 'gate.js');
-const read = (rel) => fs.readFileSync(path.join(PLUGIN, rel), 'utf8');
 
 const made = [];
 process.on('exit', () => {
@@ -56,8 +55,9 @@ test('V1 a volatile_paths file is left out of the changes and the fingerprint', 
   assert.notEqual(experts.fingerprint(dir), before, 'any other file still does');
 });
 
+// 5.3.0: the root test_times.json is volatile by default, so "not volatile" is said with the entry that turns that off.
 test('V1b without volatile_paths the same file counts, as before', () => {
-  const dir = repo();
+  const dir = repo(['volatile_paths: !test_times.json']);
   const before = experts.fingerprint(dir);
   fs.writeFileSync(path.join(dir, 'test_times.json'), '{"t": 5}\n');
   assert.notEqual(experts.fingerprint(dir), before);
@@ -74,13 +74,6 @@ test('V2 end to end: a test run that rewrites a volatile file does not stale the
     env: { ...process.env, ULTIMATE_WORKFLOW_GATES: 'on' },
   });
   assert.doesNotMatch(r.stdout || '', /Gate G7/);
-});
-
-test('V3 the experts command runs the full tests before the experts check', () => {
-  const cmd = read('commands/experts.md');
-  const tests = cmd.indexOf('verify.js" --full');
-  assert.ok(tests > 0, 'experts.md names verify.js --full');
-  assert.ok(tests < cmd.indexOf('commands/review.md'), 'and runs it before the review it follows');
 });
 
 // --- AC3: keywords from code only -------------------------------------------------------
@@ -118,24 +111,7 @@ test('V6 a plan with phase: done is skipped; all done means no feature stage', (
   assert.equal(stateLib.readState(dir).stage, 'none');
 });
 
-test('V7 /feature marks the plan done only after its commit lands; the template documents it', () => {
-  assert.match(read('commands/feature.md'), /after the commit has landed[^.]*`phase: done`/i);
-  assert.match(read('skills/the-ultimate-workflow-guidelines/references/plan-template.md'), /phase: done/);
-});
-
 // --- AC5, AC6 ---------------------------------------------------------------------------------
-
-test('V8 the build agents are told never to stage or commit', async () => {
-  const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
-  const { calls } = await loadWorkflow(path.join(PLUGIN, 'phases', 'build.js'))({ plan: 'PLAN-x.md', briefs: [] }, async (c) => {
-    if (c.label === 'write-tests') return { filesWritten: ['a.test.js'], testsFailAsExpected: true, testCommand: 'npm test', summary: 's' };
-    if (c.label.startsWith('attempt-')) return { green: true, filesChanged: ['a.js'], summary: 's' };
-    return null;
-  });
-  for (const label of ['write-tests', 'attempt-1']) {
-    assert.match(calls.find((c) => c.label === label).prompt, /Never stage or commit/, label);
-  }
-});
 
 const lockFile = (dir) => path.join(dir, '.ultimate-workflow', 'verify.lock');
 

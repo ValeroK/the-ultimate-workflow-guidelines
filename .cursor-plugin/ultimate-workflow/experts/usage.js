@@ -1,10 +1,9 @@
 'use strict';
 
-// What the work actually cost, from Claude Code's own transcripts (4.2.0).
+// What the work actually cost, from Claude Code's own transcripts.
 //
 // The ledger records the tokens a Workflow run reports, which cover the workflow's agents only and
-// not the context re-sent on every turn. On the-ceo that showed the experts as 85% of the tokens;
-// the transcripts showed them as 4%, with main conversations at 73%. This reads every transcript
+// not the context re-sent on every turn. This reads every transcript
 // (main conversations and the agents they started) and adds up each turn's usage: new input, cache
 // write, cache read (re-sent context, priced at about a tenth of new input) and output.
 //
@@ -12,7 +11,7 @@
 //
 // Default: this project's folder under ~/.claude/projects. --match reads every project folder
 // whose name contains the text (worktrees and employee desks have folders of their own). Both also
-// read the sessions of a parent folder whose recorded cwd is inside this project (4.7.0).
+// read the sessions of a parent folder whose recorded cwd is inside this project.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -38,10 +37,9 @@ function* walk(dir) {
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (x && (x.text || (typeof x.content === 'string' ? x.content : ''))) || '').join('') : '');
 
 /**
- * The task a workflow agent was given, without the host's frame. Claude Code 2.1.318 opens every
- * workflow agent's prompt with "[Workflow harness -- computed task] ... The computed task text
- * follows:" and indents the task by two spaces, so a pattern anchored at the start never matched and
- * plan readers and harvest readers were counted as other agents (4.7.0).
+ * The task a workflow agent was given, without the host's frame: the host opens every workflow agent's
+ * prompt with "[Workflow harness -- computed task] ... The computed task text follows:" and indents the
+ * task, so a pattern anchored at the start would not match.
  */
 function taskText(firstPrompt) {
   const t = String(firstPrompt || '');
@@ -51,7 +49,7 @@ function taskText(firstPrompt) {
 
 // What a role is when the prompt says nothing more specific: the agent type, from the
 // `<agent>.meta.json` the host writes beside a subagent transcript.
-const BY_TYPE = { 'uw-explorer': 'reader', 'uw-harvester': 'harvest-reader', 'uw-critic': 'critic', 'uw-implementer': 'implementer', 'uw-reviewer': 'reviewer' };
+const BY_TYPE = { 'uw-explorer': 'reader', 'uw-harvester': 'harvest-reader', 'uw-critic': 'critic', 'uw-implementer': 'implementer', 'uw-runner': 'runner', 'uw-reviewer': 'reviewer' };
 
 function role(firstPrompt, agentType = '') {
   const t = taskText(firstPrompt);
@@ -98,7 +96,7 @@ function firstCwd(text) {
 
 /** One row per transcript file. `root` is a project folder, or the projects folder with `match` or `projects: true`. */
 /**
- * `inside` (4.7.0, bug 2): the project root. A session started in a parent folder (the user opened
+ * `inside`: the project root. A session started in a parent folder (the user opened
  * Claude Code in ~/Projects and worked in ~/Projects/app) is stored under the parent's folder, whose
  * name does not contain the project's. Such a folder is read too, and a transcript from it is kept
  * when the `cwd` it records is the project root or below it. `exact`: the folder name must equal it.

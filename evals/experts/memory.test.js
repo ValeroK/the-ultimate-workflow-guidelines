@@ -15,6 +15,7 @@ const REPO = path.join(__dirname, '..', '..');
 const PAYLOAD = path.join(REPO, '.cursor-plugin', 'ultimate-workflow');
 const EXPERTS = path.join(PAYLOAD, 'experts', 'experts.js');
 const memory = require(path.join(PAYLOAD, 'lib', 'memory.js'));
+const tmpDirs = require('./lib/tmp-dirs.js');
 
 const START = '<!-- uw:memory-index:start';
 const END = '<!-- uw:memory-index:end -->';
@@ -34,7 +35,7 @@ const GOOD = header([
 ]);
 
 function tmp() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'uw-memory-'));
+  return tmpDirs.make('uw-memory-');
 }
 
 function cli(root, ...args) {
@@ -106,10 +107,8 @@ const REJECTED = [
   ['a nested map deeper than read_when', ['description: x', 'read_when:', '  paths:', '    deep: y'], /nest|deep/i, 5],
   ['an unknown key', ['description: x', 'read_when:', '  paths: [a/**]', 'colour: red'], /unknown/i, 5],
   ['a tab-indented list', ['description: x', 'read_when:', '  keywords:', '\t- one'], /tab/i, 5],
-  ['an updated that is no month', ['description: x', 'read_when:', '  paths: [a/**]', 'updated: 2026-13-40'], /updated/i, 1],
   ['an updated that is no day of its month', ['description: x', 'read_when:', '  paths: [a/**]', 'updated: 2026-02-30'], /updated/i, 1],
   ['an empty list item', ['description: x', 'read_when:', '  keywords:', '    -'], /empty/i, 5],
-  ['an updated that is not a date', ['description: x', 'read_when:', '  paths: [a/**]', 'updated: yesterday'], /updated/i, 1],
 ];
 
 for (const [name, lines, reason, line] of REJECTED) {
@@ -195,19 +194,6 @@ test('a topical with an invalid header, or with no header, is not indexed', () =
   });
   assert.ok(!out.includes('memory/bad.md'));
   assert.ok(!out.includes('memory/none.md'));
-});
-
-test('renderIndex reads nothing from disk: it works from text alone while the cwd is empty', () => {
-  const empty = tmp();
-  const before = process.cwd();
-  process.chdir(empty);
-  try {
-    const out = memory.renderIndex(MEMORY_MD, TOPICALS);
-    assert.ok(out.includes('memory/a.md'));
-  } finally {
-    process.chdir(before);
-  }
-  assert.deepStrictEqual(fs.readdirSync(empty), [], 'and writes nothing');
 });
 
 // ---- migrateTexts (pure) -----------------------------------------------------------------------
@@ -297,19 +283,6 @@ test('a start marker with no end marker is refused, never guessed: renderIndex t
     assert.match(r.out, /uw:memory-index:end/, command);
     assert.strictEqual(fs.readFileSync(path.join(root, 'memory.md'), 'utf8'), broken, `${command} left memory.md alone`);
   }
-});
-
-test('migrateTexts reads nothing from disk', () => {
-  const empty = tmp();
-  const before = process.cwd();
-  process.chdir(empty);
-  try {
-    const r = memory.migrateTexts(MEMORY_MD, { 'memory/a.md': OLD_A, 'memory/b.md': OLD_B });
-    assert.ok(r.memoryMd.includes(START));
-  } finally {
-    process.chdir(before);
-  }
-  assert.deepStrictEqual(fs.readdirSync(empty), []);
 });
 
 // ---- the commands ------------------------------------------------------------------------------

@@ -24,7 +24,7 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
 1. **A vetted reference per stage**, loaded only at that stage, that calibrates what to ask for, what to test and what to report.
 2. **A fixed output contract** per stage: plan input with checkable constraints (at most six), test cases with a stated outcome (at most eight), review findings with an evidence path and a defined "no findings" result.
 3. **Declared tools**: read, grep and glob by default. Anything beyond that is a decision recorded in `DECLARED_TOOLS` in `evals/experts/lib/contract.js`, where a reviewer sees it.
-4. **A description that says when it applies.** The model reads it, next to the other experts' descriptions, to decide whether to bring the expert in.
+4. **A description, and an `applies:` line, that say when it applies.** The model reads both, next to the other experts', to decide whether to bring the expert in.
 
 ## How the flow uses an expert
 
@@ -32,32 +32,31 @@ An expert is **not a persona**. "You are a senior security engineer" adds almost
  /plan      draft the plan
             ask (model): "which of these experts apply, and which of their offered
             skills does this draft need?"           <- both lists are found in code
-            each selected expert with a plan stage gets its chosen skills pasted in and
+            each selected expert with a plan stage gets its chosen skills listed as paths to read, and
             adds constraints, risks, questions
             the input is written into the plan under "Expert input"; you confirm the plan
- /tests     the plan's experts with a tests stage, plus any marked always: [tests]
-            (quality), add cases; each gets the skills code chose from the plan
-            you confirm the tests
+            of larger work
+ /tests     only the experts marked always: [tests] (quality) add cases; each gets
+            the skills code chose from the plan
+            code confirms the tests; you get only big questions
  /build     the implementer is told the Expert input is binding. Experts do not write code.
             every expert that declares a build stage gives the implementer a short standing
             brief, on every build, selected or not, plus the skills code chose from the plan.
             A brief whose build.md lists no `always` skill (devops) joins only when the plan
             selects one of its skills. It says how to write, never what to build.
- commit     with the gates on (the default, G6): no source edit until the plan records which
-            experts apply (experts: [] counts), and no commit until
+ commit     with the gates on (the default, G6): no commit until
             /ultimate-workflow:experts (or /review) has run:
-            ask again (model) against the real diff; the answer can only ADD experts
-            every selected expert with a review stage, plus quality whenever a test file
-            changed (review-when-skills), gets the skills code chose from the
-            diff and reviews it, also against what it required at planning time
+            code picks the experts from the changed files alone (each expert's
+            review-when); each gets the skills code chose from the diff and reviews
+            it, also against what it required at planning time
             evidence is recorded against a fingerprint of the changes; any later change
             makes it stale
-            a high-confidence finding stays OPEN until it is resolved: fixed (the next
-            review no longer reports it) or dismissed by the user, with their reason.
-            The commit gate refuses while one is open.
+            a blocking finding (high confidence and high severity) stays OPEN until it
+            is repaired (the next review no longer reports it) or dismissed by the user,
+            with their reason. The commit gate refuses while one is open.
 ```
 
-**Raised, then resolved.** A finding is high-confidence when the expert rates it so, and it counts as open when the skeptic confirmed it or never ruled on it. The agent must tell the user about each open finding and wait for a decision. It cannot dismiss one itself: the gate's message says so, and the dismissal (`experts.js resolve --id ... --reason ...`) keeps the reason it was given. That the agent obeys is a rule in the command, not something the gate can check; the gate can only check that a dismissal exists. Findings below high confidence are reported and do not block.
+**Raised, then resolved.** A finding blocks when it has high confidence and high severity (a missing or unknown value on one scale blocks too), and it counts as open when the skeptic confirmed it or never ruled on it. The agent repairs it without a question and asks only to leave it open. It cannot dismiss one itself: the gate's message says so, and the dismissal (`experts.js resolve --id ... --reason ...`) keeps the reason it was given. That the agent obeys is a rule in the command, not something the gate can check; the gate can only check that a dismissal exists. Other findings are reported and do not block.
 
 Everything that decides is code: what experts exist (the agents folder is scanned), that the answer only adds, that unknown names are dropped, that an expert ran (an evidence file exists), that the evidence matches the current changes. Everything that judges is a model.
 
@@ -65,9 +64,9 @@ An expert added at the commit check was never consulted at planning. It reviews,
 
 ## Shared skills
 
-A skill is knowledge an expert needs only when the change calls for it: a principles reference, a failure-handling checklist, a language's idioms, how to write a test. It is not an expert and is never selected on its own. It is also not the same thing as the payload's `skills/` folder: those are `SKILL.md` guideline skills the host loads by itself; these are `skill.md` files that code pastes into an expert's prompt.
+A skill is knowledge an expert needs only when the change calls for it: a principles reference, a failure-handling checklist, a language's idioms, how to write a test. It is not an expert and is never selected on its own. It is also not the same thing as the payload's `skills/` folder: those are `SKILL.md` guideline skills the host loads by itself; these are `skill.md` files that code lists in an expert's prompt.
 
-**Where.** `.cursor-plugin/ultimate-workflow/experts/skills/<name>/skill.md`, with a `NOTICE.md` beside it. The file is `skill.md`, not `SKILL.md`, so no host loads it on every turn. At most 16 KB. It opens with frontmatter that code reads and never pastes:
+**Where.** `.cursor-plugin/ultimate-workflow/experts/skills/<name>/skill.md`, with a `NOTICE.md` beside it. The file is `skill.md`, not `SKILL.md`, so no host loads it on every turn. At most 16 KB. It opens with frontmatter that code reads:
 
 ```
 ---
@@ -79,7 +78,7 @@ description: What the skill holds and when it applies. It is the plan-stage head
 **How an expert names a skill.** In one file, `experts/<name>/skills.md`, which only code reads: a `## <stage>` section per stage (`plan`, `tests`, `build`, `review`), one skill per line, in priority order:
 
 ```
-## review
+## build
 
 - go-craft (files: *.go, go.mod)
 - failure-handling (added: \bcatch\b|except)
@@ -90,11 +89,11 @@ No reference lists skills; the contract refuses one that does, so a selector has
 
 The part in parentheses is the selector: `files:` globs, `added:` a regular expression, or `always`. A glob without a `/` matches the file's base name at any depth (`*.tf`); one with a `/` matches the whole path from the repository root, with `*` inside one directory and `**/` across any number (`.github/workflows/*.yml`, `**/templates/*.yaml`). Join a `files:` and an `added:` part with `; ` to match when either does, as the architect does for AWS infrastructure: `(files: *.tf, template.yaml; added: AWS::|boto3)`. At plan a line is the skill's name alone: the model chooses by the skill's `description`.
 
-**Who chooses: code, not the expert.** In two smoke runs an expert told to "read the skill whose cue matches" opened none. So the choice is made before the agent runs and the text is pasted into its prompt:
+**Who chooses: code, not the expert.** In two smoke runs an expert told to "read the skill whose cue matches" opened none. So the choice is made before the agent runs and the prompt lists the path of each chosen skill for the expert to Read:
 
 | Stage | Chosen by | Matched against | Lane fields |
 |---|---|---|---|
-| review | `experts.js prepare` | the saved diff: changed file names and added lines (read with fixed `a/` `b/` prefixes, so any range and any git config work) | `skillsLoaded`, `skillsDropped` (kept in the evidence) |
+| review | `experts.js prepare` | the saved diff: changed file names and added lines (read with fixed `a/` `b/` prefixes, so any range and any git config work) | `skillsLoaded` (kept in the evidence) |
 | build | `experts.js brief --plan <plan>` | file names the plan mentions (in backticks, or with a slash) and the plan's text | `skillsLoaded` |
 | tests | `experts.js skills --stage tests --plan <plan>` | the same as build | `skillsLoaded` |
 | plan | a model: the call that chooses the experts must also name the skills the draft needs, from the list `experts.js skills --stage plan` prints | the draft, by the model | `skillsLoaded`, `skillReasons`, `ignoredSkills` |
@@ -134,8 +133,8 @@ Paths under `agents/`, `experts/` and `phases/` are relative to `.cursor-plugin/
 
 | # | File | What you do |
 |---|---|---|
-| 1 | `agents/uw-expert-<name>.md` | Create from the `agent` template. `<name>` is one lowercase word. Write the `description` so that a model can tell when the expert applies, and set `stages` to the stages it joins. Add `always: [tests]` only if the expert should join the tests stage whether or not it was selected (today only `quality`, because every test plan is about tests). Add `review-when-skills: [<skill>, ...]` only if the expert should join review whenever the diff selects one of those review skills, selected or not (today only `quality`, with `test-craft`: a changed test). Name only skills in the review section of its `skills.md`; `list` reports anything else as a problem. |
-| 2 | `experts/<name>/references/<stage>.md` | One file per stage you declared, from the `plan-reference`, `tests-reference` and `review-reference` templates. Replace every `FILL-IN:` note. Add further files for material only some work needs, and name each in the agent file with an "only if" condition. |
+| 1 | `agents/uw-expert-<name>.md` | Create from the `agent` template. `<name>` is one lowercase word. Write the `description` as one short line (the host lists it in every session), and the optional `applies:` key as the "Applies when / Not for" text; `experts.js list` joins the two for selection, so a model can tell when the expert applies. Set `stages` to the stages it joins. Add `always: [tests]` only if the expert adds cases at the tests stage (today only `quality`: no other expert joins that stage). With a review stage, add `review-when: <selector>` in the syntax of `skills.md` (`files:` globs, `!<glob>` to leave a file out, `added:` a regular expression, joined with `; `): the expert reviews every change whose files or added lines match, and the commit check asks for the same set. `list` reports a missing or invalid one as a problem. |
+| 2 | `experts/<name>/references/<stage>.md` | One file per stage you declared, from the `plan-reference` and `review-reference` templates, and the `tests-reference` template only for an expert with `always: [tests]`. Replace every `FILL-IN:` note. Add further files for material only some work needs, and name each in the agent file with an "only if" condition. |
 | 2b | `experts/<name>/references/build.md` | Optional. Only if the domain should shape the code as it is written, on every build, not only when the expert is chosen at plan time. If the brief is for some changes only (the DevOps brief is for infrastructure, pipelines and containers), list no `always` skill for it under `## build` in `experts/<name>/skills.md`: the brief then joins a build only when the plan selects one of its skills. A short brief from the `build-reference` template, at most 4 KB, written as "when this, do that" rules including when not to add structure. Add `build` to `stages`. Nothing else is edited. |
 | 3 | `evals/experts/examples/<name>.json` | From the `examples` template: at least three situations where the expert applies and three where it does not. |
 | 4 | `experts/<name>/NOTICE.md` | Only if any content is adapted from a third party: the licence text and a pointer to `references/CHANGES.md`. |
@@ -159,8 +158,10 @@ These blocks are machine-checked: the tests instantiate them. Placeholders are `
 ```text template:agent
 ---
 name: uw-expert-{{name}}
-description: {{Domain}} expert. Applies when FILL-IN: three to six concrete kinds of change or plan, named the way they appear in a diff or a request. Not for: FILL-IN (owner), FILL-IN (owner).
-stages: [plan, tests, review]
+description: {{Domain}} expert: FILL-IN, what it covers in one short line (the host lists it in every session).
+applies: Applies when FILL-IN: three to six concrete kinds of change or plan, named the way they appear in a diff or a request. Not for: FILL-IN (owner), FILL-IN (owner).
+stages: [plan, review]
+review-when: files: FILL-IN/**/*; added: FILL-IN
 tools: Read, Grep, Glob
 readonly: true
 ---
@@ -190,10 +191,10 @@ readonly: true
 1. `experts/protocol.md`, the rules every expert follows, if it is not already in your prompt.
 2. Your stage's reference:
    - At the **plan** stage: `experts/{{name}}/references/plan.md`.
-   - At the **tests** stage: `experts/{{name}}/references/tests.md`.
+   - At the **tests** stage (only with `always: [tests]`; keep this line only then): `experts/{{name}}/references/tests.md`.
    - At the **build** stage you are not run: `experts/{{name}}/references/build.md` is a brief the implementer gets while it writes.
    - At the **review** stage: `experts/{{name}}/references/review.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository. You have no shell: you cannot run anything, and you change nothing.
 ```
@@ -385,7 +386,7 @@ Claude Code takes bare tool names in `tools:`; it cannot restrict `WebFetch` to 
 
 - That the model recalls well enough *with the real repository in front of it and with more than one expert to choose between*. The check below had only the diff, and a single expert.
 - That experts taking part at plan and tests time improves the plan and the tests. Five experts exist and none of their plan or tests input has been measured; only review has (`evals/experts/results/README.md`).
-- That skills pasted at build, tests and plan change what gets written. Unmeasured; at review, on a saturated corpus, they caused no loss and showed no gain.
+- That skills given at build, tests and plan change what gets written. Unmeasured; at review, on a saturated corpus, they caused no loss and showed no gain.
 - That a commit gate stops a forgotten check. The gate predicates are unit-tested; whether a host fires the hook reliably is measured only for Claude Code, and only for edits, not yet for `Bash`.
 - That the plan-time expert input is read and honoured by the implementer. The workflow tells it to; nothing checks the result except the experts' own review.
 
@@ -393,7 +394,7 @@ Claude Code takes bare tool names in `tools:`; it cannot restrict `WebFetch` to 
 
 **Did the skills come into play? Two records answer it on every run, before any eval.**
 
-- **What was loaded.** Each stage's record (`.ultimate-workflow/experts/<stage>/<expert>.json`) keeps `skills`: the skills pasted into that expert's prompt at plan, tests and review. A skill not listed did not contribute to that run. The build stage reports `skillsLoaded` in its result and keeps no record.
+- **What was loaded.** Each stage's record (`.ultimate-workflow/experts/<stage>/<expert>.json`) keeps `skills`: the skills listed in that expert's prompt at plan, tests and review. A skill not listed did not contribute to that run. The build stage reports `skillsLoaded` in its result and keeps no record.
 - **Where each finding came from.** At review every expert finding carries `basis`: `skill:<name>` with `basisQuote` (the skill row's words, copied), `reference:<category>`, or `general` for the model's own knowledge. `record` checks a skill basis: the skill exists, it was loaded for that expert in that run, and the quote is in its text (case, markdown and source tags ignored). A failed check is kept on the finding as `basisCheck` and listed in `basisProblems`; it does not block the commit.
 - **The report.** `/ultimate-workflow:expert-attribution` (or `node experts/experts.js attribution`) gives, per expert: the skills loaded at each stage, the findings by basis, the findings each skill led to, the skills loaded and never cited, and every basis that failed its check.
 

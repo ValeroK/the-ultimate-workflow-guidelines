@@ -98,8 +98,3 @@ test('ledger-fixed 7: a review or an experts result never confirms a catch by a 
   L.addRun(dir, 'review', { runId: 'wf_1', tokens: 10 }, { ok: true, findings: [{ lens: 'test-coverage', ...B }], fixed: [fixedBy(B, 'test-coverage')], review: { fixed: [fixedBy(B, 'test-coverage')] } });
   assert.deepStrictEqual(list(dir).map((c) => c.status), ['open']);
 });
-
-test('ledger-fixed 8: value.md says that a catch a fix-up card corrected is confirmed, with the commit as its evidence', () => {
-  const md = fs.readFileSync(path.join(PLUGIN, 'commands', 'value.md'), 'utf8');
-  assert.match(md, /A finding that a fix-up card of the run corrected is counted as confirmed, with the commit of that card as its evidence/);
-});

@@ -3,6 +3,8 @@ name: uw-explorer
 description: Reads one slice of a codebase and reports what a feature would have to work with. Read-only, no shell. Used by the ultimate-workflow plan phase.
 tools: Read, Grep, Glob
 readonly: true
+model: haiku
+maxTurns: 40
 ---
 
 # Explorer

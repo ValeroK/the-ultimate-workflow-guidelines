@@ -28,5 +28,5 @@ For a partition key, a primary key type on a large table, or a secondary index t
 ## In this domain
 
 - **constraints** name the table, statement, index, key or setting they bind.
-- **questions** are the user's decisions: a maintenance window, a lock the plan cannot avoid, a one-way key design.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: a maintenance window, a lock the plan cannot avoid, a one-way key design.
 - Do not ask for normalisation, a new store, or tuning with no measured problem.

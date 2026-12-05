@@ -20,14 +20,14 @@ Understand → **plan** (confirm) → **test plan** (confirm) → **implement** 
 
 Entry point: `/ultimate-workflow:feature <request>` runs the whole loop at the right tier. Phase commands: `/ultimate-workflow:plan`, `:tests`, `:build`, `:review`, `:harvest`; `:experts` is the pre-commit expert check. Each runs in a fresh context and stops; only `build` writes. `/handoff` writes a session handoff document and is user-triggered only.
 
-Both confirmation points are real stops. The plan lives on disk as `PLAN-<feature>.md`, which survives a trimmed conversation in a way chat history does not. Favour concision over polish in it.
+A confirmation stop is real. Only larger work waits for the user to confirm the plan, only a big question goes to the user, and code confirms the tests. What else stops, warns or notes is in `.cursor-plugin/ultimate-workflow/memory/holds.md`. The plan lives on disk as `PLAN-<feature>.md`, which survives a trimmed conversation in a way chat history does not. Favour concision over polish in it.
 
 ## When to skip
 
 Three tiers, chosen by `/ultimate-workflow:feature` (or by you when running phases by hand):
 
 - **Skip** -- typos and formatting, single-line fixes with an obvious cause, pure-doc edits, trivial renames with no behavioural change. Just make the change.
-- **Light** -- a small, clear change of a few files with no new module, contract, schema or external service: plan without experts, tests, build, experts check.
+- **Light** -- a small, clear change of a few files with no new module, contract, schema or external service: plan without experts, tests, build, experts check; with a `## Cards` section, on Claude Code only, the unattended run of the Full tier instead.
 - **Full** -- everything else, and any PRD or new project: plan with experts, tests, build per card, review, experts check, harvest. A PRD runs the bootstrap first, then the full tier once per roadmap milestone.
 
 When in doubt, take the bigger tier.
@@ -38,7 +38,9 @@ Equally, do not bog down on a trivial reversible decision: decide, flag it, move
 
 | Read when | File |
 |---|---|
+| Adding, changing or removing a check that stops, warns or notes: gates, the unattended run, a phase or a command | `.cursor-plugin/ultimate-workflow/memory/holds.md` |
 | Deciding what belongs in always-on context; editing this file, `memory.md`, `SKILL.md`, or `rules/*.mdc` | `.cursor-plugin/ultimate-workflow/memory/context-boundary.md` |
+| Adding or changing a stop, a warning, a note or a question; a card is held or parked | `.cursor-plugin/ultimate-workflow/memory/holds.md` |
 | Touching `hooks/**`, adapters, the commit check, `status.js`; a gate is not firing; adding a host | `.cursor-plugin/ultimate-workflow/memory/hooks-and-gates.md` |
 | Touching `phases/*.js` or `agents/uw-*.md`; adding a phase; `parallel()` returned nothing | `.cursor-plugin/ultimate-workflow/memory/workflows-authoring.md` |
 | Building a new expert or its skills end to end (scope, sources, research, compare, skills, verify, measure) | `docs/expert-playbook.md` |
@@ -57,6 +59,7 @@ Plugin `memory.md` is the full index inside the payload. Read it at the start of
 ## Hard constraints
 
 - **No `package.json`, no build step, no dependency.** The one-command, no-install path across five host apps and three operating systems is the criterion that decided this architecture — it is why the Python plus LangGraph plus MCP design in `PRD-graph-orchestration.md` section 7 was rejected. Tests use `node:test` and `node:assert` from the standard library for exactly this reason.
+- **Simple, on the host's defaults (the user, 2026-12-01).** Use the host's own way first: plan mode and its dialog, hooks, worktrees. A new stop, question, file, command or fallback needs a fault seen in a real run and the user's yes. Prefer a change that removes more than it adds. A test checks behaviour against recorded host data (`evals/host/`) or a real run's files, not invented input or wording.
 - **No emojis in code.** They break Windows terminals and corrupt pipelines. Prose and docs are fine.
 - **Verify with `node --test ".cursor-plugin/ultimate-workflow/hooks/**/*.test.js" "evals/**/*.test.js" mirrors.test.js`.** Quoted, so Node expands the globs rather than the shell. `mirrors.test.js` sits at the repo root and neither glob reaches it, so the shorter form skips the mirror-drift check entirely and goes green locally while CI goes red.
 

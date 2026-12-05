@@ -53,9 +53,17 @@ function parsePaths(value) {
 /** Test code: the gates' rule plus pytest's `test_*.py`, which carries no `.test.` and may sit outside tests/. */
 const isTest = (p) => isTestPath(p) || /(^|\/)test_[^/]+\.py$/.test(p);
 
-const posix = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
-/** One argument for a shell command line, double-quoted (works on sh and cmd.exe). */
-const quote = (p) => `"${posix(p).replace(/"/g, '\\"')}"`;
+/**
+ * A name with forward slashes. A backslash is a separator on Windows only: on another `platform` it is part of the
+ * name. With no `platform` it is read as a separator.
+ */
+const posix = (p, platform = 'win32') => (platform === 'win32' ? String(p).replace(/\\/g, '/') : String(p)).replace(/^\.\//, '');
+/**
+ * One argument for a shell command line, double-quoted (works on sh and cmd.exe). A file name is text from the tree, so
+ * in a POSIX shell the characters it still reads between double quotes are escaped: `$(...)` and backticks would run.
+ * cmd.exe reads neither, and would keep the added backslashes.
+ */
+const quote = (p, posixShell) => `"${p.replace(posixShell ? /[\\"$`]/g : /"/g, '\\$&')}"`;
 
 /**
  * The language of a file, by its extension, and the language a test command runs, by its runner (5.1.0).
@@ -91,11 +99,17 @@ const runnerLanguage = (command) => (RUNNERS.find(([, re]) => re.test(command)) 
  * @param {string[]} input.changed     files changed since the last commit, untracked included
  * @param {string[]} [input.relatedTests] test files that use a changed file (found by the caller)
  * @param {object} input.data          the plan's front matter
+ * @param {string} [input.platform]    the platform the command runs on (`process.platform`)
+ * @param {boolean} [input.inRun]      a folder of the unattended run, which makes one full run after all the cards:
+ *   there a broad change (many files, a config file, `full_suite_paths`) runs its related tests, not the full suite.
+ *   In the run of the host-practice plan on this plugin, card 1 changed every agent file, and each of its four test runs was a
+ *   full run of 3 minutes, on top of the run's own full run at the end.
  * @returns {{mode: 'none'|'related'|'full', reason: string, command: string, files: string[], tests: string[]}}
  */
-function select({ changed = [], relatedTests = [], data = {} } = {}) {
+function select({ changed = [], relatedTests = [], data = {}, platform, inRun = false } = {}) {
   const full = data.test_command ? String(data.test_command).trim() : '';
-  const all = [...new Set(changed.map(posix))];
+  const named = (p) => posix(p, platform);
+  const all = [...new Set(changed.map(named))];
   const files = all.filter((f) => !isDocPath(f));
   const asFull = (reason) => ({ mode: 'full', reason, command: full, files, tests: [] });
 
@@ -107,11 +121,14 @@ function select({ changed = [], relatedTests = [], data = {} } = {}) {
   if (!template) return asFull('no test_related_command is set in the plan');
   if (!/\{files\}|\{tests\}/.test(template)) return asFull('test_related_command has neither {files} nor {tests}, so it cannot be narrowed');
 
-  if (files.length > MAX_RELATED_FILES) return asFull(`${files.length} files changed (more than ${MAX_RELATED_FILES})`);
-  if (config) return asFull(`${config} changed, which can affect every test`);
   const extra = parsePaths(data.full_suite_paths);
   const listed = files.find((f) => extra.some((re) => re.test(f)));
-  if (listed) return asFull(`${listed} matches full_suite_paths`);
+  const broad =
+    files.length > MAX_RELATED_FILES ? `${files.length} files changed (more than ${MAX_RELATED_FILES})`
+    : config ? `${config} changed, which can affect every test`
+    : listed ? `${listed} matches full_suite_paths`
+    : '';
+  if (broad && !inRun) return asFull(broad);
 
   // Known runner: only tests in its language, changed ones included. Runner not known: a changed test stays,
   // and a related test must be in the language of a changed source file.
@@ -119,12 +136,17 @@ function select({ changed = [], relatedTests = [], data = {} } = {}) {
   const sourceLanguages = new Set(files.filter((f) => !isTest(f)).map(languageOf).filter(Boolean));
   const runnable = (f) => !runs || !languageOf(f) || languageOf(f) === runs;
   const sameLanguage = (f) => Boolean(runs) || !languageOf(f) || sourceLanguages.size === 0 || sourceLanguages.has(languageOf(f));
-  const tests = [...new Set([...files.filter(isTest).filter(runnable), ...relatedTests.map(posix).filter(runnable).filter(sameLanguage)])].sort();
+  const tests = [...new Set([...files.filter(isTest).filter(runnable), ...relatedTests.map(named).filter(runnable).filter(sameLanguage)])].sort();
   if (/\{tests\}/.test(template) && tests.length === 0) return asFull('no test file uses the changed files');
 
-  const command = template.replace(/\{files\}/g, files.map(quote).join(' ')).replace(/\{tests\}/g, tests.map(quote).join(' '));
+  // On Windows the command runs in cmd.exe, unless the plan names a shell or the command starts one (verify.js shellFor).
+  const posixShell = (platform || process.platform) !== 'win32' || Boolean(data.test_shell) || /^\s*(bash|sh)(\.exe)?\s+-c\s/.test(template);
+  const list = (names) => names.map((n) => quote(n, posixShell)).join(' ');
+  // A function, so that `$'` or `$&` in a name is not read as a replacement pattern.
+  const command = template.replace(/\{files\}/g, () => list(files)).replace(/\{tests\}/g, () => list(tests));
   const what = /\{tests\}/.test(template) ? `${tests.length} test file${tests.length === 1 ? '' : 's'}` : `${files.length} changed file${files.length === 1 ? '' : 's'}`;
-  return { mode: 'related', reason: `${what}, no config or setup changed`, command, files, tests };
+  const why = broad ? `${what}; ${broad}, and the run makes the full run after all the cards` : `${what}, no config or setup changed`;
+  return { mode: 'related', reason: why, command, files, tests };
 }
 
 module.exports = { select, parsePaths, isTest, ALWAYS_FULL, MAX_RELATED_FILES };

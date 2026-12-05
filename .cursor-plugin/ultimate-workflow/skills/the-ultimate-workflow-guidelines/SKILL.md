@@ -94,11 +94,13 @@ These rules are for the text you write to the user. They do not change code, com
 
 **Plan first. Anchor in existing design. Confirm. Test-first. Confirm. Implement. Consult on blockers. Update project docs. Hand off.**
 
+The steps below are the loop by hand. With the phase commands, only larger work waits for the user to confirm the plan, only a big question goes to the user, and code confirms the tests.
+
 The Workflow *operationalizes* the Principles — each step cites the principle it applies instead of restating it.
 
-**Entry point:** for any feature request or PRD, run `/ultimate-workflow:feature <what you want>`. It picks the tier (see [*How much of the workflow*](#how-much-of-the-workflow-skip-light-or-full)), runs the phase commands in order, and stops only at the two confirmations, a blocking finding or a real failure. The phase commands stay available one at a time.
+**Entry point:** for any feature request or PRD, run `/ultimate-workflow:feature <what you want>`. It picks the tier (see [*How much of the workflow*](#how-much-of-the-workflow-skip-light-or-full)), runs the phase commands in order, and stops only where [`memory/holds.md`](../../memory/holds.md) says: the confirmation of the plan of larger work, a big question, a blocking finding or a real failure. Code confirms the tests, and light work does not wait. The phase commands stay available one at a time.
 
-**Tokens.** Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project. Test runs through `node hooks/verify.js` print a summary and the failures; the whole output is in `.ultimate-workflow/verify.log`. Past 600k tokens of context a reminder suggests `/handoff` and a new session.
+**Tokens.** Run repeated test-and-fix loops and wide searches inside a helper agent (or a phase) and bring back only the result: a long main conversation re-sends its whole context on every call, which made main conversations 73% of the tokens on a real project. Test runs through `node hooks/verify.js` print a summary and the failures; the whole output is in `.ultimate-workflow/verify.log`.
 
 ### How to stop and ask
 
@@ -173,7 +175,7 @@ For any non-trivial task, follow this loop:
    - If the feature closed a milestone in `ROADMAP.md`, mark it done.
    - If frameworks or conventions shifted, update `AGENTS.md`'s architecture or best-practices sections.
    - If you hit a repeating issue during the feature (see `## Gotchas` threshold below), append a short entry to `AGENTS.md`'s `## Gotchas` section.
-   - If the feature surfaced **longer-form** explanatory learning (architectural mental model, key decision + rationale, runbook), create or update `memory/<topic>.md` and add a pointer to `memory.md` if it's a new topic. One-liners still go to `## Gotchas`. Before deleting the per-feature `PLAN-<feature>.md`, scan it for durable learnings worth migrating. See *Memory* and *Gotchas vs Memory* below.
+   - If the feature surfaced **longer-form** explanatory learning (architectural mental model, key decision + rationale, runbook), create or update `memory/<topic>.md` and add a pointer to `memory.md` if it's a new topic. One-liners still go to `## Gotchas`. Before deleting the per-feature `PLAN-<feature>.md`, scan it for durable learnings worth migrating. See `references/memory-protocol.md`.
    - **Why:** the durable learning from a session has to land somewhere durable, or the next session re-derives it.
 
 7. **Hand off at end of session.** When the session ends with work still in flight — context about to compact, a machine switch, another agent picking up — run `/handoff` (ships with this plugin as `commands/handoff.md`). It writes `HANDOFF-<topic>.md`: purpose and background, tools and how to run them, policies and schemas, suggested skills, current state, open issues, and candidate next steps — referencing `PLAN-<feature>.md`, `progress.md`, commits, and PRs by path instead of restating them, with secrets and PII redacted. Pass what the next session should focus on as an argument to scope it. Where the command isn't installed (single-skill installs), write the same document by hand in that shape.
@@ -182,18 +184,18 @@ For any non-trivial task, follow this loop:
 
 ### Domain experts
 
-Where `agents/uw-expert-*.md` exist (architect, softarch, developer, devops, quality, security ship with this plugin), the phase commands bring them in: at plan a model asks which apply and each chosen one adds constraints, at tests they add cases (quality always does), at build their standing briefs shape how code is written (the devops brief only when the plan names infrastructure, pipeline or container files), and before a commit they review the diff. The plan records the decision on its `experts:` line; `experts: []` is a decision too. Shared skills from `experts/skills/` are pasted into an expert's prompt by code. On a host without the phase scripts, invoke `uw-expert-<name>` yourself at the stages its `stages` line names, and read the skills its `experts/<name>/skills.md` lists for that stage. How it works: `commands/plan.md`, `commands/review.md`, `commands/experts.md`.
+Where `agents/uw-expert-*.md` exist (nine ship with this plugin: architect, softarch, developer, devops, quality, security, frontend, genai, data), the phase commands bring them in: at plan a model asks which apply and each chosen one adds constraints, at tests the quality expert adds cases, at build their standing briefs shape how code is written (the devops brief only when the plan names infrastructure, pipeline or container files), and before a commit they review the diff. Code picks the reviewers from the changed files alone, by each expert's `review-when`. Shared skills from `experts/skills/` are pasted into an expert's prompt by code. On a host without the phase scripts, invoke `uw-expert-<name>` yourself at the stages its `stages` line names, and read its skills the one way: `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" skills --stage plan` (at tests `--stage tests --plan <plan file>`) prints them; at build and review `experts.js brief` and `prepare` choose them. How it works: `commands/plan.md`, `commands/review.md`, `commands/experts.md`.
 
 ### The commit check: one blocking check, on by default
 
-The phase commands make ordering structural -- a phase you have not started cannot be skipped. Under them is one backstop for work done outside the phases, or when an agent drifts off them: since 5.0.0 exactly one thing refuses, **`git commit`**. No hook refuses an edit, no hook stops a turn from ending, and no hook writes the plan file. It is **on by default**; set `ULTIMATE_WORKFLOW_GATES=off` (or `0`, `false`, `no`) to turn it off.
+The phase commands make ordering structural -- a phase you have not started cannot be skipped. Under them is one backstop for work done outside the phases, or when an agent drifts off them: since 5.0.0 exactly one thing refuses, **`git commit`**. No hook refuses an edit, no hook stops a turn from ending, and no hook writes the plan file, except that on Claude Code the hook of the plan dialog confirms the plan on your own answer. It is **on by default**; set `ULTIMATE_WORKFLOW_GATES=off` (or `0`, `false`, `no`) to turn it off.
 
-With a `PLAN-<feature>.md` open, a commit that changes source is refused until all four of these hold. The refusal lists every missing one, each with the command that fixes it:
+With a `PLAN-<feature>.md` open, a commit by hand that changes source is refused only for these two. The refusal lists each missing one with the command that fixes it:
 
-- The plan and the test plan are confirmed through the confirm step, and the plan text is unchanged since.
-- A full test run passed on exactly these changes (`verify.js --full`, or the plan's `test_command` typed whole). While iterating, the tests related to the change are enough; the full suite runs once at the end of a build and before a commit.
-- The domain experts the plan names reviewed exactly these changes (`/ultimate-workflow:experts`), with no high-confidence finding left open.
-- The memory files are not newly broken by this commit.
+- **Confirmation.** The tests are confirmed through the confirm step. Larger work also needs the user's confirmation of the plan (`tier: light` needs none). A new confirmation is asked only when the goals, the needs or a command that a run executes changed, or a new big question is open. A plan with no record of what the user confirmed asks again when it changed.
+- **Experts.** The domain experts the plan names reviewed exactly these changes (`/ultimate-workflow:review`, or `/ultimate-workflow:experts` after a later change), with no blocking finding open. Only a finding with high confidence and high severity blocks. Repair it without a question; ask only to leave it open.
+
+Two things only warn by hand: a missing, old or failed full test run, and a memory problem. One check decides whether a full run covers the changes: it counts only a passing run of the plan's test command, and of its check command when it has one, on the same tree. Only when the user explicitly tells you to override it, run `node "${CLAUDE_PLUGIN_ROOT}/hooks/verify.js" --override --reason "<the user's words>"`: the commit check then says "overridden". It is for commits by hand only: it refuses while a run is active, and a run never counts it. Never run it on your own. While iterating, the tests related to the change are enough; the full suite (`verify.js --full`) runs at the end of a build and in the experts check. Tests that failed before the work are recorded and shown. A commit of the unattended run still needs passing tests.
 
 Every commit ends in one printed outcome: **checked**; **exempt**, with the reason (documentation only, nothing to commit, no plan is open, several plans are open and none is chosen); or **could not check** (a git error). By hand the last two let the commit through and say so.
 
@@ -203,78 +205,10 @@ Nothing is checked in a repository with neither `PRD.md` nor `PLAN-*.md`, so ski
 
 The check refuses on **Claude Code only**. Cursor ignores a refusal from a hook for a write, and the Codex and Gemini hook contracts have never been exercised, so those hosts run the workflow above as prose, with the confirmation steps observed rather than enforced. There the same check is asked by `experts.js check` and by the unattended run.
 
-### `## Gotchas` in `AGENTS.md` — capturing repeating issues
+### Gotchas and memory
 
-`AGENTS.md` is auto-loaded every turn. Its `## Gotchas` section is where empirical, discovered-the-hard-way project knowledge lives — the cousin of the "best practices" section, but for things nobody planned.
-
-**Write an entry when at least one is true:**
-- You hit the same issue twice (same or across sessions).
-- The user corrected you on the same thing more than once.
-- Debugging took >10 minutes and the fix is non-obvious from reading the code.
-
-One-off typos or things the next reader would catch instantly: **don't log.** Noise has a cost.
-
-**Format:** one or two sentences per entry. Lead with the actionable rule, then the *why*. An optional `(Discovered YYYY-MM-DD, hit Nx)` trailer helps future readers know when to retire the entry.
-
-**Prune:** if a gotcha stops being true (after a refactor, framework change, or convention shift), delete it. This section should be alive, not a graveyard.
-
-### Memory: slim index + lazy topical files
-
-`AGENTS.md`'s `## Gotchas` catches **defensive warnings** ("beware X", "don't do Y"). Memory catches **explanatory knowledge** ("here's how X works", "here's why we picked Y"). Different purposes — see *Gotchas vs Memory* below for the full distinction.
-
-Topicals live at the repo root as a slim **`memory.md`** index plus per-topic files under **`memory/`**. Template: [`references/memory-template.md`](references/memory-template.md).
-
-**`memory.md` shape:** one-line pointer per topical, each with a **Read when** cue (concrete keywords + file globs). Example entry:
-
-> `- [memory/auth.md](memory/auth.md) — Auth flow + token lifecycle. **Read when** login, sessions, JWT, OAuth, or /auth/* files.`
-
-The cue is what the model uses to decide whether to fetch the topical. Concrete keywords beat vague phrases. Each topical starts with a small header (`description`, `read_when.paths`, `read_when.keywords`, `updated`), and the list in `memory.md` is generated from those headers between `uw:memory-index` markers: run `node experts/experts.js memory index` (and `memory check`), never edit between the markers. Details: [`references/memory-protocol.md`](references/memory-protocol.md).
-
-**Read protocol** at the start of any non-trivial task:
-
-1. Read `memory.md` if it exists (cheap — it's slim by design).
-2. For each entry whose **Read when** cue matches the current task, read `memory/<topic>.md` *before drafting the plan*.
-3. Topical content feeds the plan's existing-design review and deviation justification — often the rationale lives there.
-
-**Write protocol — Gotcha or Memory?** Use the decision test in *Gotchas vs Memory* below. Threshold for a new `memory/<topic>.md` (all three required):
-
-1. The lesson is **explanatory** (passes the "Here's how / Here's why" test).
-2. It will affect **future feature work** in this area, not a one-time observation.
-3. The understanding **isn't obvious from reading the code** — there's rationale, history, or system shape the source doesn't reveal.
-
-A small explanatory lesson belongs in an existing topical's *Key decisions* section. A short defensive footgun belongs in `## Gotchas`.
-
-**Soft caps:** `memory.md` ≤50 entries (~80 lines); `memory/<topic>.md` ≤2 pages (~150 lines). Past either, split.
-
-**Prune:** delete topicals invalidated by refactors / framework changes / convention shifts. `memory/` is alive, not a graveyard.
-
-**Graceful degradation for Gotchas:** if `## Gotchas` ever outgrows its slot (~30 entries / 50 lines), migrate it to `memory/gotchas.md` and add a `gotchas` pointer to `memory.md`.
-
-### Gotchas vs Memory — the real distinction
-
-Length is a *consequence*, not the criterion. The two stores serve different **purposes** and have different **shapes**:
-
-| | **`## Gotchas` (in AGENTS.md)** | **`memory/<topic>.md`** |
-|---|---|---|
-| **Purpose** | Defensive warning | Explanatory knowledge |
-| **Voice** | "Beware…" / "Don't…" / "Note that…" | "Here's how…" / "Here's why…" |
-| **Posture** | Reactive — alerts to a footgun | Proactive — builds understanding |
-| **Always loaded?** | Yes — short, in `AGENTS.md` | No — Read on demand when topic relevant |
-
-**Decision test:**
-- Phrasable as *"Beware:"* / *"Don't…"* / *"Watch out for…"*? → **Gotcha** (`AGENTS.md` `## Gotchas`).
-- Phrasable as *"Here's how X works"* / *"Here's why we picked Y"* / *"To do Z, follow these steps"*? → **Memory** (`memory/<topic>.md`).
-
-**Examples:**
-
-| Lesson | Goes where |
-|---|---|
-| "Tests need a live Postgres — run `docker compose up -d db` first." | `## Gotchas` (defensive, one-line) |
-| "Imports use `@/` aliases, not relative paths." | `## Gotchas` (defensive footgun) |
-| "Auth flow: short-lived JWT + refresh in HTTPOnly cookie + library X for validation, picked over Z for latency reason W." | `memory/auth.md` (explanatory, multi-paragraph) |
-| "Schema decisions: UUID v7 for PKs because…; migrations forward-only because…" | `memory/db.md` (explanatory, multi-decision) |
-
-Length follows naturally from purpose: warnings are short ("don't do X"); explanations need room to breathe.
+Defensive warnings go in `## Gotchas` of `AGENTS.md`; explanatory knowledge goes in a slim `memory.md` index plus `memory/<topic>.md` files, read on demand when their **Read when** cue matches the task. Read `memory.md` before drafting a plan. The list in `memory.md` is a generated memory index (between `uw:memory-index` markers): run `node experts/experts.js memory index` and `memory check`, never edit between the markers.
+Thresholds, the decision test and the write and prune rules: [`references/memory-protocol.md`](references/memory-protocol.md).
 
 ### How much of the workflow: skip, light or full
 
@@ -283,6 +217,7 @@ Length follows naturally from purpose: warnings are short ("don't do X"); explan
 - **Small fix** (a typo, one clear bug, a small change in a few files): do it. Do not speak about a plan.
 - **Feature, or a change of requirements:** before you read code or build anything, ask the user one time if they want a plan. On yes, run `/ultimate-workflow:feature` with the request. On no, do the work and do not ask again for that request.
 - **New project:** offer `/ultimate-workflow:feature` with the PRD or the idea.
+- **Bug report** (a symptom of existing behaviour): Diagnose first. Find whether it happens, where and why, and record the diagnosis, before you plan or fix it. The plan writes this as `## Situation` `bugfix`, and its one test is a failing reproduction.
 
 An open `PLAN-*.md` in the project matters only when the request is about it. On Claude Code the session start hook says this one time in each session and names the open plans; nothing is added to a prompt.
 
@@ -291,7 +226,7 @@ An open `PLAN-*.md` in the project matters only when the request is about it. On
 | Tier | When | Flow |
 |---|---|---|
 | **Skip** | Typo or formatting; a single-line fix with an obvious cause; a pure-doc edit; a rename or move with no behaviour change | Make the change directly. |
-| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `experts: []`, tests (critics and quality still run), build, experts check |
-| **Full** | Real scope; a contract, schema, security or infrastructure change; work split into cards; a PRD or new project | plan with experts, tests, build per card, review, experts check, harvest |
+| **Light** | A small feature or fix: a few files, clear scope, no new module, contract, schema or external service | plan with `tier: light` and no experts (no wait for a confirmation), tests (critics and quality still run), build, experts check; a plan with cards goes to the unattended run of the Full tier (Claude Code only) |
+| **Full** | Real scope; a contract, schema, security or infrastructure change; a PRD or new project | plan with experts, tests, build per card, review, harvest |
 
 When unsure, choose the bigger tier. A PRD or a new project starts with `project-bootstrap-guidelines`, then runs the full tier once per roadmap milestone, never one plan for the whole PRD.

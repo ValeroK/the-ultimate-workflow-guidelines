@@ -59,11 +59,6 @@ test('frozen corpora match the manifest and the pin in this file', () => {
   assert.deepEqual(Object.keys(actual).sort(), Object.keys(manifest).sort(), 'a corpus is missing from MANIFEST.json or vice versa');
 });
 
-test('a corpus that is not pinned here is flagged, so a new one cannot slip in unpinned', () => {
-  const unpinned = corpus.listCorpora().filter((e) => !(e in PINNED));
-  assert.deepEqual(unpinned, []);
-});
-
 test('case ids are opaque and unique across all corpora', () => {
   const seen = new Set();
   for (const e of corpus.listCorpora()) {

@@ -1,0 +1,135 @@
+[
+  {
+    "type": "assistant",
+    "message": {
+      "model": "claude-sonnet-5-5",
+      "id": "msg_011ChbWQmmFcp6ETVCZyk7K8",
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_01XWKUwcJZr3XxWsW62yNKMM",
+          "name": "AskUserQuestion",
+          "input": {
+            "questions": [
+              {
+                "question": "Where should the unattended run work? It builds on a new branch uw/run/cart-total-qty. Nothing else was detected in this folder (no uncommitted files or other worktrees), but another editor or agent session would not be seen.",
+                "header": "Run folder",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "label": "This folder (Recommended)",
+                    "description": "Run on the new branch in this folder. Don't edit files or switch branches here until the run ends."
+                  },
+                  {
+                    "label": "A new folder",
+                    "description": "Run in a new worktree on the new branch, leaving this folder as it is. Use it if other work goes on here."
+                  }
+                ]
+              }
+            ]
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ],
+      "container": null,
+      "stop_reason": null,
+      "stop_sequence": null,
+      "stop_details": null,
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 720,
+        "cache_read_input_tokens": 67530,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 720
+        },
+        "output_tokens": 24,
+        "service_tier": "standard",
+        "inference_geo": "global",
+        "speed": "standard"
+      },
+      "input_transformations": [],
+      "diagnostics": null,
+      "context_management": null
+    },
+    "parent_tool_use_id": null,
+    "session_id": "<SESSION>",
+    "uuid": "b1992d4a-1180-405e-80c5-818e3780b0a6",
+    "timestamp": "2026-12-01T18:50:15.343Z",
+    "request_id": "req_011ChbWQmeKJNLmAPDFnXEga",
+    "wire_tool_inputs": {
+      "toolu_01XWKUwcJZr3XxWsW62yNKMM": {
+        "questions": [
+          {
+            "question": "Where should the unattended run work? It builds on a new branch uw/run/cart-total-qty. Nothing else was detected in this folder (no uncommitted files or other worktrees), but another editor or agent session would not be seen.",
+            "header": "Run folder",
+            "multiSelect": false,
+            "options": [
+              {
+                "label": "This folder (Recommended)",
+                "description": "Run on the new branch in this folder. Don't edit files or switch branches here until the run ends."
+              },
+              {
+                "label": "A new folder",
+                "description": "Run in a new worktree on the new branch, leaving this folder as it is. Use it if other work goes on here."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "user",
+    "message": {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "content": "Your questions have been answered: \"Where should the unattended run work? It builds on a new branch uw/run/cart-total-qty. Nothing else was detected in this folder (no uncommitted files or other worktrees), but another editor or agent session would not be seen.\"=\"This folder (Recommended)\". You can now continue with these answers in mind.",
+          "tool_use_id": "toolu_01XWKUwcJZr3XxWsW62yNKMM"
+        }
+      ]
+    },
+    "parent_tool_use_id": null,
+    "session_id": "<SESSION>",
+    "uuid": "5f4c9ba4-f342-40d3-9ade-74e0141ab007",
+    "timestamp": "2026-12-01T18:50:15.482Z",
+    "tool_use_result": {
+      "questions": [
+        {
+          "question": "Where should the unattended run work? It builds on a new branch uw/run/cart-total-qty. Nothing else was detected in this folder (no uncommitted files or other worktrees), but another editor or agent session would not be seen.",
+          "header": "Run folder",
+          "options": [
+            {
+              "label": "This folder (Recommended)",
+              "description": "Run on the new branch in this folder. Don't edit files or switch branches here until the run ends."
+            },
+            {
+              "label": "A new folder",
+              "description": "Run in a new worktree on the new branch, leaving this folder as it is. Use it if other work goes on here."
+            }
+          ],
+          "multiSelect": false
+        }
+      ],
+      "answers": {
+        "Where should the unattended run work? It builds on a new branch uw/run/cart-total-qty. Nothing else was detected in this folder (no uncommitted files or other worktrees), but another editor or agent session would not be seen.": "This folder (Recommended)"
+      }
+    },
+    "tool_result_meta": [
+      {
+        "id": "toolu_01XWKUwcJZr3XxWsW62yNKMM",
+        "permission_decision": {
+          "decision": "accept",
+          "source": "hook",
+          "reason_type": "hook"
+        }
+      }
+    ]
+  }
+]

@@ -43,7 +43,8 @@ You are one of several domain experts asked about the same change. Each owns a d
 ```markdown
 ---
 name: uw-expert-{{name}}
-description: {{Domain}} expert. Applies when FILL-IN: three to six concrete kinds of change or plan, named the way they appear in a diff or a request. Not for: FILL-IN (owner), FILL-IN (owner).
+description: {{Domain}} expert: FILL-IN, what it covers in one short line (the host lists it in every session).
+applies: Applies when FILL-IN: three to six concrete kinds of change or plan, named the way they appear in a diff or a request. Not for: FILL-IN (owner), FILL-IN (owner).
 stages: [plan, review]
 tools: Read, Grep, Glob, WebSearch, WebFetch
 readonly: true
@@ -78,7 +79,7 @@ readonly: true
 
 1. `experts/protocol.md`, if it is not already in your prompt.
 2. The reference for your stage: `experts/{{name}}/references/<stage>.md`.
-3. The skills the workflow pasted into your prompt. Do not open other skill files.
+3. The skills the workflow lists in your prompt. Read each listed file before you look for findings.
 
 You can read and search the repository and look facts up on the web. You cannot run anything or change anything.
 ```

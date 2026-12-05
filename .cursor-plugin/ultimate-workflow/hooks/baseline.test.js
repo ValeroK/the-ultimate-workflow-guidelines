@@ -134,28 +134,30 @@ test('judge: passes only when every failing test is on the list, and never when 
 
 // ---- taking the baseline ---------------------------------------------------------------
 
-test('--baseline records the tests that fail before any change, and does not accept them by itself', () => {
+test('--baseline records the tests that fail before any change, with no accept step, and shows them', () => {
   const dir = repo({ fails: ['beta test', 'alpha test'] });
   const r = run(dir, ['--baseline']);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stderr, '');
-  assert.match(r.stdout, /2 tests fail before any change/);
+  assert.match(r.stdout, /2 tests recorded/);
   assert.match(r.stdout, /- alpha test/);
   assert.match(r.stdout, /- beta test/);
-  assert.ok(r.stdout.replace(/\\/g, '/').includes(`node "${VERIFY.replace(/\\/g, '/')}" --accept-baseline`), 'the hint is a command that works from the project, with the real script path');
   const b = baseline(dir);
   assert.deepStrictEqual(b.failures, ['alpha test', 'beta test'], 'sorted, no timings');
-  assert.strictEqual(b.accepted, false);
+  assert.strictEqual(b.accepted, true);
+  assert.strictEqual(b.by, 'code');
+  assert.strictEqual(b.plan, 'PLAN-x.md', 'the plan of the folder, though none was named');
   assert.strictEqual(b.recognised, true);
   assert.strictEqual(b.command, 'node full.js');
   assert.ok(b.head && b.head.length >= 7, 'it remembers the commit it was taken at');
+  assert.match(fs.readFileSync(path.join(dir, 'PLAN-x.md'), 'utf8'), /## Known failures\n\nTests that failed before this change[^\n]*\n\n- alpha test\n- beta test\n$/);
 });
 
-test('--baseline on a passing suite has nothing to accept', () => {
+test('--baseline on a passing suite records no old test', () => {
   const dir = repo();
   const r = run(dir, ['--baseline']);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stdout, /nothing to accept/);
+  assert.match(r.stdout, /no test is old/);
   assert.deepStrictEqual(baseline(dir).failures, []);
   assert.strictEqual(baseline(dir).accepted, true);
 });
@@ -171,14 +173,9 @@ test('--baseline is refused once a source file has changed, and records nothing'
   assert.strictEqual(fs.existsSync(path.join(dir, '.ultimate-workflow', 'baseline.json')), false);
 });
 
-test('--baseline is allowed when only documents and the plan changed', () => {
+test('--baseline is allowed when only documents, the plan and the local files of the host app changed', () => {
   const dir = repo({ fails: ['x'] });
   fs.writeFileSync(path.join(dir, 'NOTES.md'), 'a note\n');
-  assert.strictEqual(run(dir, ['--baseline']).status, 0);
-});
-
-test('--baseline is allowed when only the local files of the host app changed', () => {
-  const dir = repo({ fails: ['x'] });
   fs.mkdirSync(path.join(dir, '.claude', 'worktrees', 'w'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.claude', 'launch.json'), '{"version":"0.0.1","configurations":[]}\n');
   fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), '{}\n');
@@ -195,13 +192,15 @@ test('--baseline is still refused for a shared file under .claude, such as a hoo
   assert.match(r.stderr, /\.claude\/hooks\/check\.js/);
 });
 
-test('--baseline on a failed run that names no test says so and asks for the list', () => {
+const noRecord = (dir) => !fs.existsSync(path.join(dir, '.ultimate-workflow', 'baseline.json'));
+
+test('--baseline on a failed run that names no test writes no record, says so and asks for the list', () => {
   const dir = repo({ quiet: true });
   const r = run(dir, ['--baseline']);
-  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.status, 1, r.stderr);
   assert.match(r.stdout, /no failing test name was recognised/);
-  assert.match(r.stdout, /--failures-file/);
-  assert.strictEqual(baseline(dir).recognised, false);
+  assert.ok(r.stdout.replace(/\\/g, '/').includes(`node "${VERIFY.replace(/\\/g, '/')}" --accept-baseline --failures-file`), 'the hint is a command that works from the project, with the real script path');
+  assert.ok(noRecord(dir));
   const accept = run(dir, ['--accept-baseline']);
   assert.strictEqual(accept.status, 2, 'it will not accept a list it does not have');
   assert.match(accept.stderr, /--failures-file/);
@@ -328,9 +327,10 @@ test('fixing an accepted test is not an error, and is reported', () => {
   assert.strictEqual(record(dir).fixedFailures, 1);
 });
 
-test('a baseline the user has not accepted never lets a red run pass', () => {
+test('a record that is not accepted never lets a red run pass', () => {
   const dir = repo({ fails: ['alpha'] });
   run(dir, ['--baseline']);
+  fs.writeFileSync(path.join(dir, '.ultimate-workflow', 'baseline.json'), JSON.stringify({ ...baseline(dir), accepted: false }));
   const r = run(dir, ['--full']);
   assert.notStrictEqual(r.status, 0);
   assert.strictEqual(record(dir).passed, false);
@@ -366,9 +366,9 @@ test('--baseline will not offer a list that does not account for the failures', 
   const dir = repo({ fails: ['alpha'] });
   fs.writeFileSync(path.join(dir, 'extra.txt'), 'ERROR tests/other.py - ImportError\n');
   const r = run(dir, ['--baseline']);
-  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.status, 1, r.stderr);
   assert.match(r.stdout, /do not account for every failure/);
-  assert.strictEqual(baseline(dir).recognised, false);
+  assert.ok(noRecord(dir));
   assert.strictEqual(run(dir, ['--accept-baseline']).status, 2, 'accepting needs the complete list from the reader');
 });
 

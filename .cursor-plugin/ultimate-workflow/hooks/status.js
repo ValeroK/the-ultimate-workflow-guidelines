@@ -23,40 +23,31 @@ const say = (s = '') => out.push(s);
 const SHOWN = ['plan_confirmed', 'tests_confirmed', 'prd_confirmed', 'design_confirmed', 'test_command'];
 
 /**
- * Where the domain experts stand: what the plan decided, and whether a commit would pass the commit check
- * right now. Never throws.
+ * Where the domain experts stand: which experts the changes call for, and whether a commit would pass the commit
+ * check right now. Never throws.
  */
 function expertsReport(cwd, state) {
   if (state.stage !== 'feature' || !state.file) return null;
   try {
-    const parsed = expertsLib.readExperts(fs.readFileSync(state.file, 'utf8'));
     const evidence = expertsLib.commitEvidence(cwd, state.file, undefined, { stage: state.stage, script: expertsLib.verifyScript() });
     const verdict = gates.commitGate(evidence);
     return {
-      decided: parsed.present,
-      selected: parsed.experts,
+      required: evidence.required || [],
       available: expertsLib.list().experts.map((e) => e.name),
-      effective: (() => {
-        try {
-          const e = expertsLib.effectiveExperts(cwd, state.file);
-          return { source: e.source, cards: e.cards, experts: e.experts, planExperts: e.planExperts, ...(e.reason ? { reason: e.reason } : {}) };
-        } catch {
-          return null;
-        }
-      })(),
       openFindings: (evidence.open || []).length,
       commit: verdict.allow ? { allowed: true, reason: null, ...(verdict.outcome ? { outcome: verdict.outcome, why: verdict.why } : {}), missing: [] } : { allowed: false, reason: verdict.reason, missing: (verdict.missing || []).map((m) => m.kind) },
       lastCheck: stateLib.readCommitStamp(cwd),
     };
   } catch (err) {
-    return { decided: false, selected: [], available: [], openFindings: 0, commit: { allowed: true, reason: null, missing: [] }, lastCheck: null, error: err && err.message ? err.message : 'unknown error' };
+    return { required: [], available: [], openFindings: 0, commit: { allowed: true, reason: null, missing: [] }, lastCheck: null, error: err && err.message ? err.message : 'unknown error' };
   }
 }
 
 /**
- * The last full test run: 'never', 'fresh' (passed, at the current changes), 'stale' (passed, but the
- * changes moved since), 'failed', or 'n/a' (no test_command, or nothing that needs one). Computed by the same
- * code the commit check uses.
+ * The last full test run: 'never', 'fresh' (it covers the current changes), 'stale' (passed, but the
+ * changes moved since), 'failed', 'n/a' (no test_command, or nothing that needs one), or `{ state, reason }`
+ * for 'overridden' (the user's override) and 'other' (passed on these changes, with another test or check
+ * command). Computed by the same code the commit check uses.
  */
 function fullVerifyReport(cwd, state) {
   if (state.stage === 'none' || !state.data.test_command) return 'n/a';
@@ -67,10 +58,14 @@ function fullVerifyReport(cwd, state) {
     return 'n/a';
   }
   if (ev.skip) return 'n/a';
+  // The one coverage answer (lib/coverage.js), the same as the commit check's.
+  const c = ev.coverage;
+  if (c.overridden) return { state: 'overridden', reason: c.overridden };
+  if (c.covers) return 'fresh';
   const r = ev.record;
   if (!r || r.mode !== 'full') return 'never';
   if (r.passed !== true) return 'failed';
-  return r.fingerprint === ev.hash ? 'fresh' : 'stale';
+  return r.fingerprint === ev.hash ? { state: 'other', reason: c.reason } : 'stale';
 }
 
 /**
@@ -86,8 +81,10 @@ function report(cwd, env) {
     const shown = {};
     for (const k of SHOWN) if (state.data[k] !== undefined) shown[k] = state.data[k];
     let codeChanged = false;
-    const fullVerify = fullVerifyReport(cwd, state);
-    if (fullVerify === 'never' || fullVerify === 'stale' || fullVerify === 'failed') codeChanged = true;
+    const full = fullVerifyReport(cwd, state);
+    const fullVerify = typeof full === 'string' ? full : full.state;
+    const fullVerifyReason = typeof full === 'string' ? '' : full.reason;
+    if (fullVerify === 'never' || fullVerify === 'stale' || fullVerify === 'failed' || fullVerify === 'other') codeChanged = true;
     return {
       gates: disabled ? 'disabled' : 'enabled',
       stage: state.stage,
@@ -96,6 +93,7 @@ function report(cwd, env) {
       reminders: gates.reminders(state, { codeChanged, script: expertsLib.verifyScript() }),
       experts: expertsReport(cwd, state),
       fullVerify,
+      ...(fullVerifyReason ? { fullVerifyReason } : {}),
       lastCheck: stateLib.readCommitStamp(cwd),
       leftoverHeartbeat,
     };
@@ -133,22 +131,21 @@ function render(r) {
   if (e) {
     say('');
     say('Experts:');
-    say(`         ${e.decided ? `decided: [${e.selected.join(', ')}]` : 'no decision recorded in the plan yet'}`);
-    if (e.effective && e.effective.source === 'card' || e.effective.source === 'cards') {
-      say(`         card ${e.effective.cards.join(', ')}: [${e.effective.experts.join(', ')}] (plan: ${e.effective.planExperts.length}) -- the commit is held to these`);
-    }
+    say(`         these changes call for: ${e.required.length ? `[${e.required.join(', ')}]` : 'none'}`);
     say(`         available: ${e.available.join(', ') || 'none'}`);
-    if (e.openFindings > 0) say(`         open high-confidence findings: ${e.openFindings} (${gates.EXPERTS_CLI} findings)`);
+    if (e.openFindings > 0) say(`         open blocking findings: ${e.openFindings} (${gates.EXPERTS_CLI} findings)`);
     say(`         commit: ${e.commit.allowed ? 'allowed now' : `BLOCKED -- ${e.commit.reason}`}`);
     if (e.commit.outcome) say(`         this commit would not be checked: ${e.commit.outcome}${e.commit.why ? ` (${e.commit.why})` : ''}`);
   }
 
   if (r.fullVerify && r.fullVerify !== 'n/a') {
     const says = {
-      never: 'NONE yet for these changes -- a commit is refused until `node hooks/verify.js --full` passes',
+      never: 'NONE yet for these changes -- a commit by hand warns until `node hooks/verify.js --full` passes; a commit of the run needs it',
       fresh: 'passed, and covers the current changes',
-      stale: 'passed, but the changes moved since -- a commit is refused until it runs again',
-      failed: 'FAILED -- a commit is refused until it passes',
+      stale: 'passed, but the changes moved since -- a commit by hand warns until it runs again',
+      failed: 'FAILED -- a commit by hand warns until it passes',
+      other: `does not cover the current changes: ${r.fullVerifyReason} -- a commit by hand warns until \`node hooks/verify.js --full\` passes`,
+      overridden: `overridden: ${r.fullVerifyReason} (the user's override for the current changes)`,
     };
     say('');
     say(`Full test run: ${says[r.fullVerify]}`);

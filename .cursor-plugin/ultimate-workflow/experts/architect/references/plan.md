@@ -34,5 +34,5 @@ For a new data store, a wire format, or a contract other services depend on, the
 ## In this domain
 
 - **constraints** name the resource, setting or behaviour they bind; the summary names the criticality you assumed.
-- **questions** are the user's decisions: the availability target, a cost ceiling, whether the team is ready to run a technology the plan brings in.
+- **questions** that reach the user are the big ones (rule 2); decide the rest and list it. Candidates: the availability target, a cost ceiling, whether the team is ready to run a technology the plan brings in.
 - Do not ask for a heavier service, an extra region, a replica or a new layer without a reason from the workload.

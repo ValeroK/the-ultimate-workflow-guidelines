@@ -77,7 +77,7 @@ function parseFrontMatter(text, { raw = false } = {}) {
 
 /**
  * Set (or add) one front-matter line in place, keeping the BOM, the line endings and every other
- * byte. Throws when the text has no front matter. The one writer: a hook never calls it.
+ * byte. Throws when the text has no front matter. The one writer. The only hook that reaches it is the plan-dialog confirmation, through present.
  */
 function setFrontLine(text, key, value) {
   const fm = splitFrontMatter(text);

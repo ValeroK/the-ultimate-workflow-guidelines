@@ -310,7 +310,8 @@ let stoppedBecause = ''
 // loop-step reads it; with names nobody can read it matches no card (an empty key). Any other park has its whole reason,
 // never its start only: numbers stay, because a port or an asserted value tells two causes apart. Only a hash of a commit
 // or of a content (7 or more of 0-9a-f, with a letter) is taken out.
-const parkKey = (reason, redTests, failureHash) => (redTests
+// A stop for a person is compared by its action alone (the first line): the rounds and the history after it differ.
+const parkKey = (reason, redTests, failureHash) => (/^needs a person: /.test(String(reason || '')) ? String(reason).split(/\r?\n/)[0].toLowerCase().trim() : redTests
   ? (failureHash ? `failing tests ${failureHash}` : '')
   : String(reason || '').toLowerCase().replace(/\b(?=\d*[a-f])[0-9a-f]{7,}\b/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim())
 
@@ -341,7 +342,7 @@ async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureH
   status[card.name] = needsDecision || stopped ? 'needs-decision' : 'parked'
   const entry = { card: card.name, title: card.title, status: status[card.name], action: resumeCmd(card.name, needsDecision), reason: String(reason).trim().replace(/\s*\r?\n\s*/g, ' '), branch: parked && parked.ok ? parked.branch : null, parkOk: Boolean(parked && parked.ok), ...(parked && !parked.ok ? { parkError: parked.reason || 'the park command printed nothing' } : {}), ...extra }
   report.push(entry)
-  const key = parkKey(entry.reason, redTests, failureHash)
+  const key = parkKey(reason, redTests, failureHash)
   if (key && key === lastParkKey) stoppedBecause = `two cards in a row were parked for the same reason: ${entry.reason}`
   lastParkKey = key
   if (!parked || !parked.ok) stoppedBecause = stoppedBecause || `card ${card.name} could not be parked (${entry.parkError}), so the tree may still hold its work`
@@ -384,7 +385,7 @@ async function repairInput(card, pre) {
 }
 
 // The rules of each fix the run asks for, also of the repair of a broken manifest.
-const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${TARGETED_ONLY ? targetedRule(VERIFY) : VERIFY ? `After each change run \`${VERIFY_ANY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} ${TEST_TIME_RULE} List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} A major one is not committed without the user. When a finding asks only for a test, change no source code. If its test fails, so that the source must change, make the smallest change and list it in decisions with major true. List each test file you change in testEdits with the reason: the user and the review get every changed test. When not green, include the failure output verbatim.${VERIFY ? ` ${RED_RUN_RULE}` : ''}`
+const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${TARGETED_ONLY ? targetedRule(VERIFY) : VERIFY ? `After each change run \`${VERIFY_ANY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.${!MAIN_TESTS && REPOS.some(targetedIn) ? ` In ${REPOS.filter(targetedIn).map((x) => `\`${x.name}/\``).join(', ')} the plan names no command for related tests: there, ${targetedRule(`${VERIFY} --repo <its folder>`)}` : ''}` : `Run \`${COMMAND}\` and report whether it is green.`} ${TEST_TIME_RULE} List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} A major one is not committed without the user. When a finding asks only for a test, change no source code. If its test fails, so that the source must change, make the smallest change and list it in decisions with major true. List each test file you change in testEdits with the reason: the user and the review get every changed test. When not green, include the failure output verbatim.${VERIFY ? ` ${RED_RUN_RULE}` : ''}`
 
 async function runCard(card) {
   log(`card ${card.name}: ${card.title}`)
@@ -648,7 +649,7 @@ for (const c of CARDS) {
   } else if (c.parked && !(RESUME && RESUME.card === c.name) && !(RESUME && RESUME.all)) status[c.name] = 'parked'
 }
 // A committed card of an earlier session keeps its title and commit, so the report lists it.
-const earlier = Object.entries(status).filter(([card]) => !gone.has(card)).map(([card, s]) => {
+const earlier = Object.entries(status).filter(([card]) => !gone.has(card) && !report.some((e) => e.card === card)).map(([card, s]) => {
   const c = CARDS.find((x) => x.name === card) || {}
   return { card, status: s, earlierRun: true, ...(s === 'committed' ? { title: c.title || '', commit: String(c.committed || '') } : {}) }
 })
@@ -943,7 +944,7 @@ async function fullSuiteCheck(tag, again = false) {
   // For the diagnosis to read. What the fix may change is decided by git (fix-after), never by these reports.
   const changedByRun = [...new Set([...runFiles, ...report.flatMap((e) => (e.build ? [...(e.build.files || []), ...(e.build.testFiles || [])] : []))])]
   const why = await ask(
-    `The full test run of a branch fails, two times running. It also runs the check command of the plan (lint, format, types) when the plan has one: read the output to see which of the two failed. Diagnose it from the evidence; change nothing, start no service and no container.\n\n${items}\n\nWhat the run printed:\n${excerpt(output)}\n\nThe files this branch changed:\n${changedByRun.join('\n') || '(not recorded: read git)'}\n\nGive the diagnosis a kind. env: the failure comes from the machine or the checkout, or from a test of code this branch does not touch whose result depends on timing, a service or the machine. fix: the code of this branch is wrong. test-correction: a test of this branch is wrong. When you cannot tie the failure to a file of this branch, it is env.${seen.analyse ? `\n\n${rootCauseTask(seen, fullFixSummaries)}` : ''}`,
+    `The full test run of a branch fails, two times running. It also runs the check command of the plan (lint, format, types) when the plan has one: read the output to see which of the two failed. Diagnose it from the evidence; change nothing, start no service and no container.\n\n${items}\n\nWhat the run printed:\n${excerpt(output)}\n\nThe files this branch changed:\n${changedByRun.join('\n') || '(not recorded: read git)'}\n\nGive the diagnosis a kind. env: the failure comes from the machine or the checkout, or from a test of code this branch does not touch whose result depends on timing, a service or the machine. fix: the code of this branch is wrong. test-correction: a test of this branch is wrong. When you cannot tie the failure to a file of this branch, it is env. Fill in humanAction only when no agent of the run may make the fix (a refused edit of a protected file such as .claude/**, a denied permission, or a step the environment rule forbids): the one action a person must take, in one line.${seen.analyse ? `\n\n${rootCauseTask(seen, fullFixSummaries)}` : ''}`,
     { agentType: agentName('uw-reviewer'), label: `${tag.replace(/-again$/, '')}:diagnose`, phase: currentPhase, schema: seen.analyse ? rootCauseSchema(FULL_DIAGNOSIS) : FULL_DIAGNOSIS, ...modelOpt(DIAGNOSER_MODEL) }
   )
   if (seen.analyse) {

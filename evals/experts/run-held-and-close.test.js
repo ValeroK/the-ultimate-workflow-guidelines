@@ -47,6 +47,8 @@ test('a bare --resume keeps a card held for the user\'s decision held, and runs 
   assert.deepStrictEqual(done.labels().filter((l) => /^a:/.test(l)), [], 'card a is not built again');
   const a = done.result.cards.find((c) => c.card === 'a');
   assert.strictEqual(a.status, 'needs-decision', done.result.summary);
+  assert.strictEqual(done.result.cards.filter((c) => c.card === 'a').length, 1, 'listed once');
+  assert.ok(!(done.result.earlier || []).some((e) => e.card === 'a'), 'and not again as a card of an earlier run');
   assert.match(done.result.summary, /NEED YOUR DECISION/);
   assert.match(String(held().decision), /MARK-moved the cache/, 'the decision waits for the user');
   assert.strictEqual(held().parked.branch, branch, 'the held work stays on its branch');

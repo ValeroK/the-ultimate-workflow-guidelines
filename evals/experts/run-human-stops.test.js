@@ -106,3 +106,18 @@ test('a failing full run whose diagnosis names an action only a person can take 
   assert.match(done.result.summary, /FULL SUITE NOT GREEN/);
   assert.match(done.result.summary, /needs a person: edit \.claude\/settings\.json/);
 });
+
+test('two cards in a row stopped for the same action of a person stop the run, though their rounds differ', async () => {
+  const world = worldOf(['a', 'b', 'c']);
+  const done = await world.run(world.start(), h.standardModels({
+    cards: { a: work('a'), b: work('b'), c: work('c') },
+    override: (agent) => {
+      const n = /^attempt-(\d+)$/.exec(agent.role);
+      if (!n || agent.who === 'c') return undefined;
+      return fails(agent, [`${agent.who} fails in round ${n[1]}`], `refused for ${agent.who}`, { humanAction: SETTINGS });
+    },
+  }), { maxCalls: 80 });
+  assert.deepStrictEqual(['a', 'b'].map((n) => entryOf(done, n).status), ['needs-decision', 'needs-decision'], done.result.summary);
+  assert.ok(!done.labels().some((l) => /^c:/.test(l)), 'the third card meets the same refusal, so the run stops');
+  assert.match(done.result.summary, /stopped: two cards in a row were parked for the same reason: needs a person: edit \.claude\/settings\.json/);
+});

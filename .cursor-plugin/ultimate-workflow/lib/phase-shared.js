@@ -205,7 +205,6 @@ const BUILT = {
       items: { type: 'object', required: ['what', 'major'], properties: { what: { type: 'string' }, why: { type: 'string' }, major: { type: 'boolean', description: MAJOR_RULE } } },
     },
     failureOutput: { type: 'string', description: 'Verbatim, when not green' },
-    humanAction: { type: 'string', description: HUMAN_ACTION_TEXT },
     fullSuiteGreen: { type: 'boolean', description: 'True only if the full run (verify --full) was run after the last change and passed' },
     testEdits: {
       type: 'array',
@@ -220,6 +219,9 @@ const BUILT = {
     summary: { type: 'string' },
   },
 }
+
+// The code round of a card's loop also names a fix that only a person can make; a fix of the run does not.
+const BUILT_IN_LOOP = { ...BUILT, properties: { ...BUILT.properties, humanAction: { type: 'string', description: HUMAN_ACTION_TEXT } } }
 
 const DIAGNOSIS = {
   type: 'object',
@@ -615,7 +617,7 @@ ${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}${agentFiles ? ` With the Write tool 
 Some tests may have been failing before this change and be recorded as old (the plan lists them under "Known failures"). They are not yours: do not edit, skip or work around them. The full run already allows exactly those, and it says "N known failures ... and 0 new" when only they fail; any other failing test is yours.
 
 When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${RED_RUN_RULE}` : ''}${o.loop ? ` ${HUMAN_ACTION_RULE}` : ''}${lessonsRule(true)}`,
-      { agentType: agentName('uw-implementer'), label: label(`attempt-${round}`), phase: round === 1 ? ph.implement : ph.verify, schema: BUILT, ...modelOpt(o.implementerModel) }
+      { agentType: agentName('uw-implementer'), label: label(`attempt-${round}`), phase: round === 1 ? ph.implement : ph.verify, schema: o.loop ? BUILT_IN_LOOP : BUILT, ...modelOpt(o.implementerModel) }
     )
 
     if (!attempt) {

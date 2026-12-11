@@ -43,7 +43,10 @@ const CLI = String((args && args.cli) || '')
 const GOTCHAS_FILE = String((args && args.gotchasFile) || 'AGENTS.md')
 const VERIFY = (args && typeof args.verify === 'string' && args.verify.trim()) || ''
 // A plan with no command for related tests (run-start says so): the agents name the tests they run, and the suite runs once.
-const TARGETED_ONLY = Boolean(VERIFY) && Boolean(args) && args.related === false
+// `mainTests: false`: the run folder has no test command of its own, only its repositories have one (a workspace folder
+// that is no repository). Then every test run names its repository, and the full run is made in each repository only.
+const MAIN_TESTS = !(args && args.mainTests === false)
+const TARGETED_ONLY = Boolean(VERIFY) && MAIN_TESTS && Boolean(args) && args.related === false
 // The guard on a test the run corrects (lib/test-guard.js), next to the CLI: `node "<plugin>/lib/test-guard.js"`.
 const GUARD = /experts[\\/]experts\.js/.test(CLI) ? CLI.replace(/experts[\\/]experts\.js/, 'lib/test-guard.js') : ''
 // The other repositories of the run (run-start writes them), each by its folder in the run folder: `api/src/a.js` is a
@@ -54,10 +57,12 @@ const reposOfCard = (card) => REPOS.filter((x) => (card.paths || []).some((p) =>
 // Each repository has its own command for related tests, or none. `place`: one of REPOS, or null for the main one.
 const targetedIn = (place) => (place ? Boolean(VERIFY) && place.related === false : TARGETED_ONLY)
 const verifyIn = (place) => (place ? `${VERIFY} --repo ${place.name}` : VERIFY)
+// The command an agent is given when no one repository is known: with no suite of the folder's own, it names its repository.
+const VERIFY_ANY = MAIN_TESTS ? VERIFY : `${VERIFY} --repo <the folder of the repository you changed>`
 /** What a card with a path in another repository is told to run. */
 function testsOfRepos(card) {
   const own = reposOfCard(card)
-  if (!TARGETED_ONLY && !own.some(targetedIn)) return `Each repository has its own tests: after a change there, run \`${VERIFY} --repo <its folder>\`; for the files of this folder's own repository, run \`${VERIFY}\` with no --repo; and the card is green only when the tests of every repository it changed pass.`
+  if (!TARGETED_ONLY && !own.some(targetedIn)) return `Each repository has its own tests: after a change there, run \`${VERIFY} --repo <its folder>\`; ${MAIN_TESTS ? `for the files of this folder's own repository, run \`${VERIFY}\` with no --repo; ` : ''}and the card is green only when the tests of every repository it changed pass.`
   // One of the plain commands would run a whole suite: each repository of the card is given its own.
   const places = [...own, ...((card.paths || []).some((p) => !repoOf(p)) ? [null] : [])]
   const step = (place) => (targetedIn(place)
@@ -379,7 +384,7 @@ async function repairInput(card, pre) {
 }
 
 // The rules of each fix the run asks for, also of the repair of a broken manifest.
-const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${TARGETED_ONLY ? targetedRule(VERIFY) : VERIFY ? `After each change run \`${VERIFY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} ${TEST_TIME_RULE} List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} A major one is not committed without the user. When a finding asks only for a test, change no source code. If its test fails, so that the source must change, make the smallest change and list it in decisions with major true. List each test file you change in testEdits with the reason: the user and the review get every changed test. When not green, include the failure output verbatim.${VERIFY ? ` ${RED_RUN_RULE}` : ''}`
+const FIX_RULES = `Never stage or commit, not even part of the work: the run commits the fix itself. Smallest change that works; nothing beyond what is named above. ${TARGETED_ONLY ? targetedRule(VERIFY) : VERIFY ? `After each change run \`${VERIFY_ANY}\`: it runs the tests related to what you changed. Never add --full and never run the full suite by hand: the run makes one full run after the fixes. Report green when that command passed after your last change.` : `Run \`${COMMAND}\` and report whether it is green.`} ${TEST_TIME_RULE} List in decisions every choice you made that the plan does not state, each with major true or false. ${MAJOR_RULE} A major one is not committed without the user. When a finding asks only for a test, change no source code. If its test fails, so that the source must change, make the smallest change and list it in decisions with major true. List each test file you change in testEdits with the reason: the user and the review get every changed test. When not green, include the failure output verbatim.${VERIFY ? ` ${RED_RUN_RULE}` : ''}`
 
 async function runCard(card) {
   log(`card ${card.name}: ${card.title}`)
@@ -438,7 +443,7 @@ async function runCard(card) {
     plan: PLAN,
     testsBrief: testsBrief.text,
     codeBrief: codeBrief.text,
-    verify: VERIFY && verifyIn(only),
+    verify: VERIFY && (only ? verifyIn(only) : VERIFY_ANY),
     command: COMMAND,
     resume,
     onVerifyPassedFirst: (list) => { unprovenByCard[card.name] = list },
@@ -545,7 +550,8 @@ async function runCard(card) {
   if (!build.green) {
     const why = build.escalation || [build.error, build.reason, build.hint, build.unexpectedlyPassing && build.unexpectedlyPassing.length ? `Passing before the implementation: ${build.unexpectedlyPassing.join(', ')}` : ''].filter(Boolean).join('\n')
     // A loop that ended in a decision holds the card for the user, with its work on a named branch.
-    const held = await parkCard(card, `${build.stoppedAt === 'Tests' ? 'tests did not fail first' : 'not green'}: ${why || 'the build stopped'}`, { build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(build.loop && build.loop.outcome === 'decision' ? { stop: true } : {}) }, { redTests: build.redTests, failureHash: build.failureHash })
+    // A fix that only a person can make: the action leads the reason, so the plan's status line and the report name it.
+    const held = await parkCard(card, build.humanAction ? `needs a person: ${build.humanAction}\n${why}` : `${build.stoppedAt === 'Tests' ? 'tests did not fail first' : 'not green'}: ${why || 'the build stopped'}`, { build: buildSummary, ...(build.loop ? { loop: build.loop } : {}), ...(build.loop && build.loop.outcome === 'decision' ? { stop: true } : {}) }, { redTests: build.redTests, failureHash: build.failureHash })
     // Every other card would meet the same machine: the run stops here, with the one thing to fix.
     if (build.environment) {
       stoppedBecause = stoppedBecause || String(build.environment).replace(/\s*\r?\n\s*/g, ' ')
@@ -634,7 +640,12 @@ for (const c of CARDS) {
     status[c.name] = on ? 'blocked' : 'dropped'
     report.push({ card: c.name, title: c.title, status: status[c.name], reason: on ? `depends on ${on}; card ${root} was dropped (drop-card)` : /^at run-start: /.test(c.dropReason || '') ? `dropped ${c.dropReason}` : 'dropped (drop-card): no run builds it, and its held work stays on its branches' })
   } else if (c.committed) status[c.name] = c.committed === 'verified' ? 'verified' : 'committed'
-  else if (c.parked && !(RESUME && RESUME.card === c.name) && !(RESUME && RESUME.all)) status[c.name] = 'parked'
+  else if (c.parked && c.decision && !(RESUME && RESUME.card === c.name)) {
+    // Held for the user's decision: only the user settles it, by name (--resume <card>, with or without --accept). A bare
+    // --resume ran such a card again from its tests before the user had decided (the Cortex M0b run, 2026-12-11).
+    status[c.name] = 'needs-decision'
+    report.push({ card: c.name, title: c.title, status: 'needs-decision', action: resumeCmd(c.name, true), reason: `held for a decision of the user, which a resume of the whole run does not take${c.parked.branch ? `; its work is on ${c.parked.branch}` : ''}` })
+  } else if (c.parked && !(RESUME && RESUME.card === c.name) && !(RESUME && RESUME.all)) status[c.name] = 'parked'
 }
 // A committed card of an earlier session keeps its title and commit, so the report lists it.
 const earlier = Object.entries(status).filter(([card]) => !gone.has(card)).map(([card, s]) => {
@@ -861,38 +872,40 @@ async function fullSuiteCheck(tag, again = false) {
   // The full run is made in each repository of the run, each with its own command.
   // Every one: a commit an earlier session made there is part of this branch too, and is not in this session's report.
   const elsewhere = REPOS
-  const runs = [`${VERIFY} --full --json`, ...elsewhere.map((x) => `${VERIFY} --repo ${x.name} --full --json`)]
+  // Each place of the run with a suite: the folder's own (null) when it has one, then each repository.
+  const places = [...(MAIN_TESTS ? [null] : []), ...elsewhere]
+  const runs = places.map((x) => `${verifyIn(x)} --full --json`)
   const whole = !again && tag === 'full-suite' ? wholeLaneNow() : null
   const wholeFile = `${RUN_DIR}/review-final-lane.json`
   // One step: the full run (every repository, each also when an earlier one failed), then its record. The verdict is the record verify.js wrote, read by code: what the agent says it saw is not proof.
   const lines = await runSteps(
     `${tag}:run`,
-    [...runs, cliCmd('full-record', '--plan', q(PLAN)), ...elsewhere.map((x) => cliCmd('full-record', '--plan', q(PLAN), '--repo', x.name)), ...(whole ? [prepareAndRecordCmd(RANGE, 'review-final', wholeFile)] : [])],
+    [...runs, ...places.map((x) => cliCmd('full-record', '--plan', q(PLAN), ...(x ? ['--repo', x.name] : []))), ...(whole ? [prepareAndRecordCmd(RANGE, 'review-final', wholeFile)] : [])],
     whole ? [{ path: wholeFile, text: JSON.stringify({ ok: true, expertLane: whole }) }] : [],
     'The first commands run the whole test suite of the project and the check command of the plan: each can take many minutes. Give the Bash call its longest timeout, and when the call is moved to the background, wait for it to end and read its output; do not report a command before it has ended. Run every command one time, each also when an earlier one failed.'
   )
-  const recs = lines.slice(runs.length, runs.length + 1 + elsewhere.length)
+  const recs = lines.slice(runs.length, runs.length + places.length)
   if (whole) {
     earlyWhole = Boolean(lines[lines.length - 1] && Array.isArray(lines[lines.length - 1].recorded))
   }
   const entry = { at: tag, ran: true, passed: false, failures: [] }
   fullSuite.runs.push(entry)
-  const where = ['the main repository', ...elsewhere.map((x) => `repository ${x.name}`)]
+  const where = places.map((x) => (x ? `repository ${x.name}` : 'the main repository'))
   const unproven = recs.map((x, i) => (!x || x.ok !== true || x.current !== true ? `${elsewhere.length ? `${where[i]}: ` : ''}${(x && x.reason) || 'the record of the full run could not be read'}` : '')).filter(Boolean)
   if (unproven.length > 0) {
     entry.reason = `the full run is not proven: ${unproven.join('; ')}`
     return entry
   }
   // What the failing run printed, from the record of each repository.
-  const named = (x, i) => (x.passed === true ? [] : (x.failures || []).map((n) => (i === 0 ? n : `${elsewhere[i - 1].name}: ${n}`)))
+  const named = (x, i) => (x.passed === true ? [] : (x.failures || []).map((n) => (places[i] ? `${places[i].name}: ${n}` : n)))
   entry.failures = recs.flatMap(named)
   const output = recs.map((x, i) => (x.passed === true || !x.output ? '' : `${elsewhere.length ? `${where[i]}:\n` : ''}${x.output}`)).filter(Boolean).join('\n')
-  const failedIn = recs.map((x, i) => (x.passed === true ? null : i === 0 ? '' : elsewhere[i - 1].name)).filter((x) => x !== null)
+  const failedIn = recs.map((x, i) => (x.passed === true ? null : places[i] ? places[i].name : '')).filter((x) => x !== null)
   entry.passed = failedIn.length === 0
   // The user's override is for commits by hand: the run never counts it, and the report says it found one.
   const ignored = recs.map((x, i) => (x && x.ignoredOverride ? `${elsewhere.length ? `${where[i]}: ` : ''}${x.ignoredOverride}` : '')).filter(Boolean)
   if (ignored.length > 0) entry.ignoredOverride = ignored
-  if (elsewhere.length > 0) entry.repos = recs.map((x, i) => ({ repo: i === 0 ? '' : elsewhere[i - 1].name, passed: x.passed === true }))
+  if (elsewhere.length > 0) entry.repos = recs.map((x, i) => ({ repo: places[i] ? places[i].name : '', passed: x.passed === true }))
   recs.forEach((x) => noteHeld(x && x.held))
   if (entry.passed && uncommittedEdits.size > 0) {
     entry.passed = false
@@ -936,6 +949,12 @@ async function fullSuiteCheck(tag, again = false) {
   if (seen.analyse) {
     fullRootCauses.push(why)
     noteRootCause('full-run', fullRounds, why)
+  }
+  // A fix that only a person can make: no repair round, and the stop names the action.
+  if (humanOf(why)) {
+    entry.reason = `needs a person: ${humanOf(why)}`
+    stoppedBecause = stoppedBecause || `the full run fails and ${entry.reason}`
+    return entry
   }
   // Rule 14: a failure of the environment gets one repair of the folder of the run before it stops the run.
   const repairsEnv = Boolean(why) && why.kind === 'env' && !envRepaired

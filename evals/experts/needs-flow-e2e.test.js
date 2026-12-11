@@ -404,7 +404,8 @@ test('the report totals are the exact sums of rounds and tokens over every card'
   const agents = fakeAgents(w, {
     rounds: {
       2: [{ green: false, files: {}, failure: 'view fails at once' }, { green: true, files: { 'src/view.js': '// view\n' } }],
-      v1: [{ green: false, files: {}, failure: 'flow fails: first' }, { green: false, files: {}, failure: 'flow fails: second, differently' }, { green: true, files: { 'src/wire.js': '// wire\n' } }],
+      // Each red round tried something, as a real one does: two unreadable rounds that change no file stop a card.
+      v1: [{ green: false, files: { 'src/wire.js': '// try 1\n' }, failure: 'flow fails: first' }, { green: false, files: { 'src/wire.js': '// try 2\n' }, failure: 'flow fails: second, differently' }, { green: true, files: { 'src/wire.js': '// wire\n' } }],
     },
   });
   const { result } = await runPhase(w, undefined, agents);
@@ -418,10 +419,11 @@ test('the report totals are the exact sums of rounds and tokens over every card'
 
 test('end-to-end: two different failures in the same changed file are not the same failure', async () => {
   const w = world({ cards: ['1'] });
-  const same = { 'src/add.js': '// try\n' };
+  // The same file, changed in each round: two unreadable rounds that change no file stop a card.
+  const same = (n) => ({ 'src/add.js': `// try ${n}\n` });
   const agents = fakeAgents(w, {
     rounds: {
-      1: [{ green: false, files: same, failure: 'AssertionError: alpha broke' }, { green: false, files: same, failure: 'AssertionError: beta broke' }, { green: true, files: same }],
+      1: [{ green: false, files: same(1), failure: 'AssertionError: alpha broke' }, { green: false, files: same(2), failure: 'AssertionError: beta broke' }, { green: true, files: same(3) }],
     },
   });
   const { result } = await runPhase(w, undefined, agents);
@@ -436,7 +438,11 @@ test('build.js: a red round is judged by loop-step, and a build that leaves no f
   const { result } = await loadWorkflow(BUILD)({ plan: 'PLAN-f.md', command: 'node --test', feature: FEATURE, cli: w.args.cli }, async (call) => {
     seen.push(call);
     if (/write-tests/.test(call.label)) return { filesWritten: ['test/a.test.js'], testsFailAsExpected: true, summary: 'red' };
-    if (/attempt-/.test(call.label)) return { green: false, filesChanged: ['src/add.js'], failureOutput: 'AssertionError: 3 !== 4 at /x/a.js:3:1', summary: 'red' };
+    if (/attempt-/.test(call.label)) {
+      // Each round changes the file, as a real attempt does: two unreadable rounds that change no file stop the loop sooner.
+      write(w.dir, 'src/add.js', `module.exports = () => ${seen.length};\n`);
+      return { green: false, filesChanged: ['src/add.js'], failureOutput: 'AssertionError: 3 !== 4 at /x/a.js:3:1', summary: 'red' };
+    }
     if (/diagnose-/.test(call.label)) return { cause: 'wrong', signature: `s${seen.length}`, suggestedFix: 'x', confidence: 'low' };
     if (STEP_SCHEMA(call)) return runStep(w, call);
     throw new Error(`unexpected agent ${call.label}`);

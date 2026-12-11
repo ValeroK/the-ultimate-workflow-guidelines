@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.1] - 2026-12-11
+
+Fixes from the Cortex M0b run on 5.8.0 (a plan of three repositories in a workspace folder that is no repository).
+
+- **A fix only a person can make.** A code round or a diagnosis that names such a fix in `humanAction` (an edit of a protected file such as `.claude/**` that was refused, a permission the host or its classifier denied, a step the environment rule forbids, such as to recreate a container) stops the card at once, held for the user with no decision. Its reason, and so its plan status and its report line, starts with `needs a person:` and the action. The full run does the same and gets no fix round. Card b.13.ci had run 5 rounds against a refused edit of `.claude/settings.json`, and card v.hello 3 rounds against a container the run may not recreate.
+- **No readable run, nothing changed.** A red round with no failed run of `verify.js` says "verify did not run or could not read the failing tests" in place of "verify.js recorded no failed run". Two unreadable rounds in a row on the same tree stop the card at the second; the limit of 5 unreadable rounds stays for a loop that changes files.
+- **A folder with no test command of its own.** A plan with `test_command@<folder>` for each repository and no `test_command` gets `verify.js` in the run: each card is tested with `--repo <folder>`, is committed with the related-test record (no G7 refusal for a missing full run), and the full run at the end is made in each repository only. Before, the build agents got no test command, the commit gate asked for a full run that nothing made, and the full run at the end was skipped.
+- **card-close runs once.** A `card-close` that runs again in the same session after its answer said ok prints that answer and changes nothing. A second run had found nothing to commit, and the run parked a committed card.
+- **A bare `--resume` keeps held cards held.** A card held for a decision of the user is not run again from its tests by `--resume`; the report names it with both commands, and only `--resume <card>` (with or without `--accept`) settles it.
+
 ## [5.8.0] - 2026-12-05
 
 Four changes from the host-practice review, built by the plugin's own unattended run, and the fixes that run showed.

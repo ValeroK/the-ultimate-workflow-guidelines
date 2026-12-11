@@ -434,7 +434,8 @@ test('G1: the user words and the agent words come from the row', async () => {
         return { filesWritten: ['test/a.test.js'], testsFailAsExpected: true, unexpectedlyPassing: ['test/a.test.js::old'], targetedCommand: 'node --test test/a.test.js', testCommand: 'node --test', summary: 'written' };
       }
       if (agent.role === 'repair-tests') return { filesWritten: [], testsFailAsExpected: true, unexpectedlyPassing: [], summary: 'repaired' };
-      if (/^attempt-[12]$/.test(agent.role)) return { green: false, filesChanged: [], failureOutput: 'not ok 1 - a is 2', summary: 'red' };
+      // Each red round tries something, as a real one does: two unreadable rounds that change no file stop the card.
+      if (/^attempt-[12]$/.test(agent.role)) return { green: false, filesChanged: agent.edit({ 'src/a.js': `// ${agent.role}\n${source(1)}` }), failureOutput: 'not ok 1 - a is 2', summary: 'red' };
       if (/^diagnose-/.test(agent.role)) return { cause: 'wrong', signature: 's', suggestedFix: 'fix', confidence: 'low' };
       return undefined;
     },

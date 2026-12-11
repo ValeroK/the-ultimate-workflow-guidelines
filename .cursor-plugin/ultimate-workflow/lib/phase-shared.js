@@ -142,6 +142,11 @@ const pluginDirOf = (expertsDir) => String(expertsDir || '').replace(/[\\/]exper
 const TEST_TIME_RULE = 'A test run can take minutes: give each Bash call that runs tests the timeout 600000, so it finishes in the foreground. Never move a test run to the background or wait for one with a loop.'
 
 // Rule 11: the repeat stop compares the failing test names that verify.js recorded, so a red round has to leave a run.
+// A fix that no agent of the run may make (Cortex M0b, 2026-12-11: an edit of .claude/settings.json that the permission
+// classifier refused each round; a container that the environment rule forbids to recreate). The card stops at once and
+// the report names what the person does, in one line.
+const HUMAN_ACTION_TEXT = 'Only when no agent of the run may make the fix: a protected file whose edit is refused (such as .claude/**), a permission that the host or its classifier denied, or a step that the environment rule forbids (start, stop or recreate a service or a container, a change outside the run folder). The one action a person must take, in one line: the file and the change, or the command. Empty in every other case'
+const HUMAN_ACTION_RULE = 'When the only fix is one that you may not make (an edit that was refused, a permission that was denied, or a step that the environment rule forbids), do not try it again and do not work around it: report green false and write in humanAction the one action a person must take, in one line (the file and the change, or the command). The card then waits for that person.'
 const RED_RUN_RULE = 'Before you report green false, make your last test run with that command, change no file after it, and let it fail: code reads the names of the failing tests from that run, not from your report. When it cannot read them, the loop stops after 5 failed rounds.'
 
 const ENVIRONMENT_RULE ='When the tests cannot run because of this machine or checkout (a dependency, a tool or a file that git ignores is not there, a service is down, a permission is refused), do not fix that: install nothing, download nothing, and create no link or copy of anything outside this working folder. Report green false and say exactly what is missing.'
@@ -200,6 +205,7 @@ const BUILT = {
       items: { type: 'object', required: ['what', 'major'], properties: { what: { type: 'string' }, why: { type: 'string' }, major: { type: 'boolean', description: MAJOR_RULE } } },
     },
     failureOutput: { type: 'string', description: 'Verbatim, when not green' },
+    humanAction: { type: 'string', description: HUMAN_ACTION_TEXT },
     fullSuiteGreen: { type: 'boolean', description: 'True only if the full run (verify --full) was run after the last change and passed' },
     testEdits: {
       type: 'array',
@@ -238,6 +244,7 @@ const DIAGNOSIS = {
     },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
     kind: { type: 'string', enum: ['fix', 'wiring', 'test-correction', 'env'], description: 'fix: the code is wrong. wiring: each piece works and nothing connects them, so the connection is to be written. test-correction: the test is wrong. env: the environment is wrong, not the code' },
+    humanAction: { type: 'string', description: HUMAN_ACTION_TEXT },
   },
 }
 
@@ -607,7 +614,7 @@ ${o.loop ? TESTS_IN_LOOP : TESTS_NOT_YOURS}${agentFiles ? ` With the Write tool 
 
 Some tests may have been failing before this change and be recorded as old (the plan lists them under "Known failures"). They are not yours: do not edit, skip or work around them. The full run already allows exactly those, and it says "N known failures ... and 0 new" when only they fail; any other failing test is yours.
 
-When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${RED_RUN_RULE}` : ''}${lessonsRule(true)}`,
+When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${RED_RUN_RULE}` : ''}${o.loop ? ` ${HUMAN_ACTION_RULE}` : ''}${lessonsRule(true)}`,
       { agentType: agentName('uw-implementer'), label: label(`attempt-${round}`), phase: round === 1 ? ph.implement : ph.verify, schema: BUILT, ...modelOpt(o.implementerModel) }
     )
 
@@ -694,9 +701,18 @@ When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${R
       }
     }
 
+    // A fix that only a person can make: the card stops at once, held for that person, and the reason starts with the action.
+    const humanStop = (action, found = diagnosis) => ({
+      ...loopStop({ reason: `only a person can make the fix: ${action}` }),
+      ...(found ? { diagnosis: found } : {}),
+      humanAction: action,
+    })
+
     let redStep = null
     if (o.loop) {
       redStep = await loopStepOf(o.loop, label(`loop-${round}`), { card: o.loop.card, round, kind: o.loop.kind, status: 'red', failure: attempt.failureOutput || '' })
+      // The round says that only a person can make the fix: no other round, and no diagnosis, can.
+      if (humanOf(attempt)) return humanStop(humanOf(attempt))
       // A stop right after the repair of the environment, on the same tests or on names nobody can read, is its stop.
       if (redStep.outcome !== 'continue') return repaired && (redStep.unreadable || (redStep.hash && redStep.hash === redHash)) ? envStop(repaired) : loopStop(redStep)
       redHash = redStep.hash || ''
@@ -726,7 +742,7 @@ ${o.plan || 'the active PLAN-*.md of this project, the most recently modified on
 
 Read the relevant code and tests. Say what is actually wrong -- not what might be. Give the failure a short stable signature.
 
-If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.${o.loop ? '\n\nGive the diagnosis a kind. wiring: every piece works alone and nothing connects them, so the connection is to be written; that is a choice the run records. fix: the code is wrong. test-correction: the test is wrong. env: the failure comes from the machine or the checkout (something missing, down or refused), and no change of the code or the tests would be the right fix. Use env only for that; say in cause what is missing and in suggestedFix what repairs it: the next round may install the listed dependencies of the project inside the folder of the run, and the card stops when that round cannot repair it.' : ''}${analysing ? `\n\n${rootCauseTask(analysing, history.map((x) => x.summary || x.note))}` : ''}`,
+If the TEST looks wrong rather than the code, say so: that is a legitimate outcome. Then do not stop at the test that failed: read every test in the test files of this change against the plan, and name in wrongTests every one that does not agree with it, each with what it asserts, what the plan says, and planReference (the plan file and line, with the words of the plan). One wrong test often has others like it, and they all go back to the tester in one pass. Leave planReference empty for a test where the plan does not settle which of the two is right.${o.loop ? '\n\nGive the diagnosis a kind. wiring: every piece works alone and nothing connects them, so the connection is to be written; that is a choice the run records. fix: the code is wrong. test-correction: the test is wrong. env: the failure comes from the machine or the checkout (something missing, down or refused), and no change of the code or the tests would be the right fix. Use env only for that; say in cause what is missing and in suggestedFix what repairs it: the next round may install the listed dependencies of the project inside the folder of the run, and the card stops when that round cannot repair it.\n\nhumanAction: fill it in only when no agent of the run may make the fix (a refused edit of a protected file such as .claude/**, a denied permission, or a step that the environment rule forbids, such as to start or recreate a service or a container). Then the card stops at once and waits for that person, so write the one action in one line: the file and the change, or the command.' : ''}${analysing ? `\n\n${rootCauseTask(analysing, history.map((x) => x.summary || x.note))}` : ''}`,
       { agentType: agentName('uw-reviewer'), label: label(`diagnose-${round}`), phase: ph.verify, schema: analysing ? rootCauseSchema(DIAGNOSIS) : DIAGNOSIS, ...modelOpt(o.diagnoserModel) }
     )
     if (analysing) {
@@ -736,6 +752,8 @@ If the TEST looks wrong rather than the code, say so: that is a legitimate outco
       failedApproach = attempt.summary || 'the change of the last round'
       await flag('root-cause', `note-root-cause-${round}`, `round ${round}: ${analysisText(next)}`, round)
     }
+
+    if (o.loop && humanOf(next)) return humanStop(humanOf(next), next)
 
     // The first diagnosis of kind env gives the next round its one repair (rule 14). A second one stops the card and the
     // run: another round would fail the same way, or "fix" it with something the user never agreed to.
@@ -841,6 +859,9 @@ ${testerRules()}`,
     ...extras(),
   }
 }
+
+/** The action a person must take that an answer names, in one line, or ''. */
+const humanOf = (answer) => (answer && typeof answer.humanAction === 'string' ? answer.humanAction.replace(/\s*\r?\n\s*/g, ' ').trim() : '')
 
 // The escalation is the blocker protocol the workflow already specifies:
 // state the problem, say what changed between attempts, give the signature,

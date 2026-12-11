@@ -2153,6 +2153,7 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
       modelFromEnv('ULTIMATE_WORKFLOW_RUNNER_MODEL', 'runnerModel');
     }
     delete args.verify;
+    delete args.mainTests;
     let planRel = typeof args.plan === 'string' ? args.plan : '';
     let data = {};
     try {
@@ -2170,9 +2171,15 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
     }
     // The build's rounds run the related tests and one full run at green, through the plugin's verify.js. The
     // path is chosen here so a model never types it (a Windows path would reach JSON with bare backslashes).
-    if (data.test_command) {
+    // A plan of several repositories may give each its own command (`test_command@<folder>`) and none to the folder
+    // itself, as a workspace folder that is no repository must: the run still tests through verify.js, with --repo,
+    // and `mainTests: false` says that the folder has no suite of its own (the Cortex M0b plan, 2026-12-11).
+    const ownCommand = Boolean(String(data.test_command || '').trim());
+    const repoCommand = Object.keys(data).some((k) => /^test_command@./.test(k) && String(data[k] || '').trim());
+    if (ownCommand || (phaseName === 'run' && repoCommand)) {
       const fwd = (p) => p.replace(/\\/g, '/');
       args.verify = `node "${fwd(path.join(pluginRoot, 'hooks', 'verify.js'))}" --plan "${fwd(planRel)}"`;
+      if (!ownCommand) args.mainTests = false;
     }
   }
   // Workflow agents start in the session's first folder, which can be another checkout: every path an agent is given
@@ -2276,7 +2283,7 @@ function runArgs(pluginRoot, cwd, args) {
         preflight = { ok: false, reason: `missing input: ${err.message}` };
       }
     }
-    return { name: c.name, title: c.title, paths: c.paths, depends: c.depends || [], carried: c.carried, briefs: b, reviewSkills, preflight, ...(Array.isArray(args.verifyCards) && args.verifyCards.includes(c.name) ? { verify: true } : {}), ...(c.committed ? { committed: c.committed } : {}), ...(c.parked ? { parked: c.parked } : {}), ...(cardsLib.statusKind(c.status) === 'dropped' ? { dropped: true, dropReason: String(c.status).replace(/^dropped;?\s*/, '') } : {}) };
+    return { name: c.name, title: c.title, paths: c.paths, depends: c.depends || [], carried: c.carried, briefs: b, reviewSkills, preflight, ...(Array.isArray(args.verifyCards) && args.verifyCards.includes(c.name) ? { verify: true } : {}), ...(c.committed ? { committed: c.committed } : {}), ...(c.parked ? { parked: c.parked } : {}), ...(c.parked && c.decision ? { decision: true } : {}), ...(cardsLib.statusKind(c.status) === 'dropped' ? { dropped: true, dropReason: String(c.status).replace(/^dropped;?\s*/, '') } : {}) };
   });
   const fwdPath = (p) => p.replace(/\\/g, '/');
   return {

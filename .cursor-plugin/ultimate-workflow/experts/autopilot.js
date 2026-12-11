@@ -3122,7 +3122,10 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
     return takeBaseline(cwd, { plan, branch: name, dir, repo, worked: own });
   };
   const planCommand = String(require('../hooks/lib/state.js').parseFrontMatter(fs.readFileSync(path.resolve(cwd, plan), 'utf8')).data.test_command || '');
-  const main = mainRepo ? baselineFor(cwd, planCommand, '', worked(cwd, earlierRecord.workBase, branch.created)) : {};
+  // A main folder with no test command of its own, in a plan whose other repositories have theirs, has no suite to
+  // take a baseline of: the run tests each repository with its own command (the Cortex M0b plan, 2026-12-11).
+  const ownSuite = Boolean(planCommand.trim()) || !others.some((r) => String(front[reposLib.keyFor('test_command', r.name)] || '').trim());
+  const main = mainRepo && ownSuite ? baselineFor(cwd, planCommand, '', worked(cwd, earlierRecord.workBase, branch.created)) : {};
   if (main.stop) return main.stop;
   const baseline = main.baseline;
   const started = [];
@@ -3446,6 +3449,8 @@ const UNREADABLE_LIMIT = 5;
 const UNREADABLE_ANALYSIS = 2;
 // How many names an answer and a reason hold: the whole list is compared.
 const NAMES_SHOWN = 20;
+// What a red round with no failed run of verify.js says: the agent ran no test, or ran none through verify.js.
+const NO_FAILED_RUN = 'verify did not run or could not read the failing tests (verify.js recorded no failed run in this round)';
 const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
 
 /** What verify.js recorded of a failed run in `dir`, taken away as it is read; null with none. A broken record is `{}`. */
@@ -3476,15 +3481,22 @@ function takeFailedRecord(dir) {
  */
 function failingTests(cwd, { plan = '', fullRun = '' }) {
   const planFile = fullRun || plan;
-  const places = planFile ? placesOf(cwd, fs.readFileSync(path.resolve(cwd, planFile), 'utf8')) : [{ name: '', dir: cwd }];
+  const planText = planFile ? fs.readFileSync(path.resolve(cwd, planFile), 'utf8') : '';
+  const all = planFile ? placesOf(cwd, planText) : [{ name: '', dir: cwd }];
+  // A full run is made only where the plan gives a test command: a folder with none has no run to read.
+  const front = fullRun ? require('../hooks/lib/state.js').parseFrontMatter(planText).data || {} : {};
+  const places = fullRun ? all.filter((p) => String(front[reposLib.keyFor('test_command', p.name)] || '').trim()) : all;
   const taken = places.map((place) => ({ place, record: takeFailedRecord(place.dir) }));
   const wanted = taken.filter((x) => (fullRun ? (jsonFile(path.join(x.place.dir, '.ultimate-workflow', 'verify.json')) || {}).passed !== true : x.record));
-  const no = (place, why) => ({ why: `${place && place.name ? `repository ${place.name}: ` : ''}${why}` });
-  if (wanted.length === 0) return no(null, 'verify.js recorded no failed run in this round');
+  // With no list, `tree` is the tree as it is now (each repository's commit and changes), so that a round which changed
+  // no file can still be told.
+  const tree = () => places.map((p) => `${p.name}:${headOf(p.dir)}:${require('./experts.js').testFingerprint(p.dir)}`).join('|');
+  const no = (place, why) => ({ why: `${place && place.name ? `repository ${place.name}: ` : ''}${why}`, tree: tree() });
+  if (wanted.length === 0) return no(null, NO_FAILED_RUN);
   const names = [];
   const prints = [];
   for (const { place, record } of wanted) {
-    if (!record) return no(place, 'verify.js recorded no failed run in this round');
+    if (!record) return no(place, NO_FAILED_RUN);
     if (record.fingerprint !== require('./experts.js').testFingerprint(place.dir)) return no(place, 'the files changed after the failed run, so it is no run of the tree as it is');
     if (record.recognised !== true || !Array.isArray(record.failures) || record.failures.length === 0) return no(place, 'the output of the failed run does not name each test that failed');
     names.push(...record.failures.map((n) => (place.name ? `${place.name}: ${n}` : String(n))));
@@ -3506,6 +3518,8 @@ function failingTests(cwd, { plan = '', fullRun = '' }) {
  * `analyse: 'unreadable'`, the fifth is a `decision`. So a loop ends unless each round brings a list of names that is new.
  * The one other stop: a red round with the same failing tests and the same tree as the red round before it changed no
  * file, so it ends the loop with `decision` at once. Card v3 of the host-practice run changed nothing for three rounds.
+ * The same holds for two unreadable rounds in a row on the same tree: card b.13.ci of the Cortex M0b run ran five such
+ * rounds against an edit that the permission classifier refused each time.
  * `failureFile` is what the round reported: the next round and the diagnosis read it.
  */
 function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFile = '', fullRun = '', plan = '', noted = false }) {
@@ -3563,8 +3577,12 @@ function loopStep(cwd, { feature, card, round, kind = 'task', status, failureFil
       }
     } else {
       entry.unreadable = out.unreadable = list.why;
+      if (list.tree) entry.tree = list.tree;
+      const last = earlier[earlier.length - 1];
       const count = earlier.filter((e) => e.unreadable).length + 1;
-      if (count >= UNREADABLE_LIMIT) reason = `code could not read the names of the failing tests in ${UNREADABLE_LIMIT} failed rounds, the limit for such rounds (the last time: ${list.why})`;
+      // Two unreadable rounds in a row on the same tree: the second changed nothing, and another round would not either.
+      if (last && last.unreadable && entry.tree && last.tree === entry.tree) reason = `round ${n} changed no file, and in this round and the round before code could not read the failing tests (the last time: ${list.why})`;
+      else if (count >= UNREADABLE_LIMIT) reason = `code could not read the names of the failing tests in ${UNREADABLE_LIMIT} failed rounds, the limit for such rounds (the last time: ${list.why})`;
       else if (count === UNREADABLE_ANALYSIS) entry.analyse = out.analyse = 'unreadable';
     }
     outcome = reason ? 'decision' : 'continue';
@@ -3850,7 +3868,7 @@ const commands = {
   'drop-card': (cwd, o) => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),
   'card-commit': (cwd, o, claimed) => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' }),
-  'card-close': (cwd, o, claimed) => savedAnswer(cwd, o, 'close.json', () => cardClose(cwd, o, claimed)),
+  'card-close': (cwd, o, claimed) => savedAnswer(cwd, o, 'close.json', () => cardClose(cwd, o, claimed), { keepDone: true }),
   'answer-read': (cwd, o) => answerRead(cwd, { feature: o.feature, card: o.card, file: o.file, session: o.session || '' }),
   'card-status': (cwd, o) => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }),
   decisions: (cwd, o) => detectDecisions(cwd, { plan: o.plan, card: o.card, feature: o.feature || '', declaredFile: o.declared || '' }),
@@ -3898,10 +3916,20 @@ function printed(fn) {
 /**
  * A command that changes state saves its whole answer in the card folder before it prints, so that a line the runner lost
  * can be read back. The old file goes first: a file that is there is the answer of this call.
+ * `keepDone`: an answer with `ok: true` that this session saved is the answer, and the command does not run again. A
+ * card-close that a runner ran a second time after the commit found nothing to commit, and the run parked the committed
+ * card (the Cortex M0b run, 2026-12-11).
  */
-function savedAnswer(cwd, o, name, make) {
+function savedAnswer(cwd, o, name, make, { keepDone = false } = {}) {
   const dir = cardDir(cwd, o.feature, o.card);
   const file = path.join(dir, name);
+  if (keepDone && o.session) {
+    const saved = jsonFile(file);
+    if (saved && typeof saved === 'object' && saved.ok === true && saved.session === String(o.session)) {
+      const { session: _, ...answer } = saved;
+      return answer;
+    }
+  }
   fs.rmSync(file, { force: true });
   const answer = make();
   runRecords.write(file, o.session ? { ...answer, session: String(o.session) } : answer);

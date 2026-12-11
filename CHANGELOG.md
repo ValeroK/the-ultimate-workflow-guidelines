@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.2] - 2026-12-11
+
+Release of the 5.8.1 changes from main; no code changes.
+
 ## [5.8.1] - 2026-12-11
 
 Fixes from the Cortex M0b run on 5.8.0 (a plan of three repositories in a workspace folder that is no repository).

@@ -287,6 +287,7 @@ Produce the complete plan document as markdown, following this shape:
 - Files explored, as a table of path and why it matters
 - **Existing-design review** -- the patterns, utilities, and conventions this touches, drawn from what the readers actually found. Prefer reuse and say what will be reused.
 - **Deviation justification** -- every place you propose departing from an existing pattern, with the current pattern, the alternative, and pros and cons for both. If there are none, write "None -- reuses existing patterns." Do not manufacture a deviation to look thorough; do not hide one to look tidy.
+- **New tools** -- a section headed exactly \`## New tools\`: each tool, package or binary the work must install that the machine or the project does not have yet (a system package, a global install, a new dependency, a downloaded binary or browser), one line each with the install command and why. Write "None." when there are none. The user approves them all once, with the plan, so the build never stops to ask for an install.
 - Open questions: return them in openQuestions, each with its class, and write no "Open questions" or "Decided by the agent" section yourself: the script writes both from your answer. ${HOLD_WORDS[2]}
 ${NEEDS_SHAPE}
 ${CARDS_SHAPE}

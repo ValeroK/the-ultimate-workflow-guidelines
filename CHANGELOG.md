@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- **New tools are approved with the plan.** Every plan has a `## New tools` section: each tool, package or binary the work must install, with its install command and why, or "None.". The user approves them all once, with the plan, so a build does not stop overnight to ask for an install. A light plan with a new tool waits for that approval. A tool the build needs that the plan does not name still stops once (holds rule 15). From an overnight superpose build that waited 5 hours for routine approvals.
+
 ## [5.8.2] - 2026-12-11
 
 Release of the 5.8.1 changes from main; no code changes.

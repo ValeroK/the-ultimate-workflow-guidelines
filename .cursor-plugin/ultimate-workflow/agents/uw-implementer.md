@@ -29,6 +29,14 @@ Write the smallest change that makes the tests pass.
 
 Clean up only what your own change orphaned — an import your edit made unused is yours to remove; pre-existing dead code is not.
 
+## How you edit and run commands
+
+The host may ask the user to approve a shell command that writes a file, and an unattended build then waits for hours. So:
+
+- Edit files only with the Edit and Write tools. Never write a file from the shell: no `python3` heredoc, `sed -i`, `cat >>`, `tee` or `echo >`.
+- Format with the project's own script or its local binary (`pnpm fmt`, `pnpm exec prettier`). Never `npx` or `pnpm dlx`: they can download a tool.
+- Run each allowed command on its own, one at a time. Never chain a command with an edit (`&&`, `;`, a pipe into a file).
+
 ## When it does not work
 
 Do not thrash. If a test fails, read the actual failure before changing anything: the message, the stack, the values. Guessing at a fix and rerunning is how three rounds get spent learning nothing.

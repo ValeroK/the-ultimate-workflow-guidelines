@@ -87,3 +87,33 @@ test('by hand, the first full run records it as old too, and a later new failure
   assert.notStrictEqual(full.status, 0, full.stdout);
   assert.match(full.stdout, new RegExp(`not in the accepted baseline:\\n  - ${NEW.replace(/\./g, '\\.')}`));
 });
+
+test('a card does not close while its own named test fails, also when that test is on the known list', async () => {
+  const PRICE = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('price is rounded', () => assert.strictEqual(require('../src/price.js')(1.4), 1));\n";
+  // A second old failure that imports the same source, so the related run takes it in. It is not the work of the card.
+  const OTHER = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('an old failure of another task', () => assert.strictEqual(typeof require('../src/price.js'), 'string'));\n";
+  /** One run of card a, whose code round writes `body` into src/price.js. */
+  const buildWith = async (body, { others = {}, old = ['price is rounded'] } = {}) => {
+    const world = h.createWorld({ files: { 'src/price.js': 'module.exports = (x) => x;\n', 'test/price.test.js': PRICE, ...others } });
+    const plan = h.planText({ front: { test_command: 'node --test', test_related_command: 'node --test {tests}' }, cards: [{ name: 'a', paths: ['src/price.js', 'test/price.test.js'] }] });
+    world.main.write(world.planFile, plan.replace('- card a works', '- `price is rounded` passes\n  file: test/price.test.js'));
+    world.confirm();
+    world.main.commit('the confirmed plan');
+    const started = world.start();
+    assert.deepStrictEqual([...baseline(world.main.dir).failures].sort(), old, 'the tests are on the accepted list');
+    const done = await world.run(started, h.standardModels({
+      cards: { a: { tests: { 'test/price.test.js': PRICE }, code: (agent, round) => agent.edit({ 'src/price.js': `module.exports = ${body};\n// round ${round}\n` }) } },
+      // The root-cause step of a loop that repeats its failing test.
+      override: (agent) => (/^diagnose-\d+$/.test(agent.role) ? { cause: 'the price is not rounded', signature: 'price', suggestedFix: 'round it', confidence: 'low', kind: 'fix', evidence: 'the failing test', whyNotFixed: 'the code does not round', plan: 'round the price' } : undefined),
+    }));
+    return { world, done, entry: done.result.cards.find((c) => c.card === 'a') };
+  };
+
+  const red = await buildWith('(x) => x * 1');
+  assert.notStrictEqual(red.entry.status, 'committed', red.done.result.summary);
+  assert.match(JSON.stringify(red.entry), /price is rounded/);
+  assert.doesNotMatch(red.world.main.git('log', '--format=%s', 'uw/run/f'), /^card a/m);
+
+  const repaired = await buildWith('(x) => Math.round(x)', { others: { 'test/other.test.js': OTHER }, old: ['an old failure of another task', 'price is rounded'] });
+  assert.strictEqual(repaired.entry.status, 'committed', repaired.done.result.summary);
+});

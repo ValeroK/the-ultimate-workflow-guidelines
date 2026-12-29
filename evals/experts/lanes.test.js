@@ -26,6 +26,39 @@ const input = (over = {}) => ({ summary: 'Needs a check on the new route.', cons
 
 // ---- plan ---------------------------------------------------------------------
 
+test('the planner is asked for the app commands in the form that the run reads', async () => {
+  const h = require('./lib/run-harness.js');
+  const { calls } = await wf('plan')(planArgs(), planResponder(answer()));
+  const { prompt } = calls.find((c) => c.label === 'synthesise');
+  const from = prompt.indexOf('**New tools**');
+  const asked = prompt.slice(from, prompt.indexOf('- Open questions', from));
+  assert.ok(from >= 0 && asked.length > 0, 'the prompt has a New tools part');
+  assert.match(asked, /running/i, 'when a card must see the app running');
+  assert.match(asked, /other running cop(y|ies)/i);
+  // The two example lines, taken as the planner reads them.
+  const lineOf = (name) => {
+    const found = new RegExp(`^[ \\t]*(?:- )?(${name}:[ \\t]*\`([^\`\\n]+)\`)[ \\t]*$`, 'm').exec(asked);
+    assert.ok(found, `no example line "${name}:" with one command in backticks:\n${asked}`);
+    return { line: found[1], command: found[2] };
+  };
+  const start = lineOf('App start');
+  const stop = lineOf('App stop');
+
+  const world = h.createWorld({
+    files: { 'src/a.js': 'module.exports = 1;\n' },
+    plan: h.planText({ front: { test_command: 'node --test', test_related_command: 'node --test {tests}' }, cards: [{ name: 'a', paths: ['src/a.js', 'test/a.test.js'] }], extra: `## New tools\n\n${start.line}\n${stop.line}` }),
+  });
+  const work = {
+    tests: { 'test/a.test.js': "require('node:test')('a is 2', () => require('node:assert').strictEqual(require('../src/a.js'), 2));\n" },
+    code: { 'src/a.js': 'module.exports = 2;\n' },
+  };
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: work } }));
+  const build = done.calls.find((c) => c.label === 'a:attempt-1');
+  assert.ok(build, done.labels().join(' '));
+  assert.ok(build.prompt.includes(start.command), 'the reader of the run returns the start command');
+  assert.ok(build.prompt.includes(stop.command), 'the reader of the run returns the stop command');
+});
+
 const PLAN_MD = '---\nplan_confirmed: false\n---\n# Plan\n\nBody of the plan.\n';
 // The experts are named in the synthesis answer; `select` is that part of the answer.
 const planResponder = (select, consult = () => input()) => (call) => {

@@ -697,8 +697,9 @@ test('gate integrity: allTestFiles skips .ultimate-workflow but reports a stray 
   }
 });
 
-// Today's one conditional skip: bash missing. A new one fails here.
+// The conditional skips: bash missing, and a test that needs a POSIX shell to kill itself. A new one fails here.
 const SKIPS = {
+  '.cursor-plugin/ultimate-workflow/hooks/verify.test.js': 1,
   'evals/experts/autopilot-fixes.test.js': 1,
 };
 

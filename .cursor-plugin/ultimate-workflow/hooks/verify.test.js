@@ -219,6 +219,138 @@ test('H6 a failing run keeps its failure lines and a long tail', () => {
   assert.match(r.stdout, /case 250/, 'the failing tail is the last 80 lines');
 });
 
+// ---- G8: a related run and the accepted list of old failures --------------------------------------
+
+// Both runners print one TAP line for each name in FAILS. EXIT fails a run that names no test.
+const NAMED = "const names = (process.env.FAILS || '').split('|').filter(Boolean); names.forEach((n, i) => console.log('not ok ' + (i + 1) + ' - ' + n)); process.exit(Number(process.env.EXIT || (names.length ? 1 : 0)))\n";
+
+function namedRepo({ related = 'node rel.js {files}' } = {}) {
+  const dir = repo({ related, full: 'node full.js' });
+  fs.writeFileSync(path.join(dir, 'rel.js'), NAMED);
+  fs.writeFileSync(path.join(dir, 'full.js'), NAMED);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'named runners');
+  return dir;
+}
+/** The list of old failures, taken and accepted with the plan's full command, on a tree with none of the work. */
+function accept(dir, names) {
+  for (const flag of ['--baseline', '--accept-baseline']) {
+    const r = run(dir, [flag, '--plan', 'PLAN-x.md'], { FAILS: names.join('|') });
+    assert.equal(r.status, 0, `${flag}: ${r.stdout}${r.stderr}`);
+  }
+}
+const relatedRun = (dir, env, plan = 'PLAN-x.md') => run(dir, ['--plan', plan], env);
+const relatedRecord = (dir) => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'verify-related.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+};
+const baselineFile = (dir) => path.join(dir, '.ultimate-workflow', 'baseline.json');
+
+test('a related run passes when only known tests fail', () => {
+  const dir = namedRepo();
+  accept(dir, ['old price']);
+  edit(dir);
+  const r = relatedRun(dir, { FAILS: 'old price' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /verify: related because/);
+  assert.match(r.stdout, /verify: .*known failure/);
+  assert.match(r.stdout, /^ {2}- old price$/m);
+  assert.equal(relatedRecord(dir).passed, true);
+});
+
+test('a related run with one new failure fails', () => {
+  const dir = namedRepo();
+  accept(dir, ['old price']);
+  edit(dir);
+  const r = relatedRun(dir, { FAILS: 'old price|brand new' });
+  assert.notEqual(r.status, 0, r.stdout);
+  const listed = /not in the accepted baseline:\r?\n((?: {2}- .*\r?\n?)+)/.exec(r.stdout);
+  assert.ok(listed, r.stdout);
+  assert.deepEqual(listed[1].trim().split(/\r?\n/).map((l) => l.trim()), ['- brand new']);
+  assert.equal(relatedRecord(dir).passed, false);
+});
+
+test('a related run is not excused by a list that does not apply', () => {
+  const listed = () => {
+    const dir = namedRepo();
+    accept(dir, ['old price']);
+    edit(dir);
+    return dir;
+  };
+  // The control: with a list that applies, the same failing run passes. Without it the four cases prove nothing.
+  const control = relatedRun(listed(), { FAILS: 'old price' });
+  assert.equal(control.status, 0, control.stdout + control.stderr);
+  const refused = (name, dir, env, plan) => {
+    const r = relatedRun(dir, env, plan);
+    assert.notEqual(r.status, 0, `${name}: ${r.stdout}`);
+    assert.match(r.stdout, /verify: related because/, name);
+    assert.equal(relatedRecord(dir).passed, false, name);
+  };
+
+  const otherPlan = listed();
+  fs.copyFileSync(path.join(otherPlan, 'PLAN-x.md'), path.join(otherPlan, 'PLAN-y.md'));
+  refused('another plan', otherPlan, { FAILS: 'old price' }, 'PLAN-y.md');
+
+  const otherCommand = listed();
+  const plan = path.join(otherCommand, 'PLAN-x.md');
+  fs.writeFileSync(plan, fs.readFileSync(plan, 'utf8').replace('test_command: node full.js', 'test_command: node full.js --all'));
+  refused('another full test command', otherCommand, { FAILS: 'old price' });
+
+  const otherLine = namedRepo();
+  const start = git(otherLine, 'rev-parse', 'HEAD').stdout.trim();
+  git(otherLine, 'commit', '-q', '--allow-empty', '-m', 'a commit that is left behind');
+  accept(otherLine, ['old price']);
+  assert.equal(git(otherLine, 'reset', '-q', '--soft', start).status, 0);
+  edit(otherLine);
+  refused('a commit that is not on this line of work', otherLine, { FAILS: 'old price' });
+
+  refused('no failing test named', listed(), { EXIT: '1' });
+});
+
+test('a related run never records a failure as old', () => {
+  const dir = namedRepo();
+  edit(dir);
+  const r = relatedRun(dir, { FAILS: 'old price', EXIT: '3' });
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /verify: related because/);
+  assert.equal(fs.existsSync(baselineFile(dir)), false);
+  assert.equal(relatedRecord(dir).passed, false);
+});
+
+test('a related run that was cut short does not pass on known failures', { skip: process.platform === 'win32' && 'no POSIX shell' }, () => {
+  // `kill -KILL $$` ends the shell that verify.js started, so the run has no exit status.
+  const dir = namedRepo({ related: "echo 'not ok 1 - old'; test -z \"$CUT\" || kill -KILL $$; exit 1; : {files}" });
+  accept(dir, ['old']);
+  edit(dir);
+  // The control: the same output from a run that ended is excused.
+  const ended = relatedRun(dir, {});
+  assert.equal(ended.status, 0, ended.stdout + ended.stderr);
+  fs.rmSync(path.join(dir, '.ultimate-workflow', 'verify-related.json'), { force: true });
+  const cut = relatedRun(dir, { CUT: '1' });
+  assert.notEqual(cut.status, 0, cut.stdout);
+  assert.match(cut.stdout, /not ok 1 - old/);
+  assert.doesNotMatch(cut.stdout, /verify: .*run passed/);
+  assert.notEqual((relatedRecord(dir) || {}).passed, true);
+});
+
+test('a related run does not say that a known test it did not run is repaired', () => {
+  const dir = namedRepo();
+  accept(dir, ['old one', 'old two']);
+  edit(dir);
+  const before = [fs.readFileSync(baselineFile(dir)), fs.readFileSync(path.join(dir, 'PLAN-x.md'))];
+  const r = relatedRun(dir, { FAILS: 'old one' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /verify: .*known failure/);
+  assert.match(r.stdout, /^ {2}- old one$/m);
+  assert.doesNotMatch(r.stdout, /old two/);
+  assert.doesNotMatch(r.stdout, /now pass/);
+  assert.deepEqual(fs.readFileSync(baselineFile(dir)), before[0]);
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'PLAN-x.md')), before[1]);
+});
+
 test('in a folder of the unattended run, a change under full_suite_paths runs the related command; outside it, the full suite', () => {
   const dir = repo({ extra: 'full_suite_paths: src/**' });
   edit(dir);

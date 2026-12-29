@@ -479,14 +479,14 @@ test('pack lists the shared plan sections, the card, its tests, cited docs, the 
   assert.doesNotMatch(text, /new-guide/, 'a doc a card is to write is neither read nor missing');
 });
 
-test('pack fails the preflight on a cited document that does not exist, and says which', () => {
+test('a cited document that is missing is a note of the pack', () => {
   const dir = repo({ plan: PLAN.replace('`docs/design.md`', '`docs/gone.md`') });
   const res = cli(dir, 'pack', '--plan', 'PLAN-calc.md', '--card', '1', '--feature', 'calc');
   const r = json(res);
-  assert.equal(r.ok, false);
-  assert.equal(res.status, 1);
-  assert.match(r.reason, /^missing input: .*docs\/gone\.md, which does not exist/);
-  assert.ok(fs.existsSync(path.join(dir, r.contextFile)), 'the pack is still written, for the parked card');
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(res.status, 0);
+  assert.ok(r.warnings.some((w) => /docs\/gone\.md, which does not exist/.test(w)), JSON.stringify(r.warnings));
+  assert.ok(fs.existsSync(path.join(dir, r.contextFile)));
 });
 
 test('pack fails the preflight on a card with no test-plan section', () => {

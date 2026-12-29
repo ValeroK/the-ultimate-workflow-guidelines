@@ -66,10 +66,21 @@ function needsOf(planText) {
   return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, hash(v.replace(/\s+/g, ' '))]));
 }
 
+const APP_LINE = /^\s*(?:[-*]\s+)?App (start|stop):\s*`([^`]+)`/;
+
+/** The commands that start and stop the project's app, from the plan's `## New tools`: `{ start?, stop? }`. */
+function appCommandsOf(planText) {
+  const all = bodyOf(planText).split(/\r?\n/);
+  const range = cardsLib.sectionRange(all, 'new tools');
+  const found = range ? all.slice(range.start, range.end).map((l) => APP_LINE.exec(l)).filter(Boolean) : [];
+  return Object.fromEntries(found.map((m) => [m[1], m[2].trim()]));
+}
+
 function commandsOf(planText) {
   const data = stateLib.parseFrontMatter(planText).data || {};
   const keys = Object.keys(data).filter((k) => COMMAND_KEY.test(k) && String(data[k]).trim() !== '').sort();
-  return Object.fromEntries(keys.map((k) => [k, hash(data[k])]));
+  const app = Object.entries(appCommandsOf(planText)).map(([k, v]) => [`App ${k}`, hash(v)]);
+  return Object.fromEntries([...keys.map((k) => [k, hash(data[k])]), ...app]);
 }
 
 /**
@@ -157,4 +168,4 @@ function testsHash(lines) {
 /** `tier: light` in the front matter, written whole: any other value is larger work (rule 1). */
 const isLight = (planText) => (stateLib.parseFrontMatter(planText).data || {}).tier === 'light';
 
-module.exports = { hash, lineHashes, testLines, packed, unpacked, approvedLines, isSmall, userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, testsHash, isLight };
+module.exports = { appCommandsOf, hash, lineHashes, testLines, packed, unpacked, approvedLines, isSmall, userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, testsHash, isLight };

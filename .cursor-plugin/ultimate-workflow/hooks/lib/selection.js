@@ -92,7 +92,26 @@ const RUNNERS = [
   ['js', /\b(vitest|jest|mocha|ava|playwright|npm|npx|pnpm|yarn|bun|deno|node)\b/],
 ];
 const languageOf = (file) => (LANGUAGES.find(([, re]) => re.test(file)) || [''])[0];
-const runnerLanguage = (command) => (RUNNERS.find(([, re]) => re.test(command)) || [''])[0];
+const runnerLanguages = (command) => RUNNERS.filter(([, re]) => re.test(command)).map(([language]) => language);
+// Data beside the tests (fixtures, snapshots) is in a test folder and is no test.
+const DATA_FILE = /\.(json|jsonl|ya?ml|toml|xml|csv|tsv|txt|md|html|snap|sql|pdf|png|jpe?g|gif|svg|bin)$/i;
+
+/**
+ * A command with runners of two languages: each part between `&&`, `||` and `;` gets the names its own runner can run,
+ * and a part that gets none is left out, so that its runner does not run everything or fail on an empty list.
+ */
+function commandPerRunner(template, fill, names) {
+  const pieces = template.split(/(&&|\|\||;)/);
+  let out = '';
+  for (let i = 0; i < pieces.length; i += 2) {
+    const runs = runnerLanguages(pieces[i]);
+    const own = (list) => list.filter((f) => runs.length === 0 || !languageOf(f) || runs.includes(languageOf(f)));
+    const wanted = [...(pieces[i].includes('{files}') ? names.files : []), ...(pieces[i].includes('{tests}') ? names.tests : [])];
+    if (/\{files\}|\{tests\}/.test(pieces[i]) && own(wanted).length === 0) continue;
+    out += (out ? pieces[i - 1] : '') + fill(pieces[i], own(names.files), own(names.tests));
+  }
+  return out.trim();
+}
 
 /**
  * @param {object} input
@@ -132,10 +151,10 @@ function select({ changed = [], relatedTests = [], data = {}, platform, inRun = 
 
   // Known runner: only tests in its language, changed ones included. Runner not known: a changed test stays,
   // and a related test must be in the language of a changed source file.
-  const runs = runnerLanguage(template);
+  const runs = runnerLanguages(template);
   const sourceLanguages = new Set(files.filter((f) => !isTest(f)).map(languageOf).filter(Boolean));
-  const runnable = (f) => !runs || !languageOf(f) || languageOf(f) === runs;
-  const sameLanguage = (f) => Boolean(runs) || !languageOf(f) || sourceLanguages.size === 0 || sourceLanguages.has(languageOf(f));
+  const runnable = (f) => !DATA_FILE.test(f) && (runs.length === 0 || !languageOf(f) || runs.includes(languageOf(f)));
+  const sameLanguage = (f) => runs.length > 0 || !languageOf(f) || sourceLanguages.size === 0 || sourceLanguages.has(languageOf(f));
   const tests = [...new Set([...files.filter(isTest).filter(runnable), ...relatedTests.map(named).filter(runnable).filter(sameLanguage)])].sort();
   if (/\{tests\}/.test(template) && tests.length === 0) return asFull('no test file uses the changed files');
 
@@ -143,7 +162,8 @@ function select({ changed = [], relatedTests = [], data = {}, platform, inRun = 
   const posixShell = (platform || process.platform) !== 'win32' || Boolean(data.test_shell) || /^\s*(bash|sh)(\.exe)?\s+-c\s/.test(template);
   const list = (names) => names.map((n) => quote(n, posixShell)).join(' ');
   // A function, so that `$'` or `$&` in a name is not read as a replacement pattern.
-  const command = template.replace(/\{files\}/g, () => list(files)).replace(/\{tests\}/g, () => list(tests));
+  const fill = (part, ownFiles, ownTests) => part.replace(/\{files\}/g, () => list(ownFiles)).replace(/\{tests\}/g, () => list(ownTests));
+  const command = runs.length > 1 ? commandPerRunner(template, fill, { files, tests }) : fill(template, files, tests);
   const what = /\{tests\}/.test(template) ? `${tests.length} test file${tests.length === 1 ? '' : 's'}` : `${files.length} changed file${files.length === 1 ? '' : 's'}`;
   const why = broad ? `${what}; ${broad}, and the run makes the full run after all the cards` : `${what}, no config or setup changed`;
   return { mode: 'related', reason: why, command, files, tests };

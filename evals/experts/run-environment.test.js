@@ -62,6 +62,81 @@ function confirm(dir) {
 }
 const start = (dir, env) => answer(cli(dir, ['run-start', '--plan', 'PLAN-env.md', '--feature', 'env'], env));
 
+// ---- G10: the app commands of the confirmed plan ----------------------------------------------
+
+const f = require('./lib/holds-finish-world.js');
+
+const INSTALL = 'npm install --save-dev screenshot-tool';
+const START = 'node tools/app.js start --free-port';
+const STOP = 'node tools/app.js stop --own';
+const WITH_APP = `## New tools\n\n- \`${INSTALL}\`, for the screenshots\nApp start: \`${START}\`\nApp stop: \`${STOP}\``;
+const EXCEPTION = /\b(except|exception|other than|apart from|unless)\b/i;
+
+/** A whole run with one card, one review fix and one repair of the full run: the three kinds of prompt that edit. */
+function editingWorld(newTools) {
+  return f.setup({ files: { ...f.FILES, 'test/b.test.js': f.typeTest('b') }, extra: newTools });
+}
+async function editingPrompts(world, started) {
+  const done = await world.run(started || world.start(), f.h.standardModels({
+    cards: { a: f.WORK },
+    findings: { correctness: [f.finding('src/b.js')] },
+    override: (agent) => {
+      if (f.isDiagnose(agent)) return f.diagnosis();
+      // The test of b changes with it, so the related run of this fix runs that test and not the full suite.
+      if (f.isReviewFix(agent)) return f.fixes(agent, { 'src/b.js': f.source(2), 'test/b.test.js': `${f.typeTest('b')}// checked\n` });
+      if (f.isFullFix(agent)) return f.fixes(agent, { 'src/c.js': f.AGREED });
+      return undefined;
+    },
+  }));
+  return ['a:attempt-1', 'review-fix:1', 'full-suite:fix-1'].map((label) => {
+    const call = done.calls.find((c) => c.label === label);
+    assert.ok(call, `no agent "${label}": ${done.labels().join(' ')}`);
+    return call;
+  });
+}
+/** What follows "start no service" up to the end of the rule: where an exception to it is written. */
+const afterNoService = (call) => {
+  const at = call.prompt.indexOf('start no service');
+  assert.ok(at >= 0, `${call.label} does not say "start no service"`);
+  return call.prompt.slice(at, at + 300);
+};
+const humanActionOf = (build) => build.schema.properties.humanAction.description;
+
+test('the environment rule names only the app commands of the confirmed plan', async () => {
+  const calls = await editingPrompts(editingWorld(WITH_APP));
+  for (const call of calls) {
+    assert.ok(call.prompt.includes(START), `${call.label} does not name the start command`);
+    assert.ok(call.prompt.includes(STOP), `${call.label} does not name the stop command`);
+    assert.ok(!call.prompt.includes(INSTALL), `${call.label} names the install command`);
+    assert.match(call.prompt, /container[^.\n]*another checkout|another checkout[^.\n]*container/i, call.label);
+    assert.match(afterNoService(call), EXCEPTION, call.label);
+  }
+  assert.match(humanActionOf(calls[0]), EXCEPTION);
+
+  for (const newTools of [`## New tools\n\n- \`${INSTALL}\`, for the screenshots`, '## New tools\n\nNone.']) {
+    const plain = await editingPrompts(editingWorld(newTools));
+    for (const call of plain) assert.doesNotMatch(afterNoService(call), EXCEPTION, `${call.label} with ${newTools}`);
+    assert.doesNotMatch(humanActionOf(plain[0]), EXCEPTION, newTools);
+  }
+});
+
+test('an app command changed after the confirmation is not given to an agent', async () => {
+  // The control: the confirmed command does reach the agent, so its absence below says something.
+  const [build] = await editingPrompts(editingWorld(WITH_APP));
+  assert.ok(build.prompt.includes(START), 'the confirmed start command reaches the build');
+
+  const world = editingWorld(WITH_APP);
+  const changed = 'node tools/app.js start --port 5180';
+  world.main.write(world.planFile, world.main.read(world.planFile).replace(START, changed));
+  world.main.commit('the start command changed after the confirmation');
+  const started = world.start({ refused: true });
+  if (!started.answer || started.answer.ok !== true) {
+    assert.equal(started.answer && started.answer.needs, 'confirmation', started.stdout + started.stderr);
+    return;
+  }
+  for (const call of await editingPrompts(world, started)) assert.ok(!call.prompt.includes(changed), `${call.label} holds the changed command`);
+});
+
 test('a suite that fails with no recognised test name stops run-start, with the log and what the worktree lacks', () => {
   const dir = worktree();
   const r = start(dir);

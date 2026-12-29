@@ -119,6 +119,28 @@ test('a runner that is not known: a related test must be in the language of a ch
   assert.deepStrictEqual(r.tests, ['tests/test_integrity.py', 'ui/tests/changed.test.tsx']);
 });
 
+test('a related command with two runners runs the tests of both languages', () => {
+  const input = { changed: ['scripts/harness.py', 'web/src/a.ts'], relatedTests: ['tests/test_harness.py', 'web/tests/a.test.ts'] };
+  const both = select({ ...input, data: { test_command: 'make test', test_related_command: 'uv run pytest {tests} && npx vitest run {tests}' } });
+  assert.equal(both.mode, 'related');
+  assert.deepStrictEqual(both.tests, ['tests/test_harness.py', 'web/tests/a.test.ts']);
+  assert.match(both.command, /tests\/test_harness\.py/);
+  assert.match(both.command, /web\/tests\/a\.test\.ts/);
+  assert.deepStrictEqual(select({ ...input, data: PYTEST }).tests, ['tests/test_harness.py']);
+  assert.deepStrictEqual(select({ ...input, data: { test_command: 'npm test', test_related_command: 'npx vitest run {tests}' } }).tests, ['web/tests/a.test.ts']);
+});
+
+test('a data file in a test folder is not passed to a test runner', () => {
+  const data = { test_command: 'npm test', test_related_command: 'npx vitest run {tests}' };
+  const beside = select({ changed: ['web/src/a.ts', 'web/src/test/fixtures/a.json'], relatedTests: ['web/src/a.test.ts'], data });
+  assert.equal(beside.mode, 'related');
+  assert.deepStrictEqual(beside.tests, ['web/src/a.test.ts']);
+  assert.doesNotMatch(beside.command, /a\.json/);
+  const alone = select({ changed: ['web/src/test/fixtures/a.json'], relatedTests: [], data });
+  assert.equal(alone.mode, 'full');
+  assert.equal(alone.command, 'npm test');
+});
+
 test('when the language rule leaves no test, the full suite runs, never an empty run', () => {
   const r = select({ changed: ['scripts/harness.py'], relatedTests: ['ui/tests/selection.test.tsx'], data: PYTEST });
   assert.equal(r.mode, 'full');

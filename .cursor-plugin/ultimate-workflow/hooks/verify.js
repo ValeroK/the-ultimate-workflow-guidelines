@@ -430,6 +430,25 @@ function judge(code, output, baseline) {
   };
 }
 
+/**
+ * The accepted list without the tests that the Tests section of a running card names: the card has to make them pass,
+ * so a related run does not excuse them.
+ */
+function withoutOwnTests(baseline, planFile) {
+  if (!planFile) return baseline;
+  const { testSection } = require('../experts/autopilot.js');
+  const text = fs.readFileSync(planFile, 'utf8');
+  const cards = require('../experts/cards.js').parseCards(text);
+  const lines = text.split(/\r?\n/);
+  const named = cards
+    .filter((c) => /^(running|resumed)\b/.test(c.status || ''))
+    .map((c) => testSection(text, c.name, cards.length))
+    .map((s) => (s ? lines.slice(s.start - 1, s.end).join('\n') : ''))
+    .join('\n');
+  // pytest names a test `path::name`, and a plan names the test.
+  return { ...baseline, failures: baseline.failures.filter((n) => !named.includes(n.split('::').pop())) };
+}
+
 /** The shared writer, but a document without front matter comes back unchanged (the shape callers of this export rely on). */
 function lenientFrontLine(text, key, value) {
   return stateLib.splitFrontMatter(text) ? stateLib.setFrontLine(text, key, value) : text;
@@ -1079,7 +1098,8 @@ function main(argv, startDir = process.cwd()) {
   let verdict = null;
   let acceptedBaseline = null;
   let baselineWhyNot = '';
-  if (choice.mode === 'full' && code !== 0 && !abnormal) {
+  // A related run is judged against the same list, which was taken with the plan's full command. It never records one.
+  if (code !== 0 && !abnormal) {
     const planFile = opts.plan || stateLib.readState(cwd).file || '';
     if (committedWhy) console.log(`verify: these failures are not recorded as old: ${committedWhy}.`);
     if (mayRecord && !cannotRun(code)) {
@@ -1087,9 +1107,9 @@ function main(argv, startDir = process.cwd()) {
       if (found.recognised) recordOld(cwd, { command: choice.command, exit: code, names: found.names, planFile: planOfCall(), repo: opts.repo });
     }
     const baseline = readBaseline(cwd);
-    const status = baselineStatus(baseline, cwd, choice.command, planFile ? path.basename(planFile) : '');
+    const status = baselineStatus(baseline, cwd, String(data.test_command).trim(), planFile ? path.basename(planFile) : '');
     if (status.applies) {
-      verdict = judge(code, fullOutput, baseline);
+      verdict = judge(code, fullOutput, choice.mode === 'full' ? baseline : withoutOwnTests(baseline, planOfCall()));
       acceptedBaseline = baseline;
     } else {
       baselineWhyNot = status.why;
@@ -1104,7 +1124,7 @@ function main(argv, startDir = process.cwd()) {
   }
   const testsPassed = code === 0 || Boolean(verdict && verdict.passed);
   const passedFull = testsPassed && checkState !== 'failed';
-  const passedRun = choice.mode === 'full' ? passedFull : code === 0;
+  const passedRun = choice.mode === 'full' ? passedFull : testsPassed;
   // A run that did not end printed only a part, so its names are not trusted. Output that was not captured names none.
   // A failing check has no test names, so the names of this run do not account for every failure (rule 11).
   const named = abnormal || (checkState === 'failed' && testsPassed) ? { recognised: false, failures: [] } : failedTests(code, fullOutput, verdict);
@@ -1118,7 +1138,7 @@ function main(argv, startDir = process.cwd()) {
   }
   if (choice.mode === 'related' && !abnormal) {
     try {
-      recordRelated(cwd, { passed: code === 0, command: choice.command }, targetedPath ? { targeted: targetedPath, head: headSha(cwd) } : {});
+      recordRelated(cwd, { passed: testsPassed, command: choice.command }, targetedPath ? { targeted: targetedPath, head: headSha(cwd) } : {});
     } catch {}
   }
   const hint = rewriteHint(cwd, before, data);
@@ -1127,7 +1147,7 @@ function main(argv, startDir = process.cwd()) {
   if (checkState === 'old') console.log(`verify: the check command still fails and was failing before this work, so it does not block. A new error of it is not seen: \`${check.command}\``);
   if (verdict && verdict.passed) {
     const fixed = verdict.fixed.length ? `; ${verdict.fixed.length} of the known failures now pass` : '';
-    console.log(`verify: full run passed with ${verdict.known.length} known failure${verdict.known.length === 1 ? '' : 's'} (the accepted baseline) and 0 new${fixed}`);
+    console.log(`verify: ${choice.mode} run passed with ${verdict.known.length} known failure${verdict.known.length === 1 ? '' : 's'} (the accepted baseline) and 0 new${choice.mode === 'full' ? fixed : ''}`);
     // Said again every time it is relied on, so a list nobody looked at shows up in the build report.
     console.log(`verify: ${acceptedBaseline && acceptedBaseline.by === 'code' ? 'recorded as old' : 'accepted'}${acceptedBaseline && acceptedBaseline.acceptedAt ? ` on ${acceptedBaseline.acceptedAt}` : ''}; these tests were not run to green:`);
     for (const n of verdict.known.slice(0, 20)) console.log(`  - ${n}`);
@@ -1135,9 +1155,9 @@ function main(argv, startDir = process.cwd()) {
     return checkState === 'failed' ? check.code || 1 : 0;
   }
   if (verdict && verdict.unrecognised) {
-    console.log(`verify: full run failed (exit ${code}) and the failing tests could not be told apart from the accepted baseline, so it does not pass`);
+    console.log(`verify: ${choice.mode} run failed (exit ${code}) and the failing tests could not be told apart from the accepted baseline, so it does not pass`);
   } else if (verdict) {
-    console.log(`verify: full run failed (exit ${code}): ${verdict.newFailures.length} failing test${verdict.newFailures.length === 1 ? ' is' : 's are'} not in the accepted baseline:`);
+    console.log(`verify: ${choice.mode} run failed (exit ${code}): ${verdict.newFailures.length} failing test${verdict.newFailures.length === 1 ? ' is' : 's are'} not in the accepted baseline:`);
     for (const n of verdict.newFailures.slice(0, 20)) console.log(`  - ${n}`);
   } else {
     console.log(`verify: ${choice.mode} run ${code !== 0 ? `failed (exit ${code})` : checkState === 'failed' ? 'does not pass: the tests passed and the check command failed' : 'passed'}`);

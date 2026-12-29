@@ -525,14 +525,14 @@ test('rule 5: a measure line over its limit does not block the confirmation or t
 });
 
 test('rule 5: missing build input is repaired by the agent and does not stop', () => {
-  // The tests of card a cite a document that is not there.
-  const world = worldWith(planOf({ tests: TESTS.replace('- a gives two\n', '- a gives two, as `docs/spec.md` says\n') }));
+  // Card c has no section under Tests, so its build has no test-plan section.
+  const world = worldWith(planOf().replace('tasks: a\n', 'tasks: a, c\n').replace('\n## Tests\n', '- c: more\n  paths: src/c.js\n\n## Tests\n'));
   userConfirmsPlan(world);
   const first = codeConfirmed(world);
   assertCurrent(world);
-  assert.ok(Array.isArray(first.missingInput) && first.missingInput.some((m) => m.card === 'a' && m.problem.includes('docs/spec.md')), JSON.stringify(first));
+  assert.ok(Array.isArray(first.missingInput) && first.missingInput.some((m) => m.card === 'c' && m.problem.includes('no test-plan section')), JSON.stringify(first));
   assert.strictEqual(first.repair, rowOf(5).agent);
-  world.main.write('docs/spec.md', '# Spec\n');
+  change(world, '- two end to end', '- two end to end\n  proves: N1\n\n### c: more\n\n- c works');
   const second = codeConfirmed(world);
   assert.strictEqual(second.missingInput, undefined, JSON.stringify(second));
   world.main.commit('the repaired input');

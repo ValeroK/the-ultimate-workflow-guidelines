@@ -10,7 +10,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const {
-  h, rowOf, source, testOf, FRONT, card, work, worldOf, entryOf, promptOf, finishedReport, subjects, red, plainWorld, step, answerOf, rounds, A, B, fails, analysis, ANALYSED, ROOT_STEP, wrote, stepsOf, fakeRun,
+  h, rowOf, source, testOf, FRONT, FILES, card, work, worldOf, entryOf, promptOf, finishedReport, subjects, red, plainWorld, step, answerOf, rounds, A, B, fails, analysis, ANALYSED, ROOT_STEP, wrote, stepsOf, fakeRun,
 } = require('./lib/holds-loop-world.js');
 
 // ---- rule 11 ----------------------------------------------------------------------------------
@@ -243,28 +243,32 @@ test('rule 11: an implementer that returns nothing still parks the card', async 
 // ---- rule 5: the repair step of a card whose input is missing ---------------------------------
 
 test('rule 5: a card whose input is missing gets one repair step before it is parked', async () => {
+  // The missing input: the heading of card a's tests does not name the card. A missing cited document is only a note.
+  const rename = (world, from, to) => world.main.write(world.planFile, world.main.read(world.planFile).replace(from, to));
   const rows = {
-    'the agent repairs it': { repair: (agent) => (agent.edit({ 'docs/spec.md': '# Spec\n\nThe value is two.\n' }), { repaired: true, summary: 'MARK-wrote docs/spec.md' }), status: 'committed' },
+    'the agent repairs it': { repair: (agent, world) => (rename(world, '### the value', '### a: card a'), { repaired: true, summary: 'MARK-named the card in its test heading' }), status: 'committed' },
     'it stays missing': { repair: () => ({ repaired: false, summary: 'MARK-nothing to write it from' }), status: 'parked' },
     'the agent returns nothing': { repair: () => null, status: 'parked' },
   };
   for (const [label, row] of Object.entries(rows)) {
-    const world = worldOf(['a'], { extra: '## Context\n\nSee `docs/spec.md`.' });
+    // Each test cites the goal, so that code confirms the plan again after the repair renames a heading.
+    const plan = h.planText({ front: FRONT, cards: [card('a'), card('b')], extra: '## Goal\n\n- G1. The value is two.' }).replace(/- card \w works/g, '$&\n  proves: G1');
+    const world = h.createWorld({ files: FILES, plan: plan.replace('### a: card a', '### the value') });
     const head = world.main.head();
     const done = await world.run(world.start(), h.standardModels({
-      cards: { a: work('a') },
-      override: (agent) => (agent.who === 'a' && agent.role === 'repair-input' ? row.repair(agent) : undefined),
-    }), { maxCalls: 60 });
+      cards: { a: work('a'), b: work('b') },
+      override: (agent) => (agent.who === 'a' && agent.role === 'repair-input' ? row.repair(agent, world) : undefined),
+    }), { maxCalls: 80 });
     assert.strictEqual(done.labels().filter((l) => l === 'a:repair-input').length, 1, `${label}: ${done.labels().join(' ')}`);
-    assert.match(promptOf(done, 'a:repair-input'), /docs\/spec\.md, which does not exist/, label);
+    assert.match(promptOf(done, 'a:repair-input'), /no test-plan section for card a/, label);
     assert.strictEqual(entryOf(done, 'a').status, row.status, `${label}: ${done.result.summary}`);
     const report = finishedReport(world, done.result);
     if (row.status === 'committed') {
       assert.match(report, new RegExp(`^- card a.*${rowOf(5).user}`, 'm'), report);
     } else {
-      assert.match(entryOf(done, 'a').reason, /missing input: .*docs\/spec\.md/, label);
+      assert.match(entryOf(done, 'a').reason, /missing input: no test-plan section for card a/, label);
       assert.ok(!done.labels().includes('a:write-tests'), label);
-      assert.deepStrictEqual(subjects(world, head), [], label);
+      assert.deepStrictEqual(subjects(world, head).filter((s) => s.startsWith('card a')), [], label);
     }
   }
 });

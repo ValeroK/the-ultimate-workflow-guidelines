@@ -901,7 +901,7 @@ function present(opts) {
   const inputs = confirm === 'tests_confirmed' ? checkInputs(cwd, path.relative(cwd, at(outFile)).split(path.sep).join('/'), text) : {};
   // A plan check the agent repairs (rule 3): a card path that no git repository of this folder holds cannot be built.
   const noRepository = require('../lib/repos.js').usedBy(cwd, require('./cards.js').parseCards(text)).outside;
-  // And a cited document that does not exist and that no card writes: the run would park every card as missing input.
+  // And a cited document that does not exist and that no card writes: the run only notes it, so no card reads it.
   const missingCited = require('./cards.js').parseCards(text).length > 0 ? require('./autopilot.js').unresolvedCitations(cwd, text) : [];
   return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...inputs, ...(planReports.length ? { planReports } : {}), ...(noRepository.length ? { noRepository } : {}), ...(missingCited.length ? { missingCited } : {}) };
 }
@@ -2119,6 +2119,10 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${argsFile} must hold a JSON object`);
     Object.assign(args, v);
   }
+  // The longest time a test run may take in the foreground is the host's setting. Read here, because a phase script has
+  // no `process`; only the two phases with the build loop use it.
+  const timeout = String(process.env.BASH_MAX_TIMEOUT_MS || '');
+  if ((phaseName === 'run' || phaseName === 'build') && /^[1-9]\d*$/.test(timeout)) args.testTimeoutMs = Number(timeout);
   // The run files of one plan have a folder of their own: the run's is that of its feature, and a phase by hand writes
   // beside its arguments file when that is in such a folder. A refused folder stops before anything is written.
   const { FEATURE, featureDir } = require('../lib/run-folder.js');

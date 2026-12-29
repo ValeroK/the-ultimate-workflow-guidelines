@@ -51,11 +51,11 @@ test('fault 17: a backticked name with no slash that does not exist is a pack wa
   const r = pack(dir);
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.ok((r.warnings || []).some((w) => /README\.md/.test(w) && /does not exist/.test(w)), JSON.stringify(r.warnings));
-  // A name with a folder that is missing is still an input the run cannot do without.
+  // A name with a folder that is missing is a note too.
   const missing = planRepo('Read `docs/missing.md` first.');
-  const bad = pack(missing);
-  assert.strictEqual(bad.ok, false);
-  assert.match(bad.reason, /docs\/missing\.md/);
+  const noted = pack(missing);
+  assert.strictEqual(noted.ok, true, JSON.stringify(noted));
+  assert.ok(noted.warnings.some((w) => /docs\/missing\.md, which does not exist/.test(w)), JSON.stringify(noted.warnings));
 });
 
 test('fault 19: run-start refuses when the plugin root is another checkout of the same repository', () => {

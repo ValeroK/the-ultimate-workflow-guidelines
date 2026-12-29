@@ -148,8 +148,8 @@ function citedDocs(planText) {
 }
 
 /**
- * The cited documents with a folder that do not exist and that no card's paths cover (so no card writes them): each one
- * parks every card of the run as missing input. `present` names them before the user sees the plan, so the plan's own
+ * The cited documents with a folder that do not exist and that no card's paths cover (so no card writes them). The run
+ * only notes them. `present` names them before the user sees the plan, so the plan's own
  * repair fixes them then and not after the confirmation (a real plan cited `commands/feature.md` for
  * `.cursor-plugin/ultimate-workflow/commands/feature.md`, and its goals had to be confirmed again).
  */
@@ -193,9 +193,9 @@ const RUN_ADDED = /^(fixup|findings|full-suite)(-|$)/i;
 
 /**
  * The context pack for one card: the paths its agents read, each with a one-line summary, written
- * to cards/<card>/context.md. Preflight in the same step: a document the plan cites that does not
- * exist (and that no card is to create), or no test-plan section for the card, fails with a reason
- * the run turns into a park.
+ * to cards/<card>/context.md. Preflight in the same step: no test-plan section for the card fails
+ * with a reason the run turns into a park. A cited document that does not exist (and that no card
+ * is to create) is a warning.
  */
 function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, dry = false }) {
   if (!plan) throw new Error('pack needs --plan');
@@ -250,8 +250,8 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
       // A large file is not pasted: the line hint of the plan says where to read, and the agent reads that part.
       add(doc, `${summaryOf(at(doc)) || 'cited by the plan'}${hintOf(doc) ? ` (the plan points at ${hintOf(doc)}: read that part)` : ''}`, { role });
     }
-    // A name with no folder is often a word in backticks, not a path: it is a warning, and a path with a folder still has to exist.
-    else if (!byCard) (doc.includes('/') ? problems : packWarnings).push(`the plan cites ${doc}, which does not exist`);
+    // A missing document is a note and parks no card.
+    else if (!byCard) packWarnings.push(`the plan cites ${doc}, which does not exist`);
   }
   for (const f of ['AGENTS.md', 'CLAUDE.md']) if (fs.existsSync(path.join(cwd, f))) add(f, 'project rules and Gotchas', { role: 'conditional' });
   for (const { path: topical, how, matches = 0 } of matchingTopicals(cwd, card, memoryLib.rootOfPlan(planText))) {
@@ -3321,7 +3321,9 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   const planNow = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const { situation, map: needMap } = cardsLib.parseNeeds(planNow);
   const situationArgs = situation ? { situation: situation.word, pinned: require('./needs.js').pinnedIds(planNow), verifyCards: [...new Set(needMap.flatMap((m) => m.verify))] } : {};
-  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, related: namesTests(front.test_related_command), ...situationArgs, session: crypto.randomBytes(8).toString('hex'), ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir, related: r.related })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
+  // Read once, from the plan this start found confirmed: an agent gets no command that changed since.
+  const appCommands = require('../lib/confirm.js').appCommandsOf(planNow);
+  fs.writeFileSync(argsFile, `${JSON.stringify({ plan: fwd(plan), feature, related: namesTests(front.test_related_command), ...situationArgs, ...(Object.keys(appCommands).length ? { appCommands } : {}), session: crypto.randomBytes(8).toString('hex'), ...(started.length ? { repos: started.map((r) => ({ name: r.name, dir: r.dir, related: r.related })) } : {}), ...(resume ? { resume } : {}), ...(implementerModel ? { implementerModel } : {}), ...(runnerModel ? { runnerModel } : {}), ...(diagnoserModel ? { diagnoserModel } : {}) }, null, 2)}\n`);
   const memoryRoot = path.resolve(cwd, memoryLib.rootOfPlan(fs.readFileSync(path.resolve(cwd, plan), 'utf8')));
   let warnings = [];
   if (fs.existsSync(path.join(memoryRoot, 'memory.md'))) {

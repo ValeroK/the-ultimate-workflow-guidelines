@@ -117,3 +117,13 @@ test('a card does not close while its own named test fails, also when that test 
   const repaired = await buildWith('(x) => Math.round(x)', { others: { 'test/other.test.js': OTHER }, old: ['an old failure of another task', 'price is rounded'] });
   assert.strictEqual(repaired.entry.status, 'committed', repaired.done.result.summary);
 });
+
+test('an old failure of a pytest case with parameters is not excused when the running card names the test', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-known-')));
+  const file = path.join(dir, 'PLAN-p.md');
+  const plan = h.planText({ cards: [{ name: 'a', paths: ['tests/test_price.py'] }] });
+  fs.writeFileSync(file, plan.replace('- card a works', '- `test_price` passes').replace(/^(- a: .*)$/m, '$1\n  status: running'));
+  const failures = ['tests/test_price.py::test_price[fr]', 'tests/test_price.py::test_price[a::b]', 'tests/test_x.py::test_other[fr]'];
+  assert.deepStrictEqual(verify.withoutOwnTests({ failures }, file).failures, ['tests/test_x.py::test_other[fr]']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

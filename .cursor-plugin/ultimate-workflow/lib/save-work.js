@@ -147,12 +147,22 @@ function folderEntry(dir, file, known) {
   return { mode: executable ? '100755' : '100644', sha: blobOf(dir, fs.readFileSync(path.join(dir, file))) };
 }
 
-/** The tree of HEAD with `files` as `entryFor` gives them. Made in a temporary index: the real one is not touched. */
-function treeWith(dir, files, entryFor) {
+/** The tree that `change(env)` makes of HEAD in a temporary index: the real one is not touched. */
+function treeOf(dir, change) {
   const index = path.join(os.tmpdir(), `uw-save-${process.pid}-${crypto.randomBytes(6).toString('hex')}.index`);
   const env = { GIT_INDEX_FILE: index };
   try {
     git(dir, ['read-tree', 'HEAD'], { env });
+    change(env);
+    return git(dir, ['write-tree'], { env }).stdout.trim();
+  } finally {
+    fs.rmSync(index, { force: true });
+  }
+}
+
+/** The tree of HEAD with `files` as `entryFor` gives them. */
+function treeWith(dir, files, entryFor) {
+  return treeOf(dir, (env) => {
     const there = indexEntries(dir, env);
     // Every removal first: a file can take the place of a folder.
     const out = files.filter((f) => there.has(f)).map((f) => `0 ${'0'.repeat(there.get(f).sha.length)}\t${f}`);
@@ -162,10 +172,7 @@ function treeWith(dir, files, entryFor) {
       if (e) out.push(`${e.mode} ${e.sha}\t${file.replace(/\/$/, '')}`);
     }
     if (out.length > 0) git(dir, ['update-index', '-z', '--index-info'], { env, input: `${out.join('\0')}\0` });
-    return git(dir, ['write-tree'], { env }).stdout.trim();
-  } finally {
-    fs.rmSync(index, { force: true });
-  }
+  });
 }
 
 const commitTree = (dir, tree, parent, message) => git(dir, ['commit-tree', tree, '-p', parent, '-m', message], { env: who() }).stdout.trim();
@@ -173,13 +180,14 @@ const headCommit = (dir) => git(dir, ['rev-parse', 'HEAD']).stdout.trim();
 
 /**
  * One commit of HEAD with these files as the folder has them, as objects only: no ref moves and no file changes. `states`
- * is what `putBack` compares with, read before the files are.
+ * is what `putBack` compares with, read before the files are. The files are kept byte for byte, or as `stage(dir, files,
+ * env)` stages them: a park is applied again as a patch, so its line endings have to be those of a commit.
  */
-function folderCommit(dir, files, message, parent = headCommit(dir)) {
+function folderCommit(dir, files, message, { parent = headCommit(dir), stage } = {}) {
   const states = new Map(files.map((f) => [f, heldEdits.stateOf(dir, f)]));
   const head = headEntries(dir);
   const staged = indexEntries(dir);
-  const tree = treeWith(dir, files, (f) => folderEntry(dir, f, staged.get(f) || head.get(f)));
+  const tree = stage ? treeOf(dir, (env) => stage(dir, files, env)) : treeWith(dir, files, (f) => folderEntry(dir, f, staged.get(f) || head.get(f)));
   return { commit: commitTree(dir, tree, parent, message), tree, files, states };
 }
 
@@ -189,7 +197,7 @@ function saveCommit(dir, files, message) {
   const staged = indexEntries(dir);
   const headTree = git(dir, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
   const stagedTree = treeWith(dir, files, (f) => staged.get(f) || null);
-  const saved = folderCommit(dir, files, message, head);
+  const saved = folderCommit(dir, files, message, { parent: head });
   if (stagedTree === headTree || stagedTree === saved.tree) return saved;
   const below = commitTree(dir, stagedTree, head, `${message} (what was staged)`);
   return { ...saved, commit: commitTree(dir, saved.tree, below, message) };
@@ -246,4 +254,4 @@ function putBack(dir, { files, states }) {
   literal(['checkout', '-q', 'HEAD'], restore);
 }
 
-module.exports = { unproven, inProgress, unsafe, folderCommit, saveCommit, nextBranch, createBranch, createBranches, putBack };
+module.exports = { unproven, inProgress, unsafe, folderCommit, saveCommit, nextBranch, createBranches, putBack };

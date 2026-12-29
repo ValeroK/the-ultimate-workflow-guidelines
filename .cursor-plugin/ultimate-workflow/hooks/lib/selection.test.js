@@ -124,10 +124,21 @@ test('a related command with two runners runs the tests of both languages', () =
   const both = select({ ...input, data: { test_command: 'make test', test_related_command: 'uv run pytest {tests} && npx vitest run {tests}' } });
   assert.equal(both.mode, 'related');
   assert.deepStrictEqual(both.tests, ['tests/test_harness.py', 'web/tests/a.test.ts']);
-  assert.match(both.command, /tests\/test_harness\.py/);
-  assert.match(both.command, /web\/tests\/a\.test\.ts/);
+  assert.equal(both.command, 'uv run pytest "tests/test_harness.py" && npx vitest run "web/tests/a.test.ts"', 'each runner gets its own files only');
+  const one = select({ changed: ['web/src/a.ts'], relatedTests: ['web/tests/a.test.ts'], data: { test_command: 'make test', test_related_command: 'uv run pytest {tests} && npx vitest run {tests}' } });
+  assert.equal(one.command, 'npx vitest run "web/tests/a.test.ts"', 'a runner with no file is left out');
   assert.deepStrictEqual(select({ ...input, data: PYTEST }).tests, ['tests/test_harness.py']);
   assert.deepStrictEqual(select({ ...input, data: { test_command: 'npm test', test_related_command: 'npx vitest run {tests}' } }).tests, ['web/tests/a.test.ts']);
+});
+
+test('a command of two runners that cannot be cut safely, or that has no runner for the change, gives the full run', () => {
+  const change = { changed: ['src/a.py'], relatedTests: ['tests/test_a.py'] };
+  for (const template of ['bash -c "pytest {tests} && npx vitest run {tests}"', 'uv run pytest {tests} && (cd web && npx vitest run {tests})']) {
+    const r = select({ ...change, data: { test_command: 'make test', test_related_command: template } });
+    assert.deepStrictEqual([r.mode, r.command], ['full', 'make test'], template);
+  }
+  const none = select({ changed: ['srv/main.go'], data: { test_command: 'make test', test_related_command: 'npx jest --findRelatedTests {files} && pytest {files}' } });
+  assert.deepStrictEqual([none.mode, none.command], ['full', 'make test']);
 });
 
 test('a data file in a test folder is not passed to a test runner', () => {

@@ -817,12 +817,12 @@ function oddFiles(repo) {
   fs.symlinkSync('a.js', path.join(repo.dir, 'src/link'));
   return ['src/crlf.txt', 'src/run.sh', 'src/link'];
 }
-/** `<mode> <blob id>` of each odd file as it is in the folder, from its exact bytes. */
-function inFolder(s) {
-  const id = (input) => spawnSync('git', ['hash-object', '--stdin', '--no-filters'], { cwd: s.main.dir, env: s.world.env, input, encoding: 'utf8' }).stdout.trim();
+/** `<mode> <blob id>` of each odd file as it is in the folder, from its exact bytes, or as git adds it. */
+function inFolder(s, how = ['--no-filters']) {
+  const id = (input) => spawnSync('git', ['hash-object', '--stdin', ...how], { cwd: s.main.dir, env: s.world.env, input, encoding: 'utf8' }).stdout.trim();
   const read = (f) => fs.readFileSync(path.join(s.main.dir, f));
   return {
-    'src/crlf.txt': `100644 ${id(read('src/crlf.txt'))}`,
+    'src/crlf.txt': `100644 ${id(how.length ? read('src/crlf.txt') : read('src/crlf.txt').toString().replace(/\r\n/g, '\n'))}`,
     'src/run.sh': `100755 ${id(read('src/run.sh'))}`,
     'src/link': `120000 ${id(fs.readlinkSync(path.join(s.main.dir, 'src/link')))}`,
   };
@@ -833,13 +833,13 @@ const onBranch = (s, ref) => (ref ? Object.fromEntries(['src/crlf.txt', 'src/run
   return [f, `${mode} ${rest.split('\t')[0]}`];
 })) : null);
 
-test('every caller sets work aside with the exact bytes', async () => {
+test('saved and held work keeps the exact bytes, and a park has the line endings of a commit', async () => {
   const want = {};
   const got = {};
 
   const parked = parkRun();
   oddFiles(parked.main);
-  want.park = inFolder(parked);
+  want.park = inFolder(parked, []);
   const park = parked.world.cli(PARK);
   assert.ok(park.json && park.json.ok === true, lastWords(park));
   got.park = onBranch(parked, park.json.branch);
@@ -859,6 +859,22 @@ test('every caller sets work aside with the exact bytes', async () => {
   got.held = onBranch(held, asideBranches(held.main)[0]);
 
   assert.deepStrictEqual(got, want);
+});
+
+test('a parked card comes back beside a later commit of the same file, also when the folder has other line endings than git', () => {
+  const s = parkRun();
+  const lines = (edit = {}) => `${Array.from({ length: 40 }, (_, i) => edit[i] || `// line ${i}`).join('\r\n')}\r\n`;
+  s.main.git('config', 'core.autocrlf', 'true');
+  s.main.write('src/a.js', lines());
+  s.main.commit('forty lines');
+  s.main.write('src/a.js', lines({ 3: '// of the card' }));
+  const park = s.world.cli(PARK);
+  assert.ok(park.json && park.json.ok === true, lastWords(park));
+  s.main.write('src/a.js', lines({ 36: '// of another card' }));
+  s.main.commit('another line');
+  const back = s.world.cli(PARK.map((x, i) => (i === 0 ? 'unpark' : x)));
+  assert.ok(back.json && back.json.ok === true, lastWords(back));
+  assert.strictEqual(s.main.read('src/a.js').replace(/\r\n/g, '\n'), lines({ 3: '// of the card', 36: '// of another card' }).replace(/\r\n/g, '\n'));
 });
 
 test('no file goes back before its branch exists', async () => {

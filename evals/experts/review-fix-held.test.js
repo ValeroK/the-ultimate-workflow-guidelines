@@ -40,7 +40,7 @@ function setup() {
 }
 
 /** One session with these review findings. `edits[file]` is what the fix of that file writes and answers. */
-function session(world, findings, edits, start) {
+function session(world, findings, edits, start, more = {}) {
   return world.run(start || world.start(), h.standardModels({
     cards: { a: WORK },
     findings: { correctness: findings },
@@ -51,7 +51,7 @@ function session(world, findings, edits, start) {
       const written = agent.edit(edits[file].files);
       return h.built(agent.verify({ targeted: 'node --test' }), written, edits[file].answer);
     },
-  }), { maxCalls: 120 });
+  }), { maxCalls: 120, ...more });
 }
 
 const reportOf = (world, done) => world.main.read(world.finish(done.result).report);
@@ -102,6 +102,14 @@ test('a declared decision in a review fix does not stop the run', async () => {
   assert.match(again.result.summary, /NOT READY TO MERGE/);
   names(reportOf(world, again), 'MARK-DECISION', 'src/b.js:1', branch);
   assert.deepStrictEqual(sideBranches(world), [branch], 'no second side branch');
+});
+
+test('a lost answer of the command that sets a fix aside is read back, and the run goes on', async () => {
+  const world = setup();
+  const cut = (step, outputs) => outputs.map((o) => (/ fix-aside /.test(o.command) ? { ...o, output: '{"ok":tr' } : o));
+  const done = await session(world, TWO(), ONE_HELD, undefined, { relay: cut });
+  assert.strictEqual(done.result.stopped, undefined, done.result.summary);
+  names(reportOf(world, done), 'MARK-DECISION', 'src/b.js:1', branchWith(world, 'src/b.js', B_HELD.files['src/b.js']));
 });
 
 test('a decision that only code finds in a review fix is held too', async () => {

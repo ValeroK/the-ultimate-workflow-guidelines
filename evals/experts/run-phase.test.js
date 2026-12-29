@@ -800,7 +800,7 @@ test('one review: the review is recorded with run.json, and the result and the r
   const base = responder({ reviewFindings: [{ file: 'src/1/y.js', line: 1, what: 'style', howItFails: 'n/a', confidence: 'low' }] });
   const { result } = await run(baseArgs([card('1')]), async (c) => { calls.push(c); return base(c); });
   // The head of the record is the one run-finish writes: the result holds a mark for it.
-  assert.deepStrictEqual(result.finish.record, { review: true, open: 1 }, 'one low finding is open');
+  assert.deepStrictEqual(result.finish.record, { review: true, open: 1, heads: { '': 'head1' } }, 'one low finding is open');
   assert.deepStrictEqual(result.reviewed, { head: '@@HEAD@@', open: 1, ranges: ['abc1234..head1'] });
   assert.equal(result.reviewedText, 'Reviewed by the experts at @@HEAD@@: 1 finding open');
   assert.match(result.summary, /Reviewed by the experts at @@HEAD@@: 1 finding open/);

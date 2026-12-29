@@ -13,7 +13,7 @@ Fewer false stops of the unattended run, from its real runs of December 2026.
 - **Plans do not overwrite each other.** The run files of a plan are in `.ultimate-workflow/run/<feature>/`, and each new run folder is directly under `.claude/worktrees/` of the main checkout.
 - **Cards close with the right information.** On a resume the card reads the user's answer first, and a stop for a person that the user handled is not given to it again. A card with passing tests and no changed file closes as done. The report shows parks for each commit.
 - **Fewer parks for reasons outside the work.** Known old failures do not fail a related run, a missing cited document is a note, a test run can be longer than 10 minutes (host setting `BASH_MAX_TIMEOUT_MS`), and an agent can start and stop the app with the commands that the plan names. One related command with runners of two languages runs both.
-- **Lessons are in the same pull request.** They are the last commits of the run branch, one for each file, and only traps, reasons and open faults are kept. No `uw/harvest/` branch is made.
+- **Lessons are in the same pull request.** They are the last commits of the run branch, one for each file, and only traps, reasons and open faults are kept. No `uw/harvest/` branch is made. A lesson never changes the text of an agent, a command or a skill. Work that is committed between the review and `run-finish` is reported as not reviewed.
 
 Not merged: the overlapping reviewers. A replay of 5 past reviews found 7 of 19 known findings with the merged ones, so all reviewers stay. The counts are in `evals/experts/results/README.md`. The code has about 400 lines more than 5.9.0; the plan's goal was fewer.
 

@@ -25,7 +25,7 @@ const memoryLib = require('../lib/memory.js');
 const packLib = require('../lib/pack.js');
 const runRules = require('../lib/run-rules.js');
 const heldLib = require('../lib/held-edits.js');
-const { git, worktreesOf, lstatOrNull, pruneEmpty, noWorkParent } = require('../lib/git-fs.js');
+const { git, worktreesOf, lstatOrNull, pruneEmpty, noWorkParent, isInstruction } = require('../lib/git-fs.js');
 const { activeFile, featureDir, folderFields, folderRefusal } = require('../lib/run-folder.js');
 const { blocking } = require('../lib/blocking.js');
 const runRecords = require('../lib/run-records.js');
@@ -1501,10 +1501,10 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   // The commit of each other repository is made first, so that the main one can record it: unpark brings back exactly
   // those.
   const save = require('../lib/save-work.js');
-  const made = new Map(parking.map((r) => [r.name, save.folderCommit(r.dir, r.sorted.keep, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`)]));
+  const made = new Map(parking.map((r) => [r.name, save.folderCommit(r.dir, r.sorted.keep, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`, { stage })]));
   const recorded = `Parked-repos: ${[...made.keys()].join(', ') || 'none'}${made.size ? `\nParked-commits: ${[...made].map(([n, c]) => `${n}=${c.commit}`).join(', ')}` : ''}`;
   // The last lines record which other repositories hold work of this park.
-  const saved = save.folderCommit(home.dir, sorted.keep, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(home.dir, path.resolve(cwd, plan)))}\n${recorded}`);
+  const saved = save.folderCommit(home.dir, sorted.keep, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(home.dir, path.resolve(cwd, plan)))}\n${recorded}`, { stage });
   const commit = saved.commit;
   // The branch of every repository is made before any file goes back. A branch that git refuses takes the others of this
   // call with it: the trees still hold all the work, so a park that is run again parks all of it under the same name.
@@ -2188,6 +2188,7 @@ function noDocument(cwd, file) {
   const parts = file.split('/');
   if (path.isAbsolute(file) || /^[A-Za-z]:/.test(file) || parts.includes('..') || parts.includes('.git')) return 'it is outside the repository';
   if (!/\.md$/i.test(file)) return 'it is no document (.md)';
+  if (isInstruction(file)) return 'it is the text of an agent, a command or a skill, and a change of that needs a review';
   const linked = parts.some((_, i) => {
     const entry = lstatOrNull(path.join(cwd, ...parts.slice(0, i + 1)));
     return Boolean(entry) && entry.isSymbolicLink();
@@ -2261,10 +2262,12 @@ function commitLessons(cwd, { feature, from }) {
   let memoryRefused = '';
   for (const step of steps) {
     const isMemory = step.list.every((p) => p.destination === 'memory');
-    const unsafe = step.names.filter((f) => holdsUserText(cwd, f));
-    const why = unsafe.length > 0 ? `${unsafe.join(', ')} has uncommitted changes or is not tracked, so the lesson is not written and your text stays as it is` : isMemory ? memoryRefused : '';
+    // The migration writes files that no proposal names.
+    const noDoc = step.names.map((f) => noDocument(cwd, f) && `${f}: ${noDocument(cwd, f)}, so the lesson is not written`).find(Boolean);
+    const unsafe = noDoc ? [] : step.names.filter((f) => holdsUserText(cwd, f));
+    const why = noDoc || (unsafe.length > 0 ? `${unsafe.join(', ')} has uncommitted changes or is not tracked, so the lesson is not written and your text stays as it is` : isMemory ? memoryRefused : '');
     if (why) {
-      refuse(step.list.length > 0 ? step.list.map((p) => p.path) : unsafe, why);
+      refuse(step.list.length > 0 ? step.list.map((p) => p.path) : noDoc ? step.names : unsafe, why);
       // A memory commit builds on the migration before it.
       if (isMemory) memoryRefused = why;
       continue;
@@ -2740,8 +2743,9 @@ function runWorktree(cwd, { plan, feature }) {
   const folders = rootRepo && !used.folders.includes('') ? ['', ...used.folders] : used.folders;
   if (folders.length === 0) return { ok: false, needs: 'repos', reason: 'no card of the plan names a path in a git repository of this folder' };
   // Every run folder is directly under the main checkout, also when this command runs in a linked worktree or in an
-  // earlier run folder. The work still comes from the tips of this folder.
-  const [main] = rootRepo ? worktreesOf(git(root, ['worktree', 'list', '--porcelain']).stdout) : [];
+  // earlier run folder. The work still comes from the tips of this folder. With other repositories it stays under the
+  // session folder, because run-start looks for them there.
+  const [main] = rootRepo && !folders.some(Boolean) ? worktreesOf(git(root, ['worktree', 'list', '--porcelain']).stdout) : [];
   const home = main && !main.bare ? fs.realpathSync(main.path) : reposLib.rootOf(root);
   // A link would take the folder to another place.
   const linked = ['.claude', path.join('.claude', 'worktrees')].find((p) => lstatOrNull(path.join(home, p)) && lstatOrNull(path.join(home, p)).isSymbolicLink());
@@ -2935,8 +2939,8 @@ const savedFile = (cwd, feature) => path.join(runDir(cwd, feature), 'saved.json'
 /**
  * Rule 7: the uncommitted work of each repository of the run folder goes to a side branch, `uw/saved/<feature>-<n>`, one
  * name free in every repository, and the files go back to the last commit (lib/save-work.js). `dirty` holds
- * `{ name, dir, files }` for each repository with work. `{ saved }`, or `{ stop }`, which has `saved` too when a branch
- * was written before the stop.
+ * `{ name, dir, files }` for each repository with work. `{ saved }`, or `{ stop }`, which has `saved` too when the
+ * branches were written before the stop.
  */
 function saveRunWork(cwd, { feature, places, dirty }) {
   const save = require('../lib/save-work.js');
@@ -2953,32 +2957,20 @@ function saveRunWork(cwd, { feature, places, dirty }) {
     return { stop: stop(`the record of the saved work, ${err.message}. Repair or move it, then start again`) };
   }
   const side = save.nextBranch(places.map((p) => p.dir), `uw/saved/${feature}-`);
-  const made = [];
-  const savedOf = (list) => ({ branch: side, files: list.flatMap(({ p }) => namedIn(p.name, p.files)) });
-  // A branch written before a later repository fails is named in the stop and in the record; no file was changed yet.
-  const partial = (why) => {
-    if (made.length === 0) return { stop: stop(why) };
-    const saved = savedOf(made);
-    writeJson(savedFile(cwd, feature), [...earlier, saved], 1);
-    return { saved, stop: { ...stop(why), reason: `${stop(why).reason}. What was saved before the stop is on ${side}: ${saved.files.join(', ')}` } };
-  };
-  for (const p of dirty) {
-    let commit;
-    try {
-      commit = save.saveCommit(p.dir, p.files, `uw: uncommitted work of the run folder of ${feature}, saved before a restart`);
-    } catch (err) {
-      return partial(err.message);
-    }
-    const refused = save.createBranch(p.dir, side, commit.commit);
-    if (refused) return partial(`the side branch ${side} could not be written${p.name ? ` in repository ${p.name}` : ''}: ${refused}`);
-    made.push({ p, commit });
+  let made;
+  try {
+    made = dirty.map((p) => ({ dir: p.dir, ...save.saveCommit(p.dir, p.files, `uw: uncommitted work of the run folder of ${feature}, saved before a restart`) }));
+  } catch (err) {
+    return { stop: stop(err.message) };
   }
-  const saved = savedOf(made);
+  const refused = save.createBranches(made, side);
+  if (refused) return { stop: stop(`the side branch ${side} could not be written: ${refused}`) };
+  const saved = { branch: side, files: dirty.flatMap((p) => namedIn(p.name, p.files)) };
   // Recorded for the report before a file changes.
   writeJson(savedFile(cwd, feature), [...earlier, saved], 1);
-  for (const { p, commit } of made) {
+  for (const m of made) {
     try {
-      save.putBack(p.dir, commit);
+      save.putBack(m.dir, m);
     } catch (err) {
       return { saved, stop: { ...stop(''), reason: `the work is saved on ${side}, and a file could not be put back as the last commit has it, so the run does not start. ${err.message}` } };
     }
@@ -3417,6 +3409,8 @@ function finishRun(cwd, result, prior = {}) {
     }
   };
   const done = {};
+  // Work committed after the review (by hand, before this command) was read by no reviewer: nothing is recorded for it.
+  const moved = Object.entries((f.record || {}).heads || {}).filter(([name, sha]) => sha && !sameWork(path.join(cwd, name), sha)).map(([name, sha]) => `${name ? `${name} ` : ''}${sha}`);
   const had = (name) => Boolean(prior[name]) && prior[name].ok !== false;
   if (Array.isArray(f.notes) && f.notes.length > 0) done.notes = had('notes') ? prior.notes : attempt(() => loopNotes(cwd, { feature, notesFile: fileOf('notes-finish.json', f.notes) }));
   let harvest = result.harvest || {};
@@ -3434,21 +3428,22 @@ function finishRun(cwd, result, prior = {}) {
     harvest = { ...harvest, commits: made.commits || [], refused: made.refused || [], ...(made.ok ? {} : { error: made.reason || 'harvest-branch printed nothing' }) };
     done.harvest = made;
   }
-  if (f.holdReview) done.holdReview = had('holdReview') ? prior.holdReview : attempt(() => runState(cwd, { feature, holdReview: fileOf('review-held.json', f.holdReview) }));
-  const record = f.record || {};
+  if (f.holdReview && moved.length === 0) done.holdReview = had('holdReview') ? prior.holdReview : attempt(() => runState(cwd, { feature, holdReview: fileOf('review-held.json', f.holdReview) }));
+  const record = { ...f.record, review: Boolean((f.record || {}).review) && moved.length === 0 };
   const harvestDone = Boolean(harvest.ran) && !harvest.error;
   let recState = null;
   if (record.review || harvestDone) {
-    recState = had('record') && !harvestAgain ? prior.record : attempt(() => runState(cwd, { feature, record: true, review: Boolean(record.review), harvest: harvestDone, open: record.open }));
+    recState = had('record') && !harvestAgain ? prior.record : attempt(() => runState(cwd, { feature, record: true, review: record.review, harvest: harvestDone, open: record.open }));
     done.record = recState;
   }
   const head = (record.review && recState && recState.ok && recState.reviewed && recState.reviewed.head) || '';
   const put = (text) => (typeof text === 'string' ? text.split('..@@HEAD@@').join(`..${head || 'HEAD'}`).split('@@HEAD@@').join(head || 'the run head') : text);
+  const unread = moved.length > 0 && result.reviewed ? `NOT REVIEWED: work was committed after the review of ${moved.join(', ')}${(/\. NOT READY TO MERGE: .*$/s.exec(result.reviewedText) || [''])[0]}` : '';
   const patch = {
     harvest,
-    summary: put(result.summary),
-    reviewedText: put(result.reviewedText),
-    ...(result.reviewed ? { reviewed: { ...result.reviewed, head: result.reviewed.head === '@@HEAD@@' ? head : result.reviewed.head, ...(Array.isArray(result.reviewed.ranges) ? { ranges: result.reviewed.ranges.map(put) } : {}) } } : {}),
+    summary: put(unread ? String(result.summary).split(result.reviewedText).join(unread) : result.summary),
+    reviewedText: unread || put(result.reviewedText),
+    ...(unread ? { reviewed: null } : result.reviewed ? { reviewed: { ...result.reviewed, head: result.reviewed.head === '@@HEAD@@' ? head : result.reviewed.head, ...(Array.isArray(result.reviewed.ranges) ? { ranges: result.reviewed.ranges.map(put) } : {}) } } : {}),
   };
   return { done, patch };
 }
@@ -4022,11 +4017,7 @@ const commands = {
   unpark: (cwd, o) => unpark(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'drop-card': (cwd, o) => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),
-  'card-commit': (cwd, o, claimed) => {
-    const make = () => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' });
-    if (o.answer && !SAVED_NAME.test(o.answer)) throw new Error(`--answer "${o.answer}" is not a name of a saved answer`);
-    return o.answer ? savedAnswer(cwd, o, o.answer, make) : make();
-  },
+  'card-commit': (cwd, o, claimed) => withAnswer(cwd, o, () => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' })),
   'card-close': (cwd, o, claimed) => savedAnswer(cwd, o, 'close.json', () => cardClose(cwd, o, claimed), { keepDone: true }),
   'answer-read': (cwd, o) => answerRead(cwd, { feature: o.feature, card: o.card, file: o.file, session: o.session || '' }),
   'card-status': (cwd, o) => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }),
@@ -4041,7 +4032,7 @@ const commands = {
   'fix-step': (cwd, o) => savedAnswer(cwd, o, `fix-step-${Number(o.round)}.json`, () => fixStep(cwd, o)),
   'fix-clear': (cwd, o) => fixClear(cwd, { plan: o.plan, feature: o.feature }),
   'fix-hold': (cwd, o) => fixHold(cwd, { plan: o.plan, from: o.from }),
-  'fix-aside': (cwd, o) => fixAside(cwd, { plan: o.plan, feature: o.feature, from: o.from }),
+  'fix-aside': (cwd, o) => withAnswer(cwd, o, () => fixAside(cwd, { plan: o.plan, feature: o.feature, from: o.from })),
   'run-paths': (cwd, o) => runPaths(cwd, { plan: o.plan, from: o.from }),
   // A loop command that cannot answer ends the loop: the agent never sees an error it could read as "go on".
   'loop-step': (cwd, o) => {
@@ -4096,7 +4087,14 @@ function savedAnswer(cwd, o, name, make, { keepDone = false } = {}) {
   return answer;
 }
 
-/** `answer-read`: the answer that `card-close`, `card-commit` or `fix-step` saved, as that command printed it. */
+/** `make()`, with its answer saved under the name that `--answer` gives, when it gives one. */
+function withAnswer(cwd, o, make) {
+  if (!o.answer) return make();
+  if (!SAVED_NAME.test(o.answer)) throw new Error(`--answer "${o.answer}" is not a name of a saved answer`);
+  return savedAnswer(cwd, o, o.answer, make);
+}
+
+/** `answer-read`: the answer that `card-close`, `card-commit`, `fix-step` or `fix-aside` saved, as that command printed it. */
 function answerRead(cwd, { feature, card, file, session = '' }) {
   if (!SAVED_NAME.test(String(file || ''))) throw new Error(`--file "${file || ''}" is not a saved answer`);
   const saved = jsonFile(path.join(cardDir(cwd, feature, card), file));
@@ -4204,4 +4202,4 @@ function cli(argv, cwd, out, fail) {
   });
 }
 
-module.exports = { laneTokens, unresolvedCitations, saveRunWork, functionNotes, testChangesOf, runReport, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, cardStatus, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, commitLessons, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };
+module.exports = { finishRun, laneTokens, unresolvedCitations, saveRunWork, functionNotes, testChangesOf, runReport, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, cardStatus, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, commitLessons, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

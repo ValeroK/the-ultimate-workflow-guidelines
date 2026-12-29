@@ -128,6 +128,8 @@ test('lessons are committed once for one result', async () => {
   allow();
   finish(second, ran.result);
   once(second);
+  const report = second.main.read('.ultimate-workflow/run/f/report.md');
+  for (const file of ['AGENTS.md', 'progress.md']) assert.ok(report.includes(commitsOf(second, file)[0].slice(0, 12)), `the report names the lesson commit of ${file}`);
 });
 
 test('old lesson branches are left alone', async () => {

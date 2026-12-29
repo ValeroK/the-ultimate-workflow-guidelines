@@ -98,7 +98,8 @@ const DATA_FILE = /\.(json|jsonl|ya?ml|toml|xml|csv|tsv|txt|md|html|snap|sql|pdf
 
 /**
  * A command with runners of two languages: each part between `&&`, `||` and `;` gets the names its own runner can run,
- * and a part that gets none is left out, so that its runner does not run everything or fail on an empty list.
+ * and a part that gets none is left out, so that its runner does not run everything or fail on an empty list. '' when no
+ * command is left, or when a part would be left out of a command with quotes or parentheses, which that can break.
  */
 function commandPerRunner(template, fill, names) {
   const pieces = template.split(/(&&|\|\||;)/);
@@ -107,7 +108,10 @@ function commandPerRunner(template, fill, names) {
     const runs = runnerLanguages(pieces[i]);
     const own = (list) => list.filter((f) => runs.length === 0 || !languageOf(f) || runs.includes(languageOf(f)));
     const wanted = [...(pieces[i].includes('{files}') ? names.files : []), ...(pieces[i].includes('{tests}') ? names.tests : [])];
-    if (/\{files\}|\{tests\}/.test(pieces[i]) && own(wanted).length === 0) continue;
+    if (/\{files\}|\{tests\}/.test(pieces[i]) && own(wanted).length === 0) {
+      if (/['"`()]/.test(template)) return '';
+      continue;
+    }
     out += (out ? pieces[i - 1] : '') + fill(pieces[i], own(names.files), own(names.tests));
   }
   return out.trim();
@@ -164,6 +168,7 @@ function select({ changed = [], relatedTests = [], data = {}, platform, inRun = 
   // A function, so that `$'` or `$&` in a name is not read as a replacement pattern.
   const fill = (part, ownFiles, ownTests) => part.replace(/\{files\}/g, () => list(ownFiles)).replace(/\{tests\}/g, () => list(ownTests));
   const command = runs.length > 1 ? commandPerRunner(template, fill, { files, tests }) : fill(template, files, tests);
+  if (!command) return asFull('test_related_command cannot be narrowed to the runners of the changed files');
   const what = /\{tests\}/.test(template) ? `${tests.length} test file${tests.length === 1 ? '' : 's'}` : `${files.length} changed file${files.length === 1 ? '' : 's'}`;
   const why = broad ? `${what}; ${broad}, and the run makes the full run after all the cards` : `${what}, no config or setup changed`;
   return { mode: 'related', reason: why, command, files, tests };

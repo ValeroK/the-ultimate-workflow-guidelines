@@ -167,6 +167,41 @@ test('a repository with a nested repository: its info/exclude names the nested f
   assert.equal(start(n.run).ok, true);
 });
 
+test('work committed in another repository after the review is not recorded as reviewed', () => {
+  const { finishRun } = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
+  const n = nested();
+  assert.equal(worktree(n.root).ok, true);
+  assert.equal(start(n.run).ok, true);
+  const demo = path.join(n.run, 'demo');
+  const heads = { '': git(n.run, 'rev-parse', 'HEAD'), demo: git(demo, 'rev-parse', 'HEAD') };
+  const result = { feature: 'two', summary: 'S. OLD', reviewedText: 'OLD', reviewed: { head: '@@HEAD@@', open: 0 }, finish: { record: { review: true, open: 0, heads } } };
+  assert.notEqual(finishRun(n.run, result).patch.reviewed, null);
+  write(demo, 'src/late.js', 'module.exports = 1;\n');
+  git(demo, 'add', '-A');
+  git(demo, 'commit', '-q', '-m', 'by hand');
+  const { done, patch } = finishRun(n.run, result);
+  assert.equal(done.record, undefined);
+  assert.equal(patch.reviewed, null);
+  assert.match(patch.summary, /^S\. NOT REVIEWED: work was committed after the review of demo [0-9a-f]+$/);
+});
+
+test('a session in a linked worktree with a nested repository that the main checkout does not have: the run starts with it', () => {
+  const n = nested();
+  const linked = path.join(path.dirname(n.root), `${path.basename(n.root)}-linked`);
+  git(n.root, 'worktree', 'add', '-q', '-b', 'side', linked);
+  fs.renameSync(path.join(n.root, 'demo'), path.join(linked, 'demo'));
+  write(linked, 'PLAN-two.md', read(n.root, 'PLAN-two.md'));
+  try {
+    const made = worktree(linked);
+    assert.equal(made.ok, true, JSON.stringify(made));
+    const s = start(made.folder);
+    assert.equal(s.ok, true, JSON.stringify(s));
+    assert.deepStrictEqual(s.repos.map((r) => r.name), ['demo']);
+  } finally {
+    fs.rmSync(linked, { recursive: true, force: true });
+  }
+});
+
 test('a card path in no git repository: present names it for the agent to repair, and run-worktree refuses it', () => {
   const w = workspace([['a', ['api/src/**']], ['notes', ['docs/notes.md']]]);
   const r = json(cli(w.root, ['present', '--confirm', 'tests_confirmed', '--plan', 'PLAN-two.md']));
@@ -315,7 +350,7 @@ test('full-record --repo and verify.js --repo take the repository by its folder 
   assert.match(none.stderr, /no card of the plan PLAN-two\.md has a path in a repository at the folder "web"/);
 });
 
-test('a restart save that fails in a later repository names and records the side branch it already wrote, and changes no file', () => {
+test('a restart save that fails in a later repository leaves no side branch in any, and changes no file', () => {
   const autopilot = require(path.join(PLUGIN, 'experts', 'autopilot.js'));
   const root = fs.realpathSync(tmpDirs.make('uw-save-'));
   const places = ['a', 'b'].map((name) => {
@@ -334,10 +369,9 @@ test('a restart save that fails in a later repository names and records the side
   write(places[1].dir, '.git/refs/heads/uw/saved/f-1.lock', '');
   const out = autopilot.saveRunWork(places[0].dir, { feature: 'f', places, dirty: places.map((p) => ({ ...p, files: ['x.txt'] })) });
   assert.ok(out.stop, JSON.stringify(out));
-  assert.deepStrictEqual(out.saved, { branch: 'uw/saved/f-1', files: ['a/x.txt'] });
-  assert.match(out.stop.reason, /uw\/saved\/f-1: a\/x\.txt/);
-  assert.ok(git(places[0].dir, 'rev-parse', '--verify', 'uw/saved/f-1'));
+  assert.strictEqual(out.saved, undefined);
+  assert.match(out.stop.reason, /uw\/saved\/f-1 could not be written/);
+  assert.strictEqual(git(places[0].dir, 'for-each-ref', 'refs/heads/uw/'), '');
   for (const p of places) assert.strictEqual(fs.readFileSync(path.join(p.dir, 'x.txt'), 'utf8'), `work in ${p.name}\n`, 'no file was put back');
-  const record = JSON.parse(fs.readFileSync(path.join(places[0].dir, '.ultimate-workflow', 'run', 'f', 'saved.json'), 'utf8'));
-  assert.deepStrictEqual(record.map((r) => r.branch), ['uw/saved/f-1']);
+  assert.ok(!fs.existsSync(path.join(places[0].dir, '.ultimate-workflow', 'run', 'f', 'saved.json')), 'nothing is recorded as saved');
 });

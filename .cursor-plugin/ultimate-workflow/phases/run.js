@@ -807,12 +807,16 @@ function noteRootCause(key, round, found) {
   queueNote({ card: key, round, kind: 'root-cause', text })
 }
 
+// The commits of the fixes in each repository ('' is the main one). With the heads the review read, they say what was
+// reviewed: run-finish records no review when the branch holds other work by then.
+const fixHeads = {}
 /** Commit what fixes changed, on the card that owns the first file (else the last card committed). */
 async function commitFix(label, owner, reasons, extra = [], then = null) {
   const cmd = cliCmd('card-commit', '--plan', q(PLAN), '--card', owner, '--feature', FEATURE, ...(VERIFY ? ['--full-at-end'] : []))
   const done = await commitStep(label, owner, cmd, reasons, undefined, extra, null, then)
   // Rule 24: what the tests of the retry wrote needs the user, as a risk of the fix itself does.
   if (done && Array.isArray(done.major) && done.major.length > 0) stoppedBecause = stoppedBecause || riskOf(done, 'the commit of a fix')
+  if (done && done.ok === true) for (const x of [{ repo: '', commit: done.commit }, ...(done.repos || [])]) if (x.commit) fixHeads[x.repo] = x.commit
   return done && done.ok === true ? done : null
 }
 
@@ -849,9 +853,13 @@ const riskOf = (after, what) => (after.major.length > 0 ? `${what} needs your de
  * G2: the files of a review fix that needs a decision go to a side branch and back to the last commit (fix-aside), so
  * that the other fixes go on. `{ branch }`, or `{ why }` when that could not be done and the run has to stop.
  */
+let asides = 0
 async function setAside(files, why) {
   const file = `${RUN_DIR}/fix-aside.json`
-  const [got] = await runSteps('review-fix:aside', [cliCmd('fix-aside', '--plan', q(PLAN), '--feature', FEATURE, '--from', q(file))], [{ path: file, text: JSON.stringify({ files, why }) }])
+  asides += 1
+  const saved = `aside-${asides}.json`
+  const [line] = await runSteps('review-fix:aside', [cliCmd('fix-aside', '--plan', q(PLAN), '--feature', FEATURE, '--from', q(file), '--card', 'review-fix', '--answer', saved, ...sessionArgs)], [{ path: file, text: JSON.stringify({ files, why }) }])
+  const got = line || (await savedAnswerOf('review-fix:aside-read', 'review-fix', saved))
   if (!got || got.ok !== true || !got.branch) return { why: (got && got.reason) || 'fix-aside gave no usable answer' }
   // They are as the last commit has them again, so no edit of them is left uncommitted.
   files.forEach((f) => uncommittedEdits.delete(f))
@@ -1520,7 +1528,7 @@ const finish = {
   notes: noteQueue.splice(0),
   proposals: proposalsToCommit,
   holdReview,
-  record: { review: recordReview, open: openCount },
+  record: { review: recordReview, open: openCount, heads: { '': state.head || '', ...(state.repoHeads || {}), ...fixHeads } },
 }
 return {
   ok: true,

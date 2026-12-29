@@ -445,8 +445,9 @@ function withoutOwnTests(baseline, planFile) {
     .map((c) => testSection(text, c.name, cards.length))
     .map((s) => (s ? lines.slice(s.start - 1, s.end).join('\n') : ''))
     .join('\n');
-  // pytest names a test `path::name`, and a plan names the test.
-  return { ...baseline, failures: baseline.failures.filter((n) => !named.includes(n.split('::').pop())) };
+  // pytest names a test `path::name[parameters]`, and a plan names the test.
+  const plain = (n) => n.replace(/(::.*?)\[.*\]$/, '$1').split('::').pop();
+  return { ...baseline, failures: baseline.failures.filter((n) => !named.includes(plain(n))) };
 }
 
 /** The shared writer, but a document without front matter comes back unchanged (the shape callers of this export rely on). */
@@ -1169,4 +1170,4 @@ function main(argv, startDir = process.cwd()) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { OVERRIDE, readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED, CHECK_BASELINE, knownListOf };
+module.exports = { withoutOwnTests, OVERRIDE, readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED, CHECK_BASELINE, knownListOf };

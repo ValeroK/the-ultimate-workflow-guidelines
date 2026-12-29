@@ -1388,17 +1388,23 @@ function allFindings(cwd, hash, names) {
 /**
  * Whether a range was reviewed and has no blocking finding open: the question before merging a run branch. The range is
  * fingerprinted by its own diff, so only a review of this very range answers it, and a later commit makes it unreviewed.
- * Lesson commits and plan commits at the end of a `a..b` range add nothing to review, so the review before them answers.
+ * Lesson commits and plan commits at the end of a `a..b` range add nothing to review, so the review before them answers,
+ * and `passedOver` names them.
  */
 function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
   const names = list(pluginRoot).experts.map((e) => e.name);
   const [, from, to] = /^(.*[^.])\.\.([^.].*)$/.exec(range) || [];
   let hash;
   let records;
+  const passedOver = [];
   for (let end = to; ; ) {
     hash = rangeHash(git(cwd, ['diff', ...DIFF_FORMAT, end ? `${from}..${end}` : range]));
     records = names.map((n) => readJson(rangeEvidenceFile(cwd, hash, n))).filter((r) => r && r.hash === hash);
-    if (records.length > 0 || !end || !(end = noWorkParent(cwd, end))) break;
+    if (records.length > 0 || !end) break;
+    const before = noWorkParent(cwd, end);
+    if (!before) break;
+    passedOver.push(git(cwd, ['log', '-1', '--format=%h %s', end]).trim());
+    end = before;
   }
   const waivers = readWaivers(cwd);
   // The general review lenses are no experts. Their blocking findings of this range count too, as they do in the run.
@@ -1407,7 +1413,7 @@ function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
   const open = found.flatMap((r) => (Array.isArray(r.findings) ? r.findings : []).map((f) => ({ ...f, waived: Boolean(waivers[f.id]) }))).filter((f) => blocking(f) && !f.waived);
   const covers = 'the expert review of this range only: it runs no test and no check command';
   if (records.length === 0) return { ok: false, covers, range, reviewed: false, open: [], reason: `the range ${range} was not reviewed by the experts (no review of exactly this range is on record)` };
-  return open.length === 0 ? { ok: true, covers, range, reviewed: true, open: [], experts: records.map((r) => r.name) } : { ok: false, covers, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
+  return open.length === 0 ? { ok: true, covers, range, reviewed: true, open: [], experts: records.map((r) => r.name), ...(passedOver.length ? { passedOver } : {}) } : { ok: false, covers, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
 }
 
 /** The findings of every range review on record: a run records its review of its range, never of the working tree. */

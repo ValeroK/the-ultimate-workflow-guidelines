@@ -31,10 +31,11 @@ const MARKS = { 'AGENTS.md': 'L-GOTCHA', 'progress.md': 'L-FAULT' };
 
 const lessons = (agent) => (agent.label === 'harvest' ? { proposals: LESSONS, discarded: [] } : undefined);
 
-/** One run with one card, one review fix and two lessons, then run-finish. */
-async function finishedRun() {
+/** One run with one card, one review fix and two lessons, then `between` and run-finish. */
+async function finishedRun(between = () => {}, finding = FINDING) {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: { test_command: 'node --test', test_related_command: 'node --test {tests}' }, cards: [CARD] }) });
-  const done = await world.run(world.start(), h.standardModels({ cards: { a: WORK }, findings: { correctness: [FINDING] }, fix: { 'src/a.js': FIXED }, override: lessons }));
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: WORK }, findings: { correctness: [finding] }, fix: { 'src/a.js': FIXED }, override: lessons }));
+  between(world);
   const finished = world.finish(done.result);
   return { world, done, report: world.main.read(finished.report).replace(/\\/g, '') };
 }
@@ -82,6 +83,7 @@ test('lesson commits keep the review and the full run valid', async () => {
   assert.doesNotMatch(report, /NOT REVIEWED|NOT READY/);
   const check = world.cli(['check', '--range', `${done.result.base}..HEAD`]);
   assert.strictEqual(check.status, 0, check.stdout + check.stderr);
+  assert.strictEqual(check.json.passedOver.filter((l) => / harvest: /.test(l)).length, 2, 'the check names the two lesson commits it passed over');
 
   const again = await world.run(world.start({ resume: true }), h.standardModels({ cards: { a: WORK }, override: lessons }));
   assert.deepStrictEqual(reviewers(again), [], 'no reviewer');
@@ -90,6 +92,35 @@ test('lesson commits keep the review and the full run valid', async () => {
   world.finish(again.result);
   assert.strictEqual(world.main.git('log', '--format=%H', `${head}..HEAD`, '--', ...Object.keys(MARKS)), '', 'no new lesson commit');
   assert.doesNotMatch(String(again.result.summary), /NOT REVIEWED|NOT READY/);
+});
+
+test('code committed between the review and run-finish is not recorded as reviewed', async () => {
+  const { world, done, report } = await finishedRun((w) => {
+    w.main.write('src/a.js', `// changed by hand\n${FIXED}`);
+    w.main.commit('a change by hand');
+  });
+  assert.match(report, /NOT REVIEWED: work was committed after the review of [0-9a-f]+/);
+  assert.doesNotMatch(report, /Reviewed by the experts at/);
+  assert.notStrictEqual(world.cli(['check', '--range', `${done.result.base}..HEAD`]).status, 0);
+
+  const again = await world.run(world.start({ resume: true }), h.standardModels({ cards: { a: WORK } }));
+  assert.ok(reviewers(again).includes('review:correctness'), `the review runs again: ${again.labels().join(' ')}`);
+  assert.notDeepStrictEqual(fullRuns(again), [], `the full run is made again: ${again.labels().join(' ')}`);
+});
+
+test('a review held by an open finding is not kept when work was committed after it', async () => {
+  // The finding is outside the files of the run, so no agent fixes it and it stays open.
+  const outside = { ...FINDING, file: 'other/x.js' };
+  const heldOf = (world) => JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json')).heldReview;
+  const kept = await finishedRun(undefined, outside);
+  assert.ok(heldOf(kept.world), 'with no other commit the review is kept for the resume');
+
+  const { world, report } = await finishedRun((w) => {
+    w.main.write('src/a.js', source(5));
+    w.main.commit('a change by hand');
+  }, outside);
+  assert.strictEqual(heldOf(world), undefined);
+  assert.match(report, /NOT REVIEWED: work was committed after the review of [0-9a-f]+\. NOT READY TO MERGE: .*other\/x\.js/);
 });
 
 test('a code commit after the lessons makes the review old', async () => {
@@ -103,7 +134,7 @@ test('a code commit after the lessons makes the review old', async () => {
 });
 
 test('one lesson can be dropped', async () => {
-  const { world, report } = await finishedRun();
+  const { world, done, report } = await finishedRun();
   // The older of the two, so that the revert has a later lesson on top of it.
   const order = branchCommits(world);
   const at = (l) => order.indexOf(world.main.git('rev-parse', l.id));
@@ -117,4 +148,6 @@ test('one lesson can be dropped', async () => {
   assert.ok(otherText.includes(MARKS[newer.file]));
   assert.strictEqual(world.main.read('src/a.js'), FIXED, 'the work of the card and its fix stays');
   assert.ok(world.main.exists('test/a.test.js'));
+  const check = world.cli(['check', '--range', `${done.result.base}..HEAD`]);
+  assert.strictEqual(check.status, 0, `the review still counts: ${check.stdout}${check.stderr}`);
 });

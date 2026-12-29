@@ -92,6 +92,23 @@ test('a card stopped for a person resumes with the answer and commits', async ()
   assert.match(parkedOf(b.read, 'b').note, AS_DIAGNOSIS);
 });
 
+test('the answer of an earlier resume is not given again as the answer of a later one', async () => {
+  const world = worldOf(['a', 'b']);
+  const models = () => h.standardModels({ cards: { a: work('a'), b: work('b') }, override: unfinished('a') });
+  await world.run(world.start(), models());
+  const session = async (...flags) => {
+    const done = await world.run(world.start({ resumeCard: 'a', flags }), models());
+    assert.strictEqual(entryOf(done, 'a').status, 'parked', done.result.summary);
+    return done.calls.filter((c) => String(c.label).startsWith('a:') && !isStep(c)).map((c) => c.prompt);
+  };
+  const first = await session('--resume-reason', 'MARK-ONE use port 8080');
+  assert.ok(first[0].split('\n')[0].includes('MARK-ONE'), first[0]);
+  for (const prompt of await session()) assert.ok(!prompt.includes('MARK-ONE'), prompt);
+  const third = await session('--resume-reason', 'MARK-TWO use port 9090');
+  assert.ok(third[0].split('\n')[0].includes('MARK-TWO'), third[0]);
+  assert.ok(!third[0].includes('MARK-ONE'), third[0]);
+});
+
 // ---- a card with nothing to change ----
 
 const HOLDS_ALREADY = testOf('a', 1);

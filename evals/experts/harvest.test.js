@@ -152,13 +152,13 @@ test('lessons are commits on the current branch, one for each file', () => {
 });
 
 test('a lesson for a file that is no document is refused and named', () => {
-  const dir = project({ extra: { 'src/a.js': 'module.exports = 1;\n', 'requirements.txt': 'pytest\n', 'real.md': '# Real\n' } });
+  const dir = project({ extra: { 'src/a.js': 'module.exports = 1;\n', 'requirements.txt': 'pytest\n', 'agents/x.md': '# X\n', 'real.md': '# Real\n' } });
   fs.symlinkSync('real.md', path.join(dir, 'linked.md'));
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'a link');
   const head = headOf(dir);
   const outside = `../${path.basename(dir)}-outside.md`;
-  const bad = ['src/a.js', 'requirements.txt', outside, 'linked.md'];
+  const bad = ['src/a.js', 'agents/x.md', '.claude/commands/y.md', 'requirements.txt', outside, 'linked.md'];
   const r = harvest(dir, 'f', [...bad.map((p) => gotcha(p, '- LESSON-BAD.')), gotcha('CLAUDE.md', '- LESSON-GOOD.')]);
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.strictEqual(countSince(dir, head), 1, 'the good lesson is committed, the others are not');
@@ -173,6 +173,24 @@ test('a lesson for a file that is no document is refused and named', () => {
   for (const p of bad) {
     const entry = (r.refused || []).find((x) => x.path === p);
     assert.ok(entry && entry.reason, `${p} is refused with its path and a reason: ${JSON.stringify(r.refused)}`);
+  }
+});
+
+test('the memory migration writes nothing through a link', () => {
+  const dir = project({ migrated: false });
+  const topical = git(dir, 'ls-files', 'memory/*.md').split('\n')[0];
+  const target = `${dir}-target.txt`;
+  fs.writeFileSync(target, 'mine\n');
+  fs.rmSync(path.join(dir, topical));
+  fs.symlinkSync(target, path.join(dir, topical));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'a link');
+  try {
+    const r = harvest(dir, 'f', []);
+    assert.strictEqual(fs.readFileSync(target, 'utf8'), 'mine\n');
+    assert.ok((r.refused || []).some((x) => /through a link/.test(x.reason)), JSON.stringify(r));
+  } finally {
+    fs.rmSync(target);
   }
 });
 

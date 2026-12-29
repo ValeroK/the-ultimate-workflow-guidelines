@@ -33,7 +33,7 @@ updated: 2026-11-26
 | 1 | Only larger work waits for the user to confirm the plan. Small work is the light tier: a few files, a clear scope, no new module, contract, schema or external service. When in doubt, the work is larger. |
 | 2 | Only a big question goes to the user. The agent decides the others and lists them in the plan. |
 | 3 | The plan structure check keeps all its rules. It runs before the user sees the plan, and the agent repairs the plan. |
-| 4 | Code confirms the tests. Only a big question goes to the user. |
+| 4 | Code confirms the tests. Only a big question goes to the user. It adds the test files that a card's tests name to the card's paths; a file that another card lists is a note. |
 | 5 | No size check of plan claims. A test covers a size goal. The agent repairs missing build input. |
 | 6 | Setup questions stay: replacing a plan file, each bootstrap document. |
 | 33 | The plan can name a check command (`check_command:`: lint, format, types). The user confirms it as a command the run executes. Code runs it with each full test run, and a full run counts only when it ran this command (rule 28). In a run, a failure goes to the repair of the full run, and the run is never ready while it fails. By hand it is a warning (rule 28). A command that failed before the work is recorded and does not block; the report says that its new errors are not seen. A command that cannot run stops the start of the run. |
@@ -51,7 +51,7 @@ updated: 2026-11-26
 | # | Rule |
 |---|---|
 | 10 | A new test that passes before the code: the tester gets one repair pass. Then build, report "not proven" with the reason, and the final review checks it. A pinned test and a passing verify test stay allowed. |
-| 11 | No round limit while the failing tests change. Code compares the list of failing test names from the test run, not error text. When a list repeats, the agent analyses the reasons, states the root cause and plans a different fix before it tries again. Stop when a list that was seen before comes back after that; the stop shows the analysis. When code cannot read the names, stop after 5 failed rounds. Two more stops: a round that changes no file and fails the same tests as the round before, and a second round in a row that changes no file and whose names code cannot read. A fix that only a person can make (a refused edit of a protected file, a denied permission, a step the environment rule forbids) stops the card at once, and the status and the report name the action in one line. |
+| 11 | No round limit while the failing tests change. Code compares the list of failing test names from the test run, not error text. When a list repeats, the agent analyses the reasons, states the root cause and plans a different fix before it tries again. Stop when a list that was seen before comes back after that; the stop shows the analysis. When code cannot read the names, stop after 5 failed rounds. Two more stops: a round that changes no file and fails the same tests as the round before, and a second round in a row that changes no file and whose names code cannot read. A fix that only a person can make (a refused edit of a protected file, a denied permission, a step the environment rule forbids) stops the card at once, and the status and the report name the action in one line. A resume of the card marks that stop as handled by the user, and it is not given to the card again. |
 | 12 | No test change stops the build. Code finds each changed test. The report lists it with its reason, and the final review checks it. |
 | 13 | A dispute that is only about a test never stops the build: repair it and flag it in the report. |
 | 14 | The agent may install the listed dependencies of the project inside the run's own folder: those that the last commit lists and those that the confirmed plan names. This limit is an instruction to the agent; code does not enforce it. It must not link or change anything outside it. Stop when it cannot repair the problem inside these limits. The report lists each repair. Code cannot fully enforce this: a package setup script can act outside the folder. |
@@ -65,7 +65,7 @@ updated: 2026-11-26
 | -- | An exported or public name that the work adds, changes, removes or renames is a note. |
 | 22 | Two cards in a row with the same real cause stop the run. For red tests, the same cause is the same list of failing test names. Never compare only the start of a message. |
 | 23 | A card waits for the cards it depends on. |
-| 24 | Run commit: when only the test result is out of date, run the tests again and retry one time. A failed test, a second file change, a wrong branch, a git refusal and mixed old edits stop the card. |
+| 24 | Run commit: when only the test result is out of date, run the tests again and retry one time. A failed test, a second file change, a wrong branch, a git refusal and mixed old edits stop the card. A card that changed no file closes with no commit: a task card only when no file at all is changed and the tests it named in its own targeted file passed at this commit. |
 
 ## End of a run
 

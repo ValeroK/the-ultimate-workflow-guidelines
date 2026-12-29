@@ -437,7 +437,9 @@ async function runCard(card) {
   const codeBrief = briefFor('code')
   const skills = [...testsBrief.skills, ...codeBrief.skills]
   const carriedText = [...(rerun ? [`The last attempt at this card was stopped for a decision the plan does not state, and the user did not accept it: ${rerun.avoid}. Stay within the plan: do not take that decision again. If the card cannot be done without it, say so and stop.`] : []), ...(RESUME && RESUME.card === card.name && RESUME.accepted ? [`The user accepted this decision, which is now in the plan's Decisions: ${RESUME.accepted}`] : []), ...(RESUME && RESUME.card === card.name && !RESUME.rerun && RESUME.lastStop ? [`The last attempt stopped for this reason. It is background from the run, not a limit and not a decision the user refused: ${RESUME.lastStop}`] : []), ...(card.carried || [])]
-  const locate = `This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. This card's paths are ${(card.paths || []).join(', ')}. They guide the work and do not limit it: when the work needs another file of the project, change it and list it in decisions (a file outside the paths is not major).${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. The paths of this card under ${reposOfCard(card).map((x) => `\`${x.name}/\``).join(', ')} are in another repository, at the same path in this folder. ${testsOfRepos(card)}` : ''}`
+  // What the user said on this resume is the first line the card reads. It accepts no decision: --accept does.
+  const answer = RESUME && RESUME.card === card.name && RESUME.reason ? `The user's answer on this resume: ${RESUME.reason}\n\n` : ''
+  const locate = `${answer}This is card ${card.name} (${card.title}) of the plan ${PLAN}. Read its context pack ${pre.contextFile} and every file it lists before you write anything; the run journal in it holds what earlier cards learned. This card's paths are ${(card.paths || []).join(', ')}. They guide the work and do not limit it: when the work needs another file of the project, change it and list it in decisions (a file outside the paths is not major).${carriedText.length ? `\n\nCARRIED to this card, part of its work:\n${carriedText.map((c) => `- ${c}`).join('\n')}` : ''}${reposOfCard(card).length ? `\n\nMORE THAN ONE REPOSITORY. The paths of this card under ${reposOfCard(card).map((x) => `\`${x.name}/\``).join(', ')} are in another repository, at the same path in this folder. ${testsOfRepos(card)}` : ''}`
   // A card whose paths are all in one repository is tested there, with that repository's command; `only` is that
   // repository when it is not the main one. A card of several is given each command in `locate`.
   const only = reposOfCard(card).length === 1 && (card.paths || []).every((p) => repoOf(p)) ? reposOfCard(card)[0] : null
@@ -615,7 +617,7 @@ async function runCard(card) {
     // A commit that printed git's own failure and no JSON line is a failed git step: the card is held for a decision.
     return parkCard(card, why, { build: buildSummary, ...(committed || !/^(fatal|error): /m.test(printed) ? {} : { stop: true, loop: { outcome: 'decision', rounds: buildSummary.rounds, failedStep: 'git' } }) })
   }
-  // A verify card that changed no file is verified with no commit (card-commit says `verified`).
+  // A card that changed no file is verified with no commit (card-commit says `verified`).
   const outcome = committed.verified === true ? 'verified' : 'committed'
   status[card.name] = outcome
   lastParkKey = ''

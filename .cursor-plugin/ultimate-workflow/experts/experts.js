@@ -747,11 +747,36 @@ function codeConfirm(cwd, { plan, result: resultFile }) {
     const map = cardsLib.checkMap(text);
     if (!map.ok) return refuse('map', map.reasons.join('; '));
   }
-  const tests = testsReady(text, readerIn(cwd));
+  const named = addNamedTests(text);
+  const tests = testsReady(named.text, readerIn(cwd));
   if (!tests.ok) return refuse('tests-check', `the tests check does not pass: ${tests.reasons.join('; ')}`, { reasons: tests.reasons, counts: tests.counts, repair: rowOf(4).agent });
-  const next = setConfirmed(text, 'tests_confirmed', { byCode: true });
+  const next = setConfirmed(named.text, 'tests_confirmed', { byCode: true });
   fs.writeFileSync(file, next);
-  return { ok: true, confirmed: 'tests_confirmed', by: 'code', counts: tests.counts, ...checkInputs(cwd, path.relative(cwd, file).split(path.sep).join('/'), next) };
+  return { ok: true, confirmed: 'tests_confirmed', by: 'code', counts: tests.counts, ...(named.notes.length ? { notes: named.notes } : {}), ...checkInputs(cwd, path.relative(cwd, file).split(path.sep).join('/'), next) };
+}
+
+/**
+ * The plan text with each test file that a card's tests name added to that card's paths, and a note for each such file
+ * that another card lists: that one is not added.
+ */
+function addNamedTests(planText) {
+  const cardsLib = require('./cards.js');
+  const { namedTestFiles } = require('./needs.js');
+  const notes = [];
+  let text = planText;
+  for (const { name } of cardsLib.parseCards(planText)) {
+    // A test file written whole, inside the project: a glob or a sentence names none.
+    const files = namedTestFiles(planText, name).filter((f) => gates.isTestPath(f) && !/[\s*?{]|^\/|^[A-Za-z]:|(^|\/)\.\.(\/|$)/.test(f));
+    for (const file of files) {
+      const cards = cardsLib.parseCards(text);
+      const own = cards.find((c) => c.name === name);
+      if (cardsLib.covers(own.paths, file)) continue;
+      const other = cards.find((c) => c.name !== name && cardsLib.covers(c.paths, file));
+      if (other) notes.push(`card ${name} names the test file ${file}, which card ${other.name} lists, so it is not added to card ${name}`);
+      else text = cardsLib.addPath(text, name, file);
+    }
+  }
+  return { text, notes };
 }
 
 /**

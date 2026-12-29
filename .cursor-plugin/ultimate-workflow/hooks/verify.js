@@ -787,7 +787,7 @@ function recordFull(cwd, { passed, command, verdict = null, acceptedAt = '', che
 }
 
 /** A related run is recorded on its own: the unattended run commits a card on it, and by hand a commit still needs the full run. */
-const recordRelated = (cwd, run) => recordRun(cwd, 'related', run);
+const recordRelated = (cwd, run, more) => recordRun(cwd, 'related', run, more);
 
 /**
  * --override: the user's explicit instruction that the tree as it is now counts as covered by a full run (rules 28 and
@@ -956,12 +956,15 @@ function main(argv, startDir = process.cwd()) {
   // the folder --repo moves to: that is where the caller wrote the file. Refused here, before --if-stale can answer.
   const targetedRefusal = 'verify: --targeted-file holds one command line, and does not go with --full.';
   let targeted = '';
+  // The file that named the tests goes into the record: it says which card of a run the tests were run for.
+  let targetedPath = '';
   if (opts.targetedFile !== null) {
     if (!opts.targetedFile || opts.full) {
       console.error(targetedRefusal);
       return 2;
     }
     const file = path.resolve(startDir, opts.targetedFile);
+    targetedPath = file;
     try {
       targeted = fs.readFileSync(file, 'utf8').trim();
     } catch (err) {
@@ -1115,7 +1118,7 @@ function main(argv, startDir = process.cwd()) {
   }
   if (choice.mode === 'related' && !abnormal) {
     try {
-      recordRelated(cwd, { passed: code === 0, command: choice.command });
+      recordRelated(cwd, { passed: code === 0, command: choice.command }, targetedPath ? { targeted: targetedPath, head: headSha(cwd) } : {});
     } catch {}
   }
   const hint = rewriteHint(cwd, before, data);

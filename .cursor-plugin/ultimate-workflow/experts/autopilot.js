@@ -278,7 +278,7 @@ function pack(cwd, { plan, card: name, feature, resume = false, adhoc = false, d
       }
     }
     if (refused) problems.push(refused);
-    else if (fs.existsSync(parked)) add(rel(cwd, parked), 'why this card was parked: the diagnosis to start from');
+    else if (fs.existsSync(parked)) add(rel(cwd, parked), HANDLED_STOP.test(fs.readFileSync(parked, 'utf8')) ? 'why this card was parked: it needed a person, and the user handled it, so it is not the diagnosis to start from' : 'why this card was parked: the diagnosis to start from');
     else problems.push(`--resume, but card ${card.name} has no parked.md, and the plan records no parked branch to read it from`);
   }
 
@@ -1599,6 +1599,32 @@ function unpark(cwd, { plan, card: name, feature, gitVersion = installedGit() })
   return { ok: true, card: card.name, from: held.branch, testFiles: tests, ...(first.length ? { verifyPassedFirst: first } : {}), ...(elsewhere.length ? { repos: elsewhere.map((r) => r.name) } : {}) };
 }
 
+const PERSON_STOP = /^needs a person: /m;
+const HANDLED_STOP = /^handled by the user, needs a person: /m;
+const markHandled = (text) => String(text).replace(/(?<!handled by the user, )needs a person: /g, 'handled by the user, needs a person: ');
+
+/**
+ * A card that stopped for a person is resumed, so the user handled it: each text of the card that the resumed session
+ * reads says so (parked.md, the card's `parked:` line and its journal entry).
+ */
+function markPersonStop(cwd, plan, feature, name) {
+  const parked = path.join(cardDir(cwd, feature, name), 'parked.md');
+  const text = fs.readFileSync(parked, 'utf8');
+  if (!PERSON_STOP.test(text)) return;
+  fs.writeFileSync(parked, markHandled(text).replace('\n\n', '\n\nThe user handled this stop for a person: do not act on it again.\n\n'));
+  const card = cardOf(fs.readFileSync(path.resolve(cwd, plan), 'utf8'), name, plan);
+  if (card.parked) writePlanField(cwd, plan, card.name, 'parked', `${card.parked.branch}; ${markHandled(card.parked.reason)}`);
+  const journal = path.join(runDir(cwd, feature), 'journal.md');
+  if (!fs.existsSync(journal)) return;
+  const all = lines(fs.readFileSync(journal, 'utf8'));
+  const entries = journalEntries(all.join('\n'));
+  const marked = all.map((line, i) => {
+    const own = entries.filter((e) => e.start <= i).pop();
+    return own && own.card === card.name ? markHandled(line) : line;
+  });
+  fs.writeFileSync(journal, marked.join('\n'));
+}
+
 /**
  * Give up a card. Its held branches stay as they are; the plan and `dropped.json` of the run name them and their files.
  * No run builds the card again, or a card that depends on it, and nothing waits for them.
@@ -1796,6 +1822,19 @@ function outOfDateRecord(dir, now) {
 }
 
 /**
+ * Whether the tests of this card passed on the files as they are, at this commit: the record that verify.js wrote for
+ * the card's own targeted file, in one of the repositories of the plan.
+ */
+function passedHere(cwd, planText, feature, card) {
+  const own = path.join(cardDir(cwd, feature, card), 'targeted.txt');
+  return placesOf(cwd, planText).some((r) => {
+    const record = jsonFile(path.join(r.dir, '.ultimate-workflow', 'verify-related.json'));
+    if (!record || record.passed !== true || !record.targeted || !fs.existsSync(own) || !fs.existsSync(record.targeted)) return false;
+    return fs.realpathSync(record.targeted) === fs.realpathSync(own) && record.head === headOf(r.dir) && record.fingerprint === require('./experts.js').testFingerprint(r.dir);
+  });
+}
+
+/**
  * Commit a finished card. The checks are the commit gates' own predicates (G7: a passing full run
  * covers these exact changes; G6: the experts reviewed them and no blocking finding is open),
  * run here before anything is staged, because staging new files changes the fingerprint they are
@@ -1927,9 +1966,16 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   logFiles(cwd, feature, card.name, 'at the commit', { deleted: lists('artifacts') });
   if (files.length === 0 && committing.length === 0) {
     // A verify card that only runs tests that exist changes no file. Its tests and checks passed, so it is done
-    // with no commit: `status: verified` and `committed: verified` in the plan. Any other card stops.
+    // with no commit: `status: verified` and `committed: verified` in the plan. A task card is done the same way when
+    // no file at all is changed and its own tests passed at this commit.
     const verifies = /^v\d*$/.test(card.name) || cardsLib.parseNeeds(planText).map.some((m) => (m.verify || []).includes(card.name));
-    if (!verifies || card.committed) return { ok: false, card: card.name, reason: 'nothing to commit: the card changed no file' };
+    const nothing = { ok: false, card: card.name, reason: 'nothing to commit: the card changed no file' };
+    if (card.committed) return nothing;
+    if (!verifies) {
+      const left = lists('volatile');
+      if (left.length > 0) return { ...nothing, reason: `nothing to commit: the card changed only ${left.join(', ')}, which volatile_paths of the plan leaves out of the commit` };
+      if (!passedHere(cwd, planText, feature, card.name)) return { ...nothing, reason: `${nothing.reason}, and no passing run of its own tests at this commit is on record` };
+    }
     setStatus(cwd, plan, card.name, 'verified');
     writePlanField(cwd, plan, card.name, 'committed', 'verified');
     if (card.parked) writePlanField(cwd, plan, card.name, 'parked', null);
@@ -2456,6 +2502,21 @@ function notesPart(cwd, r, cards) {
 }
 
 /**
+ * The parks of every session of the run, each of which made a branch from the run's base, against the cards that have a
+ * commit. No line when the run record names no base.
+ */
+function parksPart(cwd, feature, cards) {
+  const record = runRecord(cwd, feature);
+  const home = record && recordedPlaces(cwd, record)[0];
+  const base = home && (home.name ? record.repos[home.name].base : record.workBase);
+  if (!base) return [];
+  const parks = lines(git(home.dir, ['for-each-ref', '--contains', base, '--format=%(refname)', `refs/heads/uw/parked/${feature}/`]).stdout).filter(Boolean).length;
+  const commits = new Set(cards.filter((c) => c.status === 'committed').map((c) => c.card)).size;
+  const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  return ['', `Parks per commit: ${many(parks, 'park')}, ${many(commits, 'commit')}${commits ? ` (${Math.round((parks / commits) * 100) / 100})` : ''}.`];
+}
+
+/**
  * The final report of a run, written in code from the Workflow output file (the completion notice is
  * cut off when a result is large, so the session never summarises it): every card with its outcome,
  * commit or parked branch and reason, the findings card, the review, the fix-up card, the harvest
@@ -2522,6 +2583,7 @@ function runReport(cwd, { result: resultFile, out = '', patch = null }) {
     // Pack is the estimated size of the card's context pack, in tokens. Tokens is what the card's agents used.
     `Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens is what the card's own agents used (its fix round included), without cache reads where the host reports them apart. ${runTotal ? `The run used ${runTotal} tokens in all (from the Workflow result), the review, the harvest and the run's own steps included.` : "The run's total tokens are unknown: the Workflow result gave none."}`,
     ...((r.earlier || []).length ? ['', `Before this run: ${inert(r.earlier.map((e) => `${e.card} ${e.status}`).join(', '))}.`] : []),
+    ...parksPart(cwd, r.feature, [...all, ...(r.earlier || [])]),
     // What needs the user, with the command for each: a held card is never only a row in the table.
     ...(unique.some((c) => c.action) ? ['', '## Needs you', '', ...unique.filter((c) => c.action).flatMap((c) => [`- ${inert(c.card)} (${inert(c.status)}): ${inert(c.reason)}`, `  Run: ${codeSpan(c.action)}`])] : []),
     '',
@@ -3233,6 +3295,7 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
       try {
         lastStop = fs.readFileSync(path.join(cardDir(cwd, feature, back.card), 'park-reason.txt'), 'utf8').trim();
       } catch {}
+      markPersonStop(cwd, plan, feature, back.card);
       resume = runRules.resumeObject({ flag: { ...resume, card: back.card }, held, back, feature, lastStop });
     }
   }
@@ -3954,7 +4017,7 @@ const commands = {
   'run-worktree': (cwd, o) => runWorktree(cwd, { plan: o.plan, feature: o.feature }),
   'run-start': (cwd, o) => {
     let resume = null;
-    if (o['resume-card']) resume = { card: o['resume-card'], reason: o['resume-reason'] || 'resumed by the user', accept: Boolean(o.accept) };
+    if (o['resume-card']) resume = { card: o['resume-card'], reason: o['resume-reason'] || '', accept: Boolean(o.accept) };
     else if (o.resume) resume = { all: true };
     return runStart(cwd, { plan: o.plan, feature: o.feature, resume, implementerModel: o['implementer-model'] || '', diagnoserModel: o['diagnoser-model'] || '', runnerModel: o['runner-model'] || '', takeOver: Boolean(o['take-over']) });
   },

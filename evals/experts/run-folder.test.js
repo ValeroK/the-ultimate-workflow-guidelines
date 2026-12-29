@@ -568,3 +568,92 @@ test('card-commit records a verify card that changed no file as verified with no
   const again = world.cli(['card-commit', '--plan', 'PLAN-f.md', '--card', 'v1', '--feature', 'f']);
   assert.ok(again.json && again.json.ok === false, 'a card already done is not verified again');
 });
+
+// ---- a task card with no change ----
+
+/** A suite that fails while the ignored file `.ultimate-workflow/red` is there. */
+const RED_SUITE = "process.exit(require('fs').existsSync('.ultimate-workflow/red') ? 1 : 0);\n";
+
+/** A started run of cards a, b and c (c depends on b), and what one card's own test run and commit do in it. */
+function taskRun({ front = {}, files = {}, paths = ['src/b.js'] } = {}) {
+  const world = h.createWorld({ files: { ...FILES, 'suite.js': RED_SUITE, ...files } });
+  world.main.write('PLAN-f.md', h.planText({ feature: 'f', front: { ...FRONT, ...front }, cards: [{ name: 'a', paths: ['src/a.js'] }, { name: 'b', paths }, { name: 'c', paths: ['src/c.js'], depends: ['b'] }] }));
+  world.confirm();
+  world.main.commit('the confirmed plan');
+  succeeds(world, startArgs());
+  const cardsLib = require(path.join(h.PLUGIN, 'experts', 'cards.js'));
+  return {
+    world,
+    card: (name) => cardsLib.findCard(world.main.read('PLAN-f.md'), name),
+    /** The test run of one card, with the card's own targeted file, as the run makes it. */
+    test(name) {
+      const file = `.ultimate-workflow/run/f/cards/${name}/targeted.txt`;
+      world.main.write(file, 'node suite.js\n');
+      return world.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --targeted-file ${file}`);
+    },
+    commit: (name) => world.cli(['card-commit', '--plan', 'PLAN-f.md', '--card', name, '--feature', 'f', '--full-at-end']),
+  };
+}
+const passes = (r) => assert.strictEqual(r.status, 0, said(r));
+const closed = (r) => assert.ok(r.status === 0 && r.json && r.json.ok === true, said(r));
+
+test('a task card with passing tests and no change closes as done', () => {
+  const run = taskRun();
+  const head = run.world.main.head();
+  passes(run.test('b'));
+  const done = run.commit('b');
+  closed(done);
+  assert.strictEqual(done.json.commit, '', said(done));
+  assert.strictEqual(run.world.main.head(), head, 'no commit');
+  assert.ok(run.card('b').committed, 'the plan shows b as done, so card c can start');
+  run.world.main.write('src/c.js', source(2));
+  passes(run.test('c'));
+  closed(run.commit('c'));
+});
+
+test('a card with no change and no passing test does not close', () => {
+  const run = taskRun();
+  const { main } = run.world;
+  const noRecords = () => ['verify.json', 'verify-related.json'].forEach((f) => main.remove(`.ultimate-workflow/${f}`));
+  const rows = {
+    'a red test run': () => {
+      main.write('.ultimate-workflow/red', '');
+      assert.notStrictEqual(run.test('b').status, 0);
+      main.remove('.ultimate-workflow/red');
+    },
+    'no test run': () => noRecords(),
+    'the passing related record that card a left behind': () => {
+      noRecords();
+      main.write('src/a.js', source(2));
+      passes(run.test('a'));
+      closed(run.commit('a'));
+    },
+    'a passing record of a clean tree at an earlier HEAD': () => {
+      noRecords();
+      passes(run.test('b'));
+      main.write('src/other.js', source(1));
+      main.commit('the HEAD moves');
+    },
+  };
+  for (const [label, make] of Object.entries(rows)) {
+    make();
+    const r = run.commit('b');
+    assert.ok(r.status !== 0 && r.json && r.json.ok === false && r.json.reason, `${label}: ${said(r)}`);
+    assert.ok(!run.card('b').committed && !/^(committed|verified)/.test(run.card('b').status || ''), `${label}: the plan shows b as done`);
+  }
+  passes(run.test('b'));
+  closed(run.commit('b'));
+  assert.ok(run.card('b').committed);
+});
+
+// pinned: it guards the branch of code that the no-change close changes.
+test('a card whose only change is left out of the commit does not close as no change', () => {
+  const run = taskRun({ front: { volatile_paths: 'data/*.json' }, files: { 'data/x.json': '0\n' }, paths: ['src/b.js', 'data/x.json'] });
+  run.world.main.write('data/x.json', '1\n');
+  passes(run.test('b'));
+  const r = run.commit('b');
+  assert.ok(r.status !== 0 && r.json && r.json.ok === false, said(r));
+  assert.match(r.json.reason, /data\/x\.json/);
+  assert.strictEqual(run.world.main.read('data/x.json'), '1\n');
+  assert.ok(!run.card('b').committed);
+});

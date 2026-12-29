@@ -271,6 +271,22 @@ function cardEntries(planText, card) {
   }).filter(Boolean);
 }
 
+/** The files that the tests of one card name, by a `file:` line or a `path::test` id. */
+function namedTestFiles(planText, card) {
+  const all = lines(planText);
+  const range = testsRange(all);
+  if (!range) return [];
+  let { tests } = cardTests(all, range, card);
+  // A plan of one card can have no heading for it: the whole section is its part (testsCheck).
+  if (tests.length === 0 && parseCards(planText).length === 1) ({ tests } = cardTests(all, range, null));
+  const named = tests.flatMap((t) => {
+    if (t.file) return filesOf(t);
+    const e = entryOf(t.title);
+    return e && e.id.includes('::') ? [e.id.split('::')[0]] : [];
+  });
+  return [...new Set(named.map((f) => cardsLib.cleanPath(f.replace(/`/g, ''))))];
+}
+
 /**
  * The tests that the plan pins for a card (they hold behaviour that exists, so they pass before the code), by name:
  * those of the `pinned:` lines, and a test whose every entry in the card's tests is marked pinned.
@@ -349,4 +365,4 @@ function plannedChangeLine(all, at) {
   return '';
 }
 
-module.exports = { testsCheck, testsRange, pinnedIds, redundantCards, testKey, pinnedTests, plannedTestsReason };
+module.exports = { testsCheck, testsRange, pinnedIds, redundantCards, testKey, pinnedTests, plannedTestsReason, namedTestFiles };

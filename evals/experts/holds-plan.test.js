@@ -701,3 +701,59 @@ test('rule 8: code confirmation never approves a changed volatile_paths', () => 
     }
   }
 });
+
+// ---- the test files that a card names are added to its paths ----
+
+const pathsOf = (world, name) => cardsLib.findCard(planOfWorld(world), name).paths;
+const stringsOf = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(stringsOf) : []);
+/** Whether one text of the answer names both the file and that card. */
+const noted = (answer, file, card) => stringsOf(answer).some((s) => s.includes(file) && new RegExp(`\\b${card}\\b`).test(s.split(file).join(' ')));
+
+/** A world with the user's confirmation of the plan, and these tests; `b` is a second task card with these paths. */
+function namedWorld({ tests, b = '' }) {
+  let text = planOf({ tests });
+  if (b) text = text.replace('  tasks: a\n', '  tasks: a, b\n').replace('- v: the proof', `- b: the other value\n  paths: ${b}\n- v: the proof`);
+  const world = worldWith(text);
+  userConfirmsPlan(world);
+  return world;
+}
+
+test('code-confirm adds the named test files to the paths of the card', () => {
+  const task = namedWorld({ tests: TESTS.replace('- a gives two\n  proves: N1', '- a gives two\n  proves: N1\n  file: test/new.test.js') });
+  codeConfirmed(task);
+  assert.ok(pathsOf(task, 'a').includes('test/new.test.js'), planOfWorld(task));
+  assertCurrent(task);
+  const once = planOfWorld(task);
+  codeConfirmed(task);
+  assert.strictEqual(planOfWorld(task), once, 'a second code-confirm adds nothing');
+  task.main.commit('tests confirmed by code');
+  task.start();
+
+  const verify = namedWorld({ tests: TESTS.replace('- two end to end\n  proves: N1', '- two end to end\n  proves: N1\n  file: test/new-v.test.js') });
+  codeConfirmed(verify);
+  assert.ok(pathsOf(verify, 'v').includes('test/new-v.test.js'), planOfWorld(verify));
+  assertCurrent(verify);
+});
+
+test('code-confirm adds only test files that no other card lists', () => {
+  const named = (file) => `- a gives two\n  proves: N1\n  file: ${file}`;
+  const source_ = namedWorld({ tests: TESTS.replace('- a gives two\n  proves: N1', named('src/x.js, test/new.test.js')) });
+  codeConfirmed(source_);
+  assert.ok(pathsOf(source_, 'a').includes('test/new.test.js'), planOfWorld(source_));
+  assert.ok(!pathsOf(source_, 'a').includes('src/x.js'), 'a source file is not added');
+
+  const withB = (file) => TESTS.replace('- a gives two\n  proves: N1', named(file)).replace('### v: the proof', '### b: the other value\n\n- b holds\n  proves: N1\n\n### v: the proof');
+  for (const [label, listed] of [['the exact path', 'test/shared.test.js'], ['a glob', 'test/*.test.js']]) {
+    const world = namedWorld({ tests: withB('test/shared.test.js'), b: `src/b.js, ${listed}` });
+    const answer = codeConfirmed(world);
+    assert.ok(!pathsOf(world, 'a').includes('test/shared.test.js'), `${label}: ${planOfWorld(world)}`);
+    assert.ok(noted(answer, 'test/shared.test.js', 'b'), `${label}: no note names the file and card b: ${JSON.stringify(answer)}`);
+  }
+
+  const both = withB('test/both.test.js').replace('- b holds\n  proves: N1', '- b holds\n  proves: N1\n  file: test/both.test.js');
+  const world = namedWorld({ tests: both, b: 'src/b.js' });
+  const answer = codeConfirmed(world);
+  const got = ['a', 'b'].filter((name) => pathsOf(world, name).includes('test/both.test.js'));
+  assert.strictEqual(got.length, 1, planOfWorld(world));
+  assert.ok(noted(answer, 'test/both.test.js', got[0] === 'a' ? 'b' : 'a'), `no note names the file and the other card: ${JSON.stringify(answer)}`);
+});

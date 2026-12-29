@@ -940,3 +940,69 @@ test('commit-plan commits nothing but a real plan file', () => {
     refused(s, ['commit-plan', '--plan', arg], new RegExp(quoted), arg);
   }
 });
+
+// ---- the answer of the user ----
+
+const ANSWER = 'MARK use port 8080';
+const A_TEST = "const test = require('node:test');\nconst assert = require('node:assert');\ntest('a is 2', () => assert.strictEqual(require('../src/a.js'), 2));\n";
+const CARRIED = ['CARRIED-ONE keep the log line', 'CARRIED-TWO name the port'];
+
+/**
+ * A started run whose card a holds two carried items and is parked with its failing test, then resumed. `decision` holds
+ * it for that decision; `oldStop` is the park reason file that the run writes for a parked card. Returns the first prompt
+ * that a model role of card a read in the resumed session, and the plan's count of accepted decisions.
+ */
+async function resumedPrompt({ decision = '', oldStop = '', accept = false, answer = ANSWER }) {
+  const world = h.createWorld({ files: { 'src/a.js': source(1), 'test/base.test.js': "const test = require('node:test');\ntest('base', () => {});\n" } });
+  const text = h.planText({ front: { test_command: 'node --test', test_related_command: 'node --test {tests}' }, cards: [{ name: 'a', paths: ['src/a.js', 'test/a.test.js'] }] });
+  world.main.write(world.planFile, cardsLib.setField(text, 'a', 'carried', CARRIED.join('; ')));
+  world.confirm();
+  world.main.commit('the confirmed plan');
+  world.start();
+  world.main.write('test/a.test.js', A_TEST);
+  const parked = world.cli(['park', '--plan', world.planFile, '--card', 'a', '--feature', 'f', '--reason', decision ? `needs a decision the plan does not state: ${decision}` : oldStop, ...(decision ? ['--needs-decision'] : [])]);
+  assert.ok(parked.json && parked.json.ok === true, said(parked));
+  if (oldStop) world.main.write('.ultimate-workflow/run/f/cards/a/park-reason.txt', oldStop);
+  const started = world.start({ resumeCard: 'a', accept, flags: answer ? ['--resume-reason', answer] : [] });
+  const given = JSON.parse(world.main.read('.ultimate-workflow/run/f/run.args.json')).resume;
+  const done = await world.run(started, h.standardModels({ cards: { a: { tests: { 'test/a.test.js': A_TEST }, code: { 'src/a.js': source(2) } } } }));
+  const first = done.calls.find((c) => String(c.label).startsWith('a:') && !(c.schema && c.schema.required && c.schema.required[0] === 'outputs'));
+  assert.ok(first, `no model role of card a ran: ${done.labels().join(', ')}`);
+  return { prompt: first.prompt, given, accepted: (world.main.read(world.planFile).match(/^- Accepted during the run for card /gm) || []).length };
+}
+
+function answerComesFirst(prompt, after, label) {
+  const at = prompt.indexOf(ANSWER);
+  assert.ok(at !== -1, `${label}: the prompt does not hold the answer of the user:\n${prompt}`);
+  for (const part of ['Read its context pack', ...after, ...CARRIED]) {
+    assert.ok(prompt.includes(part), `${label}: the prompt does not hold "${part}":\n${prompt}`);
+    assert.ok(at < prompt.indexOf(part), `${label}: the answer does not stand before "${part}":\n${prompt}`);
+  }
+}
+
+test('the answer of the user is the first line of the resumed card', async () => {
+  const oldStop = 'OLDSTOP the build stopped on a red test';
+  const decision = 'DECIDE add a cache';
+
+  const parked = await resumedPrompt({ oldStop });
+  answerComesFirst(parked.prompt, [oldStop], 'a parked card');
+  assert.strictEqual(parked.accepted, 0, 'a parked card');
+
+  const refusedDecision = await resumedPrompt({ decision });
+  answerComesFirst(refusedDecision.prompt, [decision], 'a held card with no --accept');
+  assert.strictEqual(refusedDecision.accepted, 0, 'a held card with no --accept');
+
+  const acceptedDecision = await resumedPrompt({ decision, accept: true });
+  answerComesFirst(acceptedDecision.prompt, [decision], 'a held card with --accept');
+  assert.strictEqual(acceptedDecision.accepted, 1, 'a held card with --accept');
+});
+
+test('a resume without a reason carries no answer', async () => {
+  const { prompt, given } = await resumedPrompt({ oldStop: 'OLDSTOP the build stopped on a red test', answer: '' });
+  assert.strictEqual(given.card, 'a');
+  // No words that the user did not give travel to the run as the reason of the resume.
+  assert.ok(!given.reason, `the run is given a reason that the user did not give: ${given.reason}`);
+  assert.ok(prompt.includes('Read its context pack'), prompt);
+  assert.doesNotMatch(prompt, /resumed by the user/i);
+  assert.doesNotMatch(prompt, /answer of the user|the user's answer|the user answered/i);
+});

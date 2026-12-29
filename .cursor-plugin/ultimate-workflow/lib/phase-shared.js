@@ -661,6 +661,8 @@ When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${R
         if (step.outcome !== 'resolved' && step.outcome !== 'resolved-note') return loopStop(step)
       }
       log(`Green on round ${round}`)
+      // A task card that changed no file is closed only on a passing run of its own tests at this commit: the run makes it.
+      if (!isVerify && o.confirmPassed && (attempt.filesChanged || []).length === 0 && tests.targetedCommand) await o.confirmPassed(tests.targetedCommand)
       return {
         ok: true,
         green: true,

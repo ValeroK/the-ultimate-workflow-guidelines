@@ -35,3 +35,17 @@ test('resume: the resume object is built by one pure function from the flags and
   // ... and when the plan has no parked field the branch is the computed one.
   assert.strictEqual(rules.resumeObject({ flag: { card: 'b', reason: 'no' }, held: { name: 'b', decision: 'd' }, feature: 'f' }).heldBranch, 'uw/parked/f/b');
 });
+
+test('a handled stop for a person is not given to the card again', () => {
+  const resume = (lastStop) => rules.resumeObject({ flag: { card: 'b', reason: 'done', accept: false }, held: { name: 'b' }, back: { testFiles: [] }, feature: 'f', lastStop });
+  assert.strictEqual(resume('needs a person: allow the edit of .env').lastStop, undefined);
+  assert.strictEqual(resume('not green: red 3 times').lastStop, 'not green: red 3 times');
+});
+
+test('the answer of the user does not accept a decision', () => {
+  const answered = rules.resumeObject({ flag: { card: 'b', reason: 'yes, do it', accept: false }, held: { name: 'b', decision: 'adds a dependency' }, feature: 'f' });
+  assert.strictEqual(answered.rerun, true);
+  assert.strictEqual(answered.avoid, 'adds a dependency');
+  assert.strictEqual(answered.accepted, undefined);
+  assert.strictEqual(answered.reason, 'yes, do it');
+});

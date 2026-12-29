@@ -169,3 +169,62 @@ test('W1 experts.js script carries ULTIMATE_WORKFLOW_BUILD_MODEL as the implemen
   assert.equal(withFile.implementerModel, 'opus');
   assert.equal(withFile.diagnoserModel, 'sonnet');
 });
+
+// ---- the parks per commit ----
+
+const h = require('./lib/run-harness.js');
+
+/** The report of a run of these cards, each held or committed by the real commands. */
+function parksReport(how) {
+  const names = Object.keys(how);
+  const world = h.createWorld({ files: { 'suite.js': '', ...Object.fromEntries(names.map((n) => [`src/${n}.js`, 'module.exports = 1;\n'])) } });
+  world.main.write('PLAN-f.md', h.planText({ front: { test_command: 'node suite.js', test_related_command: 'node suite.js {files}' }, cards: names.map((n) => ({ name: n, paths: [`src/${n}.js`] })) }));
+  world.confirm();
+  world.main.commit('the confirmed plan');
+  world.start();
+  const ran = (args) => {
+    const r = world.cli([...args, '--plan', 'PLAN-f.md', '--feature', 'f']);
+    assert.ok(r.json && r.json.ok === true, `${r.stdout}${r.stderr}`);
+    return r.json;
+  };
+  const HELD = {
+    parked: { status: 'parked', args: ['--reason', 'not green: red 3 times'] },
+    decision: { status: 'needs-decision', args: ['--reason', 'needs a decision the plan does not state: add a cache', '--needs-decision'] },
+    person: { status: 'needs-decision', args: ['--reason', 'needs a person: allow the edit', '--stop'] },
+  };
+  const cards = names.map((name) => {
+    world.main.write(`src/${name}.js`, 'module.exports = 2;\n');
+    const held = HELD[how[name]];
+    if (held) {
+      const parked = ran(['park', '--card', name, ...held.args]);
+      return { card: name, title: `card ${name}`, status: held.status, branch: parked.branch, reason: held.args[1] };
+    }
+    const full = world.sh(`node "${h.fwd(h.VERIFY)}" --plan PLAN-f.md --full`);
+    assert.strictEqual(full.status, 0, `${full.stdout}${full.stderr}`);
+    return { card: name, title: `card ${name}`, status: 'committed', commit: ran(['card-commit', '--card', name]).commit };
+  });
+  world.main.write('.ultimate-workflow/run/result.json', JSON.stringify({ ok: true, feature: 'f', branch: 'uw/run/f', base: 'abc', cards, review: { ran: false }, harvest: { ran: false } }));
+  const r = world.cli(['run-report', '--result', '.ultimate-workflow/run/result.json']);
+  assert.ok(r.json && r.json.ok === true, `${r.stdout}${r.stderr}`);
+  return world.main.read(r.json.report);
+}
+/** The line of the report about parks per commit. */
+function parksLine(report) {
+  const line = report.split('\n').find((l) => /parks per commit/i.test(l));
+  assert.ok(line, `the report has no line about parks per commit:\n${report}`);
+  return line;
+}
+
+test('the report shows the parks per commit', () => {
+  const some = parksReport({ a: 'parked', b: 'decision', c: 'person', d: 'commit', e: 'commit' });
+  const line = parksLine(some);
+  assert.match(line, /\b3 parks\b/);
+  assert.match(line, /\b2 commits\b/);
+  assert.match(line, /\b1\.5\b/);
+
+  const none = parksReport({ a: 'parked' });
+  const alone = parksLine(none);
+  assert.match(alone, /\b1 park\b/);
+  assert.match(alone, /\b0 commits\b/);
+  assert.doesNotMatch(none, /NaN|Infinity/);
+});

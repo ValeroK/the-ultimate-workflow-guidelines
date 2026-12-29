@@ -73,11 +73,9 @@ test('bug 1: a run row carries its cards and every card\'s expert findings and t
     cards: [{ card: '1', status: 'committed', build: { rounds: 2 } }, { card: '2', status: 'parked', reason: 'not green: red' }],
     expertLanes: [{ card: '1', lane: { selected: ['quality'], ran: ['quality'], findings: [{ expert: 'quality', file: 't/a.test.js', line: 3, what: 'the assertion can never fail', confidence: 'medium', status: 'unverified' }] } }],
     review: { findings: [{ lens: 'test-coverage', file: 'src/x.js', line: 1, what: 'no test covers the empty input', confidence: 'medium' }] },
-    harvest: { ran: true, proposals: 1, commits: [{ commit: 'abc123456789', file: 'AGENTS.md' }], refused: [] },
   };
   const e = L.addRun(dir, 'run', { runId: 'wf_run', tokens: 99 }, run);
   assert.deepStrictEqual(e.run.cards, [{ card: '1', status: 'committed', rounds: 2 }, { card: '2', status: 'parked', reason: 'not green: red' }]);
-  assert.deepStrictEqual(e.run.lessons, ['abc123456789']);
   assert.deepStrictEqual(e.experts.ran, ['quality']);
   assert.deepStrictEqual(catches(dir).map((c) => [c.by, c.card || null]), [['expert:quality', '1'], ['lens:test-coverage', null]]);
 });

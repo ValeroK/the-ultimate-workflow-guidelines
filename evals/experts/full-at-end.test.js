@@ -788,6 +788,16 @@ test('repos-end 3: the review of a run with more than one repository is prepared
   assert.match(one.prompt('full-suite:run'), /1\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full --json\n2\. /);
 });
 
+test('repos-end 4: run-finish gets the heads of every repository that the review read, and the commit of a fix after it', async () => {
+  const state = (call, who, role) => (who === 'settle' && role === 'state' ? steps({ ok: true, head: 'h-1', repoHeads: { demo: 'd-1', other: 'o-1' }, reposMoved: true }) : undefined);
+  const { result } = await run(baseArgs([twoRepoCard()], { repos: DEMO }), inTwo({ on: state }));
+  assert.deepStrictEqual(result.finish.record.heads, { '': 'h-1', demo: 'd-1', other: 'o-1' });
+
+  const fixing = (call, who, role) => (call.label === 'review-fix:commit' ? steps({ ok: true, card: '1', commit: '', files: 1, handoff: 'h', missingClaims: [], repos: [{ repo: 'demo', commit: 'd-2' }] }) : state(call, who, role));
+  const fixed = await run(baseArgs([twoRepoCard()], { repos: DEMO }), inTwo({ on: fixing, reviewFindings: [{ file: twoRepoCard().paths[0].replace('**', 'x.js'), line: 1, what: 'w', howItFails: 'h', confidence: 'high' }] }));
+  assert.deepStrictEqual(fixed.result.finish.record.heads, { '': 'h-1', demo: 'd-2', other: 'o-1' }, fixed.result.summary);
+});
+
 test('repos-end 5: a repository that moved since the last review makes the resume review again', async () => {
   const moved = (flag) => responder({ on: (call, who, role) => (who === 'settle' && role === 'state' ? steps({ ok: true, head: 'h1', reviewedHead: 'h1', harvestedHead: 'h1', harvestBranch: 'uw/harvest/f', ...(flag === undefined ? {} : { reposMoved: flag, repoHeads: { demo: 'd2' } }) }) : undefined) });
   const still = moved(false);

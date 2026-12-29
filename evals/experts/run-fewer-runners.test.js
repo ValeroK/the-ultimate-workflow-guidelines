@@ -551,6 +551,22 @@ test('card-close: a line and a saved file that are both unreadable park the card
   assert.match(entry.reason, /could not be read/);
   assert.match(entry.reason, /check the branch/);
   assert.doesNotMatch(entry.reason, /decisions/);
+  assert.strictEqual(done.commands.filter((c) => / card-close /.test(c.command)).length, 2, 'card-close runs one more time, and no third');
+});
+
+test('a park whose line is lost is read back and is not made again', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a'), card('b')] }) });
+  const done = await world.run(world.start(), h.standardModels({
+    cards: { a: work('a'), b: work('b') },
+    // The implementer of card a returns nothing, so the card is parked.
+    override: (agent) => (agent.label === 'a:attempt-1' ? null : undefined),
+  }), { relay: garble(/ park --plan /) });
+  const entry = done.result.cards.find((c) => c.card === 'a');
+  assert.strictEqual(entry.parkOk, true, done.result.summary);
+  assert.strictEqual(entry.branch, 'uw/parked/f/a');
+  assert.strictEqual(done.commands.filter((c) => / park --plan /.test(c.command)).length, 1);
+  assert.deepStrictEqual(world.main.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/uw/parked/f/').split('\n'), ['uw/parked/f/a']);
+  assert.strictEqual(done.result.cards.find((c) => c.card === 'b').status, 'committed', done.result.summary);
 });
 
 test('fix-step: a garbled fix-step line does not run fix-after again; the answer that fix-step saved is read', async () => {

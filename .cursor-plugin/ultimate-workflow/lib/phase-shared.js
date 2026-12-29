@@ -448,7 +448,8 @@ ${envRule(1)}`,
     // A pass that ran no test says nothing: each test it was sent is still not proven.
     const ran = Boolean(repair) && (repair.testsFailAsExpected === true || (repair.unexpectedlyPassing || []).length > 0)
     const reasons = (repair && repair.passingReasons) || []
-    for (const [i, t] of (ran ? repair.unexpectedlyPassing : toRepair).entries()) {
+    // A pass in which every test fails now can leave the list out.
+    for (const [i, t] of (ran ? repair.unexpectedlyPassing || [] : toRepair).entries()) {
       if (ran && !unpinned([t]).length) continue
       const own = reasons.find((r) => r && r.test === t)
       await flag('unproven', `unproven-${i + 1}`, `${t}: ${own ? own.why : repair ? `the tester gave no reason: ${repair.summary}` : 'the tester returned nothing'}`, 1, `a new test passed before any code and the tester wrote no file for its reason (test ${i + 1} of its list)`)

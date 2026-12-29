@@ -1489,13 +1489,24 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   for (const r of elsewhereWork) deleteArtifacts(r.dir, r.sorted.artifacts);
   logFiles(cwd, feature, card.name, 'at the park', { deleted: lists('artifacts') });
   // The commit of each other repository is made first, so that the main one can record it: unpark brings back exactly
-  // those. Their branches are made at the end.
+  // those.
   const made = new Map(parking.map((r) => [r.name, commitOf(r.dir, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`, r.sorted.keep)]));
   const recorded = `Parked-repos: ${[...made.keys()].join(', ') || 'none'}${made.size ? `\nParked-commits: ${[...made].map(([n, c]) => `${n}=${c}`).join(', ')}` : ''}`;
   // The last lines record which other repositories hold work of this park.
   const commit = commitOf(home.dir, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(home.dir, path.resolve(cwd, plan)))}\n${recorded}`, sorted.keep);
-  git(home.dir, ['branch', branch, commit]);
-  putBack(home.dir, sorted.keep);
+  // The branch of every repository is made before any file goes back. A branch that git refuses takes the others of this
+  // call with it: the trees still hold all the work, so a park that is run again parks all of it under the same name.
+  const branched = [];
+  try {
+    for (const b of [{ dir: home.dir, commit }, ...parking.map((r) => ({ dir: r.dir, commit: made.get(r.name) }))]) {
+      // Never -f: a branch of an earlier park is never moved.
+      git(b.dir, ['branch', branch, b.commit]);
+      branched.push(b.dir);
+    }
+  } catch (err) {
+    for (const dir2 of branched) git(dir2, ['branch', '-q', '-D', branch], { allowFail: true });
+    throw err;
+  }
   fs.writeFileSync(path.join(dir, 'parked.md'), `# Parked: card ${card.name} (${card.title})\n\nBranch: ${branch} (commit ${commit.slice(0, 12)}, on ${head.slice(0, 12)})\n\n${why}\n`);
   // The whole reason on one line, not its first line: a reason that is a heading and a list must not shrink to its heading.
   // The plan lines stay short: cut at a word end, and they name parked.md, which holds the whole text.
@@ -1512,6 +1523,8 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   }
   // The run branch gets the plan's new state as its own commit, so the plan there matches git.
   const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} ${needsDecision ? 'needs a decision' : stop ? 'stopped' : 'parked'}, work on ${branch}`);
+  // Last, when the branches and the plan name the work: the files go back.
+  putBack(home.dir, sorted.keep);
   // The card's work in each other repository of the plan is parked there, on the branch of the same name.
   const elsewhere = [];
   for (const r of elsewhereWork) {
@@ -1519,8 +1532,6 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
       unstage(r.dir);
       continue;
     }
-    // Never -f: a branch of an earlier park is never moved.
-    git(r.dir, ['branch', branch, made.get(r.name)]);
     putBack(r.dir, r.sorted.keep);
     elsewhere.push({ repo: r.name, files: r.sorted.keep.length, commit: made.get(r.name).slice(0, 12) });
   }
@@ -1978,6 +1989,40 @@ function cardCommit(cwd, { plan, card: name, feature, claimed = [], fullAtEnd = 
   // Rule 25: the extra files of a fix of the full run, each with its reason, on record for the report and the review.
   recordExtraFiles(cwd, feature, extra);
   return { ok: true, card: card.name, commit: mine, files: h.files, handoff: h.handoff, missingClaims: h.missingClaims, check, ...(extra.length ? { extraFiles: extra } : {}), ...(testChanges.length ? { testChanges } : {}),...(dropped.length ? { dropped } : {}), ...(removed.length ? { removed } : {}), ...(done.length ? { repos: done.map((d) => ({ repo: d.repo, commit: d.commit })) } : {}) };
+}
+
+/**
+ * The commit answer of a card that the run branch holds already: its newest commit since the run's base, in each
+ * repository of the run; `verified` for a verify card that the plan closed with no commit. Null when there is neither,
+ * or when a file of the card's paths or of those commits is uncommitted: that work still has to be committed.
+ */
+function committedAlready(cwd, { plan, card: name, feature }) {
+  if (!plan) return null;
+  holdFolder(cwd, { feature });
+  const planText = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
+  const card = cardOf(planText, name, plan);
+  const record = runRecord(cwd, feature);
+  if (!record) return null;
+  const commits = [];
+  const committed = [];
+  const open = [];
+  for (const r of recordedPlaces(cwd, record)) {
+    const base = r.name ? record.repos[r.name].base : record.workBase;
+    if (!base) continue;
+    open.push(...namedIn(r.name, leftOutOfCommit(r.dir, planText, workFiles(r.dir).all, r.name).keep));
+    const found = git(r.dir, ['log', '-z', '--format=%H%n%B', `${base}..HEAD`]).stdout.split('\0').map(lines).find(([, subject = '', ...body]) => (subject.startsWith(`card ${card.name}: `) || subject.startsWith(`fix on card ${card.name}: `)) && body.includes(`Run: uw/run/${feature}`));
+    if (!found) continue;
+    commits.push({ repo: r.name, commit: found[0].slice(0, 12) });
+    committed.push(...namedIn(r.name, namesOf(r.dir, ['diff-tree', '-r', '--no-commit-id', '--name-only', '--no-renames', '-z', found[0], '--', '.', ...EXCLUDES])));
+  }
+  const verified = commits.length === 0 && card.committed === 'verified';
+  if (commits.length === 0 && !verified) return null;
+  if (open.some((f) => committed.includes(f) || cardsLib.covers(card.paths, f))) return null;
+  if (verified) return { ok: true, card: card.name, verified: true, commit: '', files: [] };
+  const main = commits.find((c) => !c.repo);
+  const repos = commits.filter((c) => c.repo);
+  const handoffFile = path.join(cardDir(cwd, feature, card.name), 'handoff.md');
+  return { ok: true, card: card.name, commit: main ? main.commit : '', files: committed.length, ...(fs.existsSync(handoffFile) ? { handoff: rel(cwd, handoffFile) } : {}), ...(repos.length ? { repos } : {}) };
 }
 
 /** Create uw/run/<feature> from the current tip and check it out; reuse it when HEAD is already on it. */
@@ -3863,7 +3908,7 @@ const FLAGS = new Set(['--stop', '--resume', '--adhoc', '--accept', '--take-over
 const commands = {
   pack: (cwd, o) => pack(cwd, { plan: o.plan, card: o.card, feature: o.feature, resume: Boolean(o.resume), adhoc: Boolean(o.adhoc) }),
   handoff: (cwd, o, claimed) => handoff(cwd, { card: o.card, feature: o.feature, range: o.range, claimed }),
-  park: (cwd, o) => park(cwd, { plan: o.plan, card: o.card, feature: o.feature, reasonFile: o['reason-file'] || '', reason: o.reason || '', needsDecision: Boolean(o['needs-decision']), stop: Boolean(o.stop) }),
+  park: (cwd, o) => savedAnswer(cwd, o, 'park.json', () => park(cwd, { plan: o.plan, card: o.card, feature: o.feature, reasonFile: o['reason-file'] || '', reason: o.reason || '', needsDecision: Boolean(o['needs-decision']), stop: Boolean(o.stop) }), { keepDone: true }),
   unpark: (cwd, o) => unpark(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'drop-card': (cwd, o) => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),
@@ -3978,6 +4023,9 @@ function fixStep(cwd, o) {
 function cardClose(cwd, o, claimed) {
   const round = Number(o.round);
   const out = { ok: false, loop: null, decisions: null, commit: null, stoppedAt: null };
+  // A card-close whose answer was lost: the card passed its loop and its decisions before its commit was made.
+  const already = committedAlready(cwd, { plan: o.plan, card: o.card, feature: o.feature });
+  if (already) return { ...out, ok: true, loop: round > 0 ? { ok: true, outcome: 'resolved' } : null, decisions: { ok: true, major: [], minor: [] }, commit: already };
   if (round > 0) {
     out.loop = commands['loop-step'](cwd, { feature: o.feature, card: o.card, round: o.round, kind: o.kind || 'task', status: 'green', plan: o.plan || '', noted: Boolean(o.noted) });
     if (!out.loop || out.loop.ok !== true || !['resolved', 'resolved-note'].includes(out.loop.outcome)) return { ...out, stoppedAt: 'loop' };

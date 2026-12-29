@@ -331,16 +331,25 @@ async function parkCard(card, reasonIn, extra = {}, { redTests = false, failureH
   const reasonFile = `${cardDir(card.name)}/park-reason.txt`
   const unproven = unprovenByCard[card.name]
   const journalFile = `${cardDir(card.name)}/journal.txt`
-  const [parked, journaled] = await runSteps(
+  const parkCmd = cliCmd('park', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE, '--reason-file', q(reasonFile), ...(needsDecision ? ['--needs-decision'] : stopped ? ['--stop'] : []), ...sessionArgs)
+  let [parked, journaled] = await runSteps(
     `${card.name}:park`,
     [
-      cliCmd('park', '--plan', q(PLAN), '--card', card.name, '--feature', FEATURE, '--reason-file', q(reasonFile), ...(needsDecision ? ['--needs-decision'] : stopped ? ['--stop'] : [])),
-      cliCmd('journal add', '--feature', FEATURE, '--card', card.name, '--status', 'parked', '--from', q(journalFile), '--lessons-file', q(lessonsFileOf(card.name)), '--compact'),
+      parkCmd,
+      cliCmd('journal add','--feature', FEATURE, '--card', card.name, '--status', 'parked', '--from', q(journalFile), '--lessons-file', q(lessonsFileOf(card.name)), '--compact'),
     ],
     [{ path: reasonFile, text: reason }, { path: journalFile, text: parkJournal(card, reason, extra.build) }, ...(unproven ? [{ path: `${cardDir(card.name)}/verify-first.json`, text: JSON.stringify(unproven) }] : [])]
   )
+  // A line that was lost: park saved its answer. With no proof of the park it runs one more time; a park that this
+  // session made already gives its first answer and makes no second branch.
+  const savedPark = () => savedAnswerOf(`${card.name}:park-read`, card.name, 'park.json')
+  if (!parked) parked = await savedPark()
+  if (!parked || !parked.ok) {
+    ;[parked] = await runSteps(`${card.name}:park-again`, [parkCmd])
+    if (!parked) parked = await savedPark()
+  }
   status[card.name] = needsDecision || stopped ? 'needs-decision' : 'parked'
-  const entry = { card: card.name, title: card.title, status: status[card.name], action: resumeCmd(card.name, needsDecision), reason: String(reason).trim().replace(/\s*\r?\n\s*/g, ' '), branch: parked && parked.ok ? parked.branch : null, parkOk: Boolean(parked && parked.ok), ...(parked && !parked.ok ? { parkError: parked.reason || 'the park command printed nothing' } : {}), ...extra }
+  const entry = { card: card.name, title: card.title, status: status[card.name], action: resumeCmd(card.name, needsDecision), reason: String(reason).trim().replace(/\s*\r?\n\s*/g, ' '), branch: parked && parked.ok ? parked.branch : null, parkOk: Boolean(parked && parked.ok), ...(parked && parked.ok ? {} : { parkError: (parked && parked.reason) || 'the park could not be proven: neither the line of the park command nor its saved answer could be read' }), ...extra }
   report.push(entry)
   const key = parkKey(reason, redTests, failureHash)
   if (key && key === lastParkKey) stoppedBecause = `two cards in a row were parked for the same reason: ${entry.reason}`
@@ -528,9 +537,16 @@ async function runCard(card) {
   let closed = null
   if (build.green && build.close) {
     const withFiles = withReasons(card.name, cliCmd('card-close', ...commitArgs(build), ...sessionArgs, '--round', build.close.round, '--kind', isVerifyCard(card) ? 'verify' : 'task', ...(build.close.noted ? ['--noted'] : []), '--declared', q(declaredFile), '--lessons-file', q(lessonsFileOf(card.name))), build.testReasons || [])
-    const [line] = await cardSteps(`${card.name}:close`, [withFiles.command], [{ path: declaredFile, text: JSON.stringify(declaredOf(build)) }, ...withFiles.files])
+    const files = [{ path: declaredFile, text: JSON.stringify(declaredOf(build)) }, ...withFiles.files]
+    const [line] = await cardSteps(`${card.name}:close`, [withFiles.command], files)
     // A line that was lost or copied wrongly: card-close saved its whole answer, and may have committed already.
-    closed = line && typeof line === 'object' ? line : await savedAnswerOf(`${card.name}:close-read`, card.name, 'close.json')
+    const savedClose = () => savedAnswerOf(`${card.name}:close-read`, card.name, 'close.json')
+    closed = line && typeof line === 'object' ? line : await savedClose()
+    // With neither it runs one more time: a card that is committed gives that commit, and gets no second one.
+    if (!closed) {
+      const [again] = await runSteps(`${card.name}:close-again`, [withFiles.command], files)
+      closed = again && typeof again === 'object' ? again : await savedClose()
+    }
     if (!closed) closed = { unreadable: true }
     if (build.close.round > 0 && !closed.unreadable) {
       const step = loopAnswerOf(closed.loop)

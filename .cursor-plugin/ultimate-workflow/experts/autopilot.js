@@ -1448,6 +1448,21 @@ function writeRunStatus(cwd, plan, { branch, harvest, report, date }) {
 }
 
 /**
+ * The answer of a park that was made already and whose answer was lost: the card's status is still the one that park set,
+ * the commit of its branch holds this reason, and no file is left to park. Null when not: then the park has to be made.
+ */
+function parkedAlready(cwd, planText, card, why) {
+  const branch = card.parked && card.parked.branch;
+  if (!branch || !['parked', 'needs-decision'].some((kind) => String(card.status).startsWith(`${kind} ${branch};`))) return null;
+  const home = homeOf(cwd, planText);
+  const commit = branchCommit(home.dir, branch);
+  if (!commit || !git(home.dir, ['log', '-1', '--format=%B', commit, '--']).stdout.includes(`\n\n${why}\n\nPlan: `)) return null;
+  const places = [{ ...home, ...workFiles(home.dir) }, ...otherWork(cwd, planText).filter((r) => r.dir !== home.dir)];
+  if (places.some((r) => leftOutOfCommit(r.dir, planText, r.all, r.name).keep.length > 0)) return null;
+  return { ok: true, card: card.name, branch, commit: commit.slice(0, 12) };
+}
+
+/**
  * Park a card: its work so far, failing tests included, becomes one commit on
  * uw/parked/<feature>/<card> (built from a temporary index, so nothing is staged and no checkout
  * happens), the working tree goes back to the last good commit, and the plan's card entry records
@@ -1466,6 +1481,8 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   let why = String(reason || '').trim();
   if (reasonFile) why = fs.readFileSync(path.resolve(cwd, reasonFile), 'utf8').trim();
   if (why.length < 5) throw new Error('park needs the reason: --reason-file <file> with the diagnosis (or --reason "<text>")');
+  const already = parkedAlready(cwd, planText, card, why);
+  if (already) return already;
   // A second park of the same card keeps the first branch: the name gets a number.
   const base = `uw/parked/${checkFeature(feature)}/${card.name}`;
   let branch = base;

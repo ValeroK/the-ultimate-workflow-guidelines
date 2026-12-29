@@ -2094,6 +2094,13 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${argsFile} must hold a JSON object`);
     Object.assign(args, v);
   }
+  // The run files of one plan have a folder of their own: the run's is that of its feature, and a phase by hand writes
+  // beside its arguments file when that is in such a folder. A refused folder stops before anything is written.
+  const { FEATURE, featureDir } = require('../lib/run-folder.js');
+  const runRoot = path.join(cwd, '.ultimate-workflow', 'run');
+  const beside = argsFile ? path.relative(runRoot, path.dirname(path.resolve(cwd, argsFile))) : '';
+  const own = phaseName === 'run' ? String(args.feature || '') : FEATURE.test(beside) ? beside : '';
+  const dir = own ? featureDir(cwd, own) : runRoot;
   // The tests phase writes one section for each card of the plan.
   if (phaseName === 'tests' && typeof args.plan === 'string' && args.cards === undefined) {
     try {
@@ -2206,7 +2213,6 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
     "})(Object.assign({}, EMBEDDED_ARGS, args && typeof args === 'object' && !Array.isArray(args) ? args : {}))",
     '',
   ].join('\n');
-  const dir = path.join(cwd, '.ultimate-workflow', 'run');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${phaseName}.js`);
   fs.writeFileSync(file, out);

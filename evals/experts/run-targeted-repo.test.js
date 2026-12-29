@@ -220,7 +220,7 @@ test('a repository with no related command gets the targeted rule, although the 
   assert.deepStrictEqual(done.result.counts, { committed: 2 }, done.result.summary);
   const build = promptOf(done, 'd:attempt-1');
   assert.match(build, NO_RELATED);
-  assert.match(build, /--repo demo --targeted-file \.ultimate-workflow\/run\/targeted\.txt`/);
+  assert.match(build, /--repo demo --targeted-file \.ultimate-workflow\/run\/f\/cards\/d\/targeted\.txt`/);
   assert.doesNotMatch(build, /After each change run/);
   // No line of the prompt tells the agent to run the whole suite of demo.
   assert.deepStrictEqual(plainRun(build, '--repo demo'), []);
@@ -241,7 +241,8 @@ test('a card of two repositories is given for each one the command that fits it'
       const changed = agent.edit({ ...MAIN_WORK.code, ...DEMO_WORK.code });
       const named = [...agent.prompt.matchAll(/`([^`]*--repo demo --targeted-file [^`]*)`/g)].map((m) => m[1]);
       assert.ok(named.length > 0, 'the prompt gives the targeted command of demo');
-      agent.edit({ [TARGET]: 'node --test test/d2.test.js\n' });
+      // Into the file that the command of the prompt names, as an agent does.
+      agent.edit({ [/--targeted-file "?([^\s"]+)/.exec(named[0])[1]]: 'node --test test/d2.test.js\n' });
       const demo = agent.sh(named[0]);
       const main = agent.verify();
       return h.built(demo.status === 0 ? main : demo, changed);

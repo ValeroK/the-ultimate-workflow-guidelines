@@ -77,7 +77,7 @@ function session({ cards = [card('a', ['src/a.js', 'src/held.js']), card('b')], 
   s.plan = () => world.main.read(world.planFile);
   s.cardOf = (name) => cardsLib.findCard(s.plan(), name);
   s.accepted = () => (s.plan().match(/^- Accepted during the run for card /gm) || []).length;
-  s.resumeJson = () => JSON.parse(world.main.read('.ultimate-workflow/run/run.args.json')).resume;
+  s.resumeJson = () => JSON.parse(world.main.read('.ultimate-workflow/run/f/run.args.json')).resume;
   s.setupLog = () => (world.main.exists('.ultimate-workflow/setup.log') ? world.main.read('.ultimate-workflow/setup.log') : '');
   if (start) s.started = world.start();
   return s;
@@ -187,7 +187,7 @@ test('first start checks for a clean tree when HEAD is already on the run branch
   s.main.write('src/stray.js', source(0));
   refused(s, s.startArgs(), /src\/stray\.js/);
   assert.strictEqual(s.setupLog(), '', 'no setup ran');
-  assert.ok(!s.main.exists('.ultimate-workflow/baseline.json') && !s.main.exists('.ultimate-workflow/run/run.args.json'));
+  assert.ok(!s.main.exists('.ultimate-workflow/baseline.json') && !s.main.exists('.ultimate-workflow/run/f/run.args.json'));
 
   const t = session({ cards: [card('a', ['src/a.js', 'demo/src/**'])], demo: {}, start: false });
   t.demo.write('src/stray.js', source(0));

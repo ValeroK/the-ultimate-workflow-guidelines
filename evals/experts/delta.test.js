@@ -192,7 +192,7 @@ test('review.js: a narrowed expert reads the delta file; any other expert reads 
 
 test('the commands pass --delta on the experts check and only there', () => {
   const read = (f) => fs.readFileSync(path.join(PLUGIN, 'commands', f), 'utf8');
-  assert.match(read('experts.md'), /prepare --range working --delta > \.ultimate-workflow\/run\/prepare\.json/);
+  assert.match(read('experts.md'), /prepare --range working --delta > \.ultimate-workflow\/run\/<feature>\/prepare\.json/);
   assert.match(read('review.md'), /with `--delta` before the `>` when this is the experts check/);
 });
 

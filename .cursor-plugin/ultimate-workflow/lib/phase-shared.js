@@ -130,7 +130,7 @@ const WROTE = {
 
 // A setup fault is the user's to fix, not the agent's.
 // A plan with no command for related tests: `verify` alone would run the whole suite, so the agent names the tests.
-const targetedRule = (verify) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`.ultimate-workflow/run/targeted.txt\`, then run \`${verify} --targeted-file .ultimate-workflow/run/targeted.txt\`. Report green when that passed after your last change.`
+const targetedRule = (verify, file) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`${file}\`, then run \`${verify} --targeted-file ${file}\`. Report green when that passed after your last change.`
 
 // The folder of the plugin that runs a build, from the experts folder that experts.js script embeds (`args.expertsDir`).
 // A run on the plugin's own repository has a copy of the same folders in the project, so the read-only rule names this
@@ -593,7 +593,7 @@ Report one entry for each test you were sent, with its verdict, and one for each
 Write the minimal implementation that makes the tests pass. ${
   o.verify
     ? o.targetedOnly
-      ? targetedRule(o.verify)
+      ? targetedRule(o.verify, cardFile('targeted.txt'))
       : o.fullAtEnd
       ? `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Never add --full and never run the full suite by hand: the run makes one full run after all the cards, and a full run here is time spent twice. Report green when that command passed after your last change; run it one more time if you changed anything after it passed.`
       : `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Do not run the full suite by hand while iterating. When it passes, run \`${o.verify} --full\` once. Report green only if that full run passed after your last change, and set fullSuiteGreen to say so. ${FAILED_FIRST}`

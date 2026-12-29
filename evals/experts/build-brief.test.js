@@ -67,8 +67,8 @@ test('build: several briefs are all loaded, in the order given', async () => {
 test('command: build.md loads the briefs in code and builds them into the script from a file', () => {
   const fs = require('node:fs');
   const text = fs.readFileSync(path.join(PLUGIN, 'commands', 'build.md'), 'utf8');
-  assert.match(text, /experts\.js" brief --plan <plan file> > \.ultimate-workflow\/run\/briefs\.json/);
-  assert.match(text, /script --phase build [^`]*--file briefs=\.ultimate-workflow\/run\/briefs\.json/);
+  assert.match(text, /experts\.js" brief --plan <plan file> > \.ultimate-workflow\/run\/<feature>\/briefs\.json/);
+  assert.match(text, /script --phase build [^`]*--file briefs=\.ultimate-workflow\/run\/<feature>\/briefs\.json/);
   assert.match(text, /briefsLoaded/);
   assert.match(text, /no `args`/);
 });

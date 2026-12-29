@@ -451,12 +451,12 @@ test('rule 7: each kept start stop still stops', () => {
     if (needs) assert.strictEqual(r.json.needs, needs, `${label}: ${r.line}`);
     assert.match(r.json.reason, reason, label);
     assert.strictEqual(s.main.head(), head, `${label}: nothing is committed`);
-    assert.ok(!s.main.exists('.ultimate-workflow/run/run.args.json'), `${label}: no run script`);
+    assert.ok(!s.main.exists('.ultimate-workflow/run/f/run.args.json'), `${label}: no run script`);
   };
   check('a wrong folder', {
     make: (s) => {
       succeeds(s.world, START);
-      fs.rmSync(path.join(s.main.dir, '.ultimate-workflow', 'run', 'run.args.json'));
+      fs.rmSync(path.join(s.main.dir, '.ultimate-workflow', 'run', 'f', 'run.args.json'));
       return { cwd: s.origin.dir };
     },
     needs: 'run-folder',
@@ -465,7 +465,7 @@ test('rule 7: each kept start stop still stops', () => {
   check('a wrong branch', {
     make: (s) => {
       succeeds(s.world, START);
-      fs.rmSync(path.join(s.main.dir, '.ultimate-workflow', 'run', 'run.args.json'));
+      fs.rmSync(path.join(s.main.dir, '.ultimate-workflow', 'run', 'f', 'run.args.json'));
       s.main.git('switch', '-q', '-c', 'elsewhere');
     },
     needs: 'run-folder',
@@ -688,7 +688,7 @@ test('rule 9: run start stops when the tests cannot run or the failures have no 
       if (old) s.main.write('.ultimate-workflow/baseline.json', stale);
       const r = s.world.cli(START);
       assert.ok(r.status !== 0 && r.json.ok === false && r.json.needs === 'baseline', `${label}: ${said(r)}`);
-      assert.ok(!s.main.exists('.ultimate-workflow/run/run.args.json'), label);
+      assert.ok(!s.main.exists('.ultimate-workflow/run/f/run.args.json'), label);
       assert.strictEqual(s.main.exists('.ultimate-workflow/baseline.json') ? s.main.read('.ultimate-workflow/baseline.json') : null, old ? stale : null, `${label}: no record is written`);
     }
   }
@@ -698,7 +698,7 @@ test('rule 9: run start stops when the tests cannot run or the failures have no 
   const r = two.world.cli(START);
   assert.deepStrictEqual([r.json.ok, r.json.needs, r.json.repo], [false, 'baseline', 'demo'], said(r));
   assert.strictEqual(baselineOf(two.demo), null);
-  assert.ok(!two.main.exists('.ultimate-workflow/run/run.args.json'));
+  assert.ok(!two.main.exists('.ultimate-workflow/run/f/run.args.json'));
 });
 
 /** A project with a confirmed plan, worked on by hand on its own branch. */

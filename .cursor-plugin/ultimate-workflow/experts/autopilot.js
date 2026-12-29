@@ -26,7 +26,7 @@ const packLib = require('../lib/pack.js');
 const runRules = require('../lib/run-rules.js');
 const heldLib = require('../lib/held-edits.js');
 const { git, worktreesOf, lstatOrNull, pruneEmpty } = require('../lib/git-fs.js');
-const { activeFile, folderFields, folderRefusal } = require('../lib/run-folder.js');
+const { activeFile, featureDir, folderFields, folderRefusal } = require('../lib/run-folder.js');
 const { blocking } = require('../lib/blocking.js');
 const runRecords = require('../lib/run-records.js');
 const reposLib = require('../lib/repos.js');
@@ -55,7 +55,7 @@ function cardOf(planText, name, plan) {
 }
 
 function runDir(cwd, feature) {
-  return path.join(cwd, '.ultimate-workflow', 'run', checkFeature(feature));
+  return featureDir(cwd, checkFeature(feature));
 }
 
 function cardDir(cwd, feature, card) {
@@ -2632,7 +2632,8 @@ function makeEach(todo, branch) {
 }
 
 /**
- * `run-worktree`: the run folder `<root>/.claude/worktrees/uw-<feature>`, which mirrors the session folder (the root):
+ * `run-worktree`: the run folder `.claude/worktrees/uw-<feature>` of the main checkout (of a workspace folder that is no
+ * repository, its own), which mirrors the session folder (the root):
  * for each repository the cards use, and for the root's own, a new worktree on a new uw/run/<feature> from its current
  * tip, at the same relative place. Claude Code moves there with no approval. The user's own checkouts are never switched.
  * Only the confirmed plan is carried over: it may be uncommitted or ignored. Every other file comes from the tips, and
@@ -2652,15 +2653,19 @@ function runWorktree(cwd, { plan, feature }) {
   if (used.outside.length > 0) return { ok: false, needs: 'repos', reason: `a card path is in no git repository of this folder: ${used.outside.join(', ')}. Correct the plan and confirm it again` };
   const folders = rootRepo && !used.folders.includes('') ? ['', ...used.folders] : used.folders;
   if (folders.length === 0) return { ok: false, needs: 'repos', reason: 'no card of the plan names a path in a git repository of this folder' };
+  // Every run folder is directly under the main checkout, also when this command runs in a linked worktree or in an
+  // earlier run folder. The work still comes from the tips of this folder.
+  const [main] = rootRepo ? worktreesOf(git(root, ['worktree', 'list', '--porcelain']).stdout) : [];
+  const home = main && !main.bare ? fs.realpathSync(main.path) : reposLib.rootOf(root);
   // A link would take the folder to another place.
-  const linked = ['.claude', path.join('.claude', 'worktrees')].find((p) => lstatOrNull(path.join(root, p)) && lstatOrNull(path.join(root, p)).isSymbolicLink());
-  if (linked) return { ok: false, needs: 'folder', reason: `${fwd(linked)} in ${fwd(root)} is a link, so the run folder would be in another place. Nothing was made` };
-  const folder = reposLib.runFolderOf(root, feature);
+  const linked = ['.claude', path.join('.claude', 'worktrees')].find((p) => lstatOrNull(path.join(home, p)) && lstatOrNull(path.join(home, p)).isSymbolicLink());
+  if (linked) return { ok: false, needs: 'folder', reason: `${fwd(linked)} in ${fwd(home)} is a link, so the run folder would be in another place. Nothing was made` };
+  const folder = reposLib.runFolderOf(home, feature);
   if (lstatOrNull(folder)) return { ok: false, needs: 'folder', folder, reason: `${folder} already exists, and nothing in it was changed. When it is the folder of an earlier run of ${feature}, resume the run there. Else move it away or choose another feature name` };
   const checked = worktreesToMake(root, folder, feature, folders);
   if (checked.stop) return { ok: false, needs: 'branch', branch, reason: checked.stop };
   // Git ignores the run folders and each nested repository in the root's repository, in this clone only.
-  if (rootRepo) for (const entry of ['.claude/worktrees/', ...folders.filter(Boolean).map((f) => `/${f}/`)]) excludeIn(root, entry);
+  if (rootRepo) for (const entry of ['.claude/worktrees/', ...folders.filter(Boolean).map((f) => `/${f}/`)]) excludeIn(home, entry);
   // What the new folder will not have, named for the user. It is read before the folder exists.
   const notCarried = folders.flatMap((f) => namedIn(f, uncommitted(path.join(root, f))));
   // The root's own worktree first: the plan goes there, so a start that stops later can go on in the run folder.
@@ -2973,7 +2978,8 @@ const REDUNDANT = 'at run-start: ';
 
 function startRun(cwd, { plan, feature, resume = null, implementerModel = '', diagnoserModel = '', runnerModel = '', takeOver = false, gitVersion = installedGit() }, done) {
   if (!plan) throw new Error('run-start needs --plan');
-  checkFeature(feature);
+  // Refuses the name, or a link on the way to the run's files, before anything is written.
+  const ownDir = runDir(cwd, feature);
   // At every start: a card parked in this run can come back only with a Git that is new enough.
   const oldGit = oldGitReason(gitVersion);
   if (oldGit) return { ok: false, needs: 'git-version', reason: oldGit };
@@ -3246,8 +3252,8 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
   for (const r of started) {
     writeJson(activeFile(r.dir), { feature, plan: fwd(path.resolve(cwd, plan)), main: fwd(cwd), started: new Date().toISOString() });
   }
-  const argsFile = path.join(cwd, '.ultimate-workflow', 'run', 'run.args.json');
-  fs.mkdirSync(path.dirname(argsFile), { recursive: true });
+  const argsFile = path.join(ownDir, 'run.args.json');
+  fs.mkdirSync(ownDir, { recursive: true });
   // The plan's situation, its pinned tests and the cards that verify a need, which run.js reads.
   const planNow = fs.readFileSync(path.resolve(cwd, plan), 'utf8');
   const { situation, map: needMap } = cardsLib.parseNeeds(planNow);
@@ -3369,13 +3375,14 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
   } catch {}
   if (!finishing) finishing = (jsonFile(activeFile(cwd)) || {}).feature || '';
   holdFolder(cwd, { feature: finishing });
-  const saved = path.join(cwd, '.ultimate-workflow', 'run', 'run.result.json');
+  const key = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  // In the folder of its feature; a result that names no run is kept under a name of its own.
+  const saved = finishing ? path.join(runDir(cwd, finishing), 'run.result.json') : path.join(cwd, '.ultimate-workflow', 'run', `result-${key}.json`);
   fs.mkdirSync(path.dirname(saved), { recursive: true });
   fs.writeFileSync(saved, raw);
   const result = ledger.unwrapResult(raw);
   // The record of this result: what each end step did, the report, the ledger row and the plan status too. A second call
   // does only what did not finish, and a result that is not ok adds its row once.
-  const key = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
   const recordFile = result.ok === true ? (result.feature ? path.join(runDir(cwd, result.feature), 'finished.json') : '') : path.join(cwd, '.ultimate-workflow', 'run', `finished-${key}.json`);
   const before = recordFile ? jsonFile(recordFile) : null;
   const again = Boolean(before && before.key === key);

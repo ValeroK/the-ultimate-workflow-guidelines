@@ -12,13 +12,25 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { git, real, worktreesOf } = require('./git-fs.js');
+const { git, real, worktreesOf, lstatOrNull } = require('./git-fs.js');
 
 const FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** The mark of the run that is active in a checkout: run-start writes it, run-finish removes it. */
 const activeFile = (dir) => path.join(dir, '.ultimate-workflow', 'run', 'active.json');
 const recordFile = (dir, feature) => path.join(dir, '.ultimate-workflow', 'run', feature, 'run.json');
+
+/** The folder of one feature's run files. Refused when the name leaves the run folder, or a folder on the way is a link. */
+function featureDir(cwd, feature) {
+  if (!FEATURE.test(feature)) throw new Error(`the feature "${feature}" must be letters, digits, dot, dash or underscore (it names a folder of .ultimate-workflow/run/)`);
+  let at = cwd;
+  for (const name of ['.ultimate-workflow', 'run', feature]) {
+    at = path.join(at, name);
+    const entry = lstatOrNull(at);
+    if (entry && entry.isSymbolicLink()) throw new Error(`${at} is a link, so the run files of ${feature} would be in another place. Nothing was written`);
+  }
+  return at;
+}
 
 const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 
@@ -128,4 +140,4 @@ function folderRefusal(cwd, { feature = '', plan = '' } = {}) {
   return null;
 }
 
-module.exports = { activeFile, folderFields, readRunFolder, folderRefusal };
+module.exports = { FEATURE, featureDir, activeFile,folderFields, readRunFolder, folderRefusal };

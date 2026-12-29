@@ -15,6 +15,29 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const README = read('README.md');
 const VETTING = read('docs/what-a-good-expert-looks-like.md');
 
+/** The files directly in `.ultimate-workflow/run/` that two plans may share, each with the reason. */
+const SHARED_RUN_FILES = {
+  'active.json': 'the mark of the one run that is active in a checkout: another plan must find it there',
+  'available.json': 'the list of the installed experts, the same for every plan',
+};
+
+test('no command text names a fixed run file', () => {
+  const files = ['commands', 'phases'].flatMap((dir) => fs.readdirSync(path.join(PAYLOAD, dir)).map((f) => `${dir}/${f}`)).concat('lib/phase-shared.js');
+  let mentions = 0;
+  const fixed = [];
+  for (const file of files) {
+    // A placeholder of a template is one name, so the dots inside it are no file extension.
+    const text = fs.readFileSync(path.join(PAYLOAD, file), 'utf8').replace(/\$\{[^{}]*\}/g, '<x>');
+    mentions += text.split('.ultimate-workflow/run/').length - 1;
+    // A file name right after `run/`, so with no folder between: a folder name is followed by `/`.
+    for (const [, name] of text.matchAll(/\.ultimate-workflow\/run\/([^\s`'"()\\/,;]+\.[A-Za-z0-9]+)(?![\w/}-])/g)) {
+      if (!Object.hasOwn(SHARED_RUN_FILES, name)) fixed.push(`${file}: ${name}`);
+    }
+  }
+  assert.ok(mentions > 0, 'no command text names the run folder, so this check reads the wrong files');
+  assert.deepStrictEqual([...new Set(fixed)], []);
+});
+
 test('every /ultimate-workflow: command the README names exists', () => {
   const named = [...new Set([...README.matchAll(/\/ultimate-workflow:([a-z-]+)/g)].map((m) => m[1]))];
   assert.ok(named.includes('experts'));

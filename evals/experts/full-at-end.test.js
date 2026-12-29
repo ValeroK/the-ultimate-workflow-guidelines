@@ -671,8 +671,8 @@ test('runner-model 4: the variable and the option of run-start reach the argumen
   node(['present', '--confirm', 'plan_confirmed', '--plan', 'PLAN-f.md']);
   node(['present', '--confirm', 'tests_confirmed', '--plan', 'PLAN-f.md']);
   sh('commit', '-q', '-am', 'confirmed');
-  const argsOf = () => JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'run.args.json'), 'utf8'));
-  const scriptArgs = () => JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'run.js'), 'utf8'))[1]);
+  const argsOf = () => JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'f', 'run.args.json'), 'utf8'));
+  const scriptArgs = () => JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'f', 'run.js'), 'utf8'))[1]);
   const a = node(['run-start', '--plan', 'PLAN-f.md', '--feature', 'f', '--runner-model', 'sonnet']);
   assert.match(a.stdout, /"ok":true/, a.stdout + a.stderr);
   assert.equal(argsOf().runnerModel, 'sonnet');

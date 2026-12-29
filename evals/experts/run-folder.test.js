@@ -70,7 +70,7 @@ function picture(world, dirs, feature = 'f') {
       plan: readIf(path.join(dir, `PLAN-${feature}.md`)),
       mark: readIf(path.join(run, 'active.json')),
       record: readIf(path.join(run, feature, 'run.json')),
-      result: readIf(path.join(run, 'run.result.json')),
+      result: readIf(path.join(run, feature, 'run.result.json')),
     };
   });
 }
@@ -251,6 +251,56 @@ test('the new command refuses an existing folder or branch and removes nothing',
   assert.strictEqual(b.main.git('rev-parse', 'uw/run/f'), own);
   assert.strictEqual(fs.existsSync(path.join(b.main.dir, '.claude', 'worktrees', 'uw-f')), false);
   assert.deepStrictEqual(picture(b, [b.main.dir]), second);
+});
+
+// ---- run folders are flat: always under the main checkout ----
+
+test('a run folder made from a linked worktree is under the main checkout', () => {
+  const world = repository();
+  const origin = world.main;
+  const one = succeeds(world, ['run-worktree', '--plan', 'PLAN-f.md', '--feature', 'one']).folder;
+  world.moveTo(one);
+  // The calling folder is ahead of the main checkout, and the plan of the new run is only there.
+  world.main.write('src/a.js', source(5));
+  const head = world.main.commit('work of the run one');
+  world.main.write('PLAN-two.md', planOf('two'));
+  for (const key of ['plan_confirmed', 'tests_confirmed']) assert.strictEqual(world.cli(['present', '--confirm', key, '--plan', 'PLAN-two.md']).status, 0);
+  const planText = world.main.read('PLAN-two.md');
+
+  const made = succeeds(world, worktreeArgs('two'), one);
+  assert.strictEqual(made.folder, path.join(origin.dir, '.claude', 'worktrees', 'uw-two'));
+  assert.strictEqual(made.base, head.slice(0, 12));
+  assert.strictEqual(git(world, made.folder, 'rev-parse', 'HEAD'), head);
+  assert.strictEqual(fs.readFileSync(path.join(made.folder, 'PLAN-two.md'), 'utf8'), planText);
+  assert.strictEqual(fs.existsSync(path.join(one, '.claude', 'worktrees')), false, 'no run folder inside a run folder');
+});
+
+test('an old nested run folder stays and can still resume', () => {
+  const world = repository();
+  const origin = world.main;
+  const outer = succeeds(world, worktreeArgs()).folder;
+  // As an earlier version made it: a run folder inside another run folder, started, with a parked card.
+  const nested = path.join(outer, '.claude', 'worktrees', 'uw-old');
+  origin.git('worktree', 'add', '-q', '-b', 'uw/run/old', nested, 'main');
+  world.moveTo(nested);
+  world.main.write('PLAN-old.md', planOf('old'));
+  for (const key of ['plan_confirmed', 'tests_confirmed']) assert.strictEqual(world.cli(['present', '--confirm', key, '--plan', 'PLAN-old.md']).status, 0);
+  world.main.commit('the confirmed plan of the old run');
+  succeeds(world, startArgs('old'));
+  world.main.write('src/a.js', source(2));
+  succeeds(world, ['park', '--plan', 'PLAN-old.md', '--card', 'a', '--feature', 'old', '--reason', 'held for the test']);
+  // All but the refs, which every worktree shares: the new run makes a branch.
+  const oldFolder = () => picture(world, [nested], 'old').map(({ refs, ...rest }) => rest);
+  const before = oldFolder();
+
+  world.moveTo(origin.dir);
+  origin.write('PLAN-new.md', planOf('new'));
+  for (const key of ['plan_confirmed', 'tests_confirmed']) assert.strictEqual(world.cli(['present', '--confirm', key, '--plan', 'PLAN-new.md']).status, 0);
+  succeeds(world, worktreeArgs('new'));
+
+  assert.deepStrictEqual(oldFolder(), before, 'the old run folder changed');
+  assert.ok(origin.git('worktree', 'list', '--porcelain').includes(`worktree ${h.fwd(nested)}`), 'the old run folder is no worktree at its place');
+  succeeds(world, [...startArgs('old'), '--resume'], nested);
 });
 
 // ---- the record ----

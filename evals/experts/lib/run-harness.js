@@ -466,7 +466,10 @@ function modelAgent(world, call, commands) {
       const named = /then run `([^`]*--targeted-file [^`]*)`/.exec(call.prompt);
       if (named) {
         assert.ok(targeted, `the agent "${label}" is asked for a targeted run, so the test gives the command`);
-        world.main.write('.ultimate-workflow/run/targeted.txt', `${targeted}\n`);
+        // Into the file that the command of the prompt names, as an agent does.
+        const file = path.resolve(world.main.dir, /--targeted-file "?([^\s"]+)/.exec(named[1])[1]);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${targeted}\n`);
         return agent.sh(named[1]);
       }
       const plain = /After each change run `([^`]+)`/.exec(call.prompt);

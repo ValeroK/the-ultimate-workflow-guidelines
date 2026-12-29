@@ -501,9 +501,28 @@ const CAPTURE = { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 };
 /** The exit code, the output, and whether the run was cut short (killed by a signal, timed out, out of buffer). */
 const settled = (r) => ({ code: r.status === null ? 1 : r.status, abnormal: r.status === null || Boolean(r.error), output: `${r.stdout || ''}${r.stderr || ''}` });
 
+const LAST_PART = 'uw-verify-last-part';
+const STOPPED_EARLY = 'the test command can stop at a failing part, and nothing shows that the tests after it ran. Write the command so that each part runs, for example: first; r=$?; second || r=$?; exit $r';
+
+/**
+ * A captured run of a test command. `early`: it failed before the last part after `&&` started, so its failures do not
+ * tell about the tests of that part. In a real run, one old failure in `pytest && node --test` passed broken web code.
+ */
+function runTests(command, data, cwd) {
+  // An `&&` inside a quoted argument is no part of the command, except in the script of `sh -c`. `&& exit $r` runs no test.
+  const script = /\b(ba)?sh(\.exe)?\s+-\w*c\s/.test(command);
+  const quoted = (i) => !script && ['"', "'"].some((q) => command.slice(0, i).split(q).length % 2 === 0);
+  let at = command.replace(/&&\s*exit\b[^&|;]*$/, '').lastIndexOf('&&');
+  while (at > 0 && quoted(at)) at = command.lastIndexOf('&&', at - 1);
+  const marked = at > 0;
+  const out = settled(runShell(marked ? `${command.slice(0, at)}&& echo ${LAST_PART} ${command.slice(at)}` : command, data, { cwd, ...CAPTURE }));
+  const early = out.code !== 0 && ((marked && !out.output.includes(LAST_PART)) || /\|\|\s*exit\b/.test(command.slice(Math.max(at, 0))));
+  return { ...out, early, output: out.output.replace(new RegExp(`${LAST_PART}[ \\t]*\\r?\\n?`), '') };
+}
+
 /** A captured run for which no list of failures can be trusted when it could not run at all (no such command). */
 function runCaptured(command, data, cwd) {
-  const out = settled(runShell(command, data, { cwd, ...CAPTURE }));
+  const out = runTests(command, data, cwd);
   return { ...out, abnormal: out.abnormal || cannotRun(out.code) };
 }
 
@@ -607,11 +626,11 @@ function captureBaseline(cwd, data, { planFile = '', repo = '', greenOnly = fals
   const command = String(data.test_command).trim();
   const ran = underLock(cwd, () => ({ ...runCaptured(command, data, cwd), check: checkOf(data) ? runCheck(cwd, data) : null }));
   if (!ran) return 3;
-  const { code, output, abnormal, check } = ran;
+  const { code, output, abnormal, early, check } = ran;
   fs.mkdirSync(path.join(cwd, '.ultimate-workflow'), { recursive: true });
   fs.writeFileSync(path.join(cwd, LOG), output);
   const found = extractFailures(output, code);
-  if (abnormal) found.recognised = false;
+  if (abnormal || early) found.recognised = false;
   console.log(`verify: baseline: ${command}`);
   // Rule 33: with work in the tree, nothing shows that a failing check was there before it, so none is recorded.
   const holdsWork = greenOnly || holdsRunWork(cwd);
@@ -636,7 +655,7 @@ function captureBaseline(cwd, data, { planFile = '', repo = '', greenOnly = fals
     recordOld(cwd, { command, exit: code, names: found.names, planFile, repo });
     return 0;
   }
-  const unrecorded = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: false, ...(abnormal ? { abnormal } : {}), ...(ownWork ? { ownWork } : {}), at: new Date().toISOString() };
+  const unrecorded = { command, head: headSha(cwd), exit: code, failures: found.names, recognised: false, ...(abnormal ? { abnormal } : {}), ...(early ? { early } : {}), ...(ownWork ? { ownWork } : {}), at: new Date().toISOString() };
   writeJson(cwd, UNRECORDED, unrecorded);
   if (ownWork) {
     console.log(`verify: baseline: the suite fails (exit ${code}) and the tree already holds work of the run, so nothing shows that these tests failed before it: ${found.names.join(', ')}. Nothing is recorded as old.`);
@@ -644,11 +663,12 @@ function captureBaseline(cwd, data, { planFile = '', repo = '', greenOnly = fals
   }
   const why = abnormal
     ? 'the tests could not run to their end (no such command, killed, timed out or out of buffer)'
+    : early ? STOPPED_EARLY
     : found.names.length === 0
       ? 'no failing test name was recognised in the output'
       : `the ${found.names.length} test name${found.names.length === 1 ? '' : 's'} found do not account for every failure${found.unexplained.length ? ` (${found.unexplained[0]})` : found.declared !== null ? ` (the runner reports ${found.declared})` : ''}`;
   console.log(`verify: baseline: the suite fails (exit ${code}) and ${why} (${LOG.replace(/\\/g, '/')}). No record is written.`);
-  if (!abnormal) console.log('verify: baseline: when the failing tests are old, read that file, write them one per line to a file, show them to the user, then run: ' + SELF + ' --accept-baseline --failures-file <file>');
+  if (!abnormal && !early) console.log('verify: baseline: when the failing tests are old, read that file, write them one per line to a file, show them to the user, then run: ' + SELF + ' --accept-baseline --failures-file <file>');
   return 1;
 }
 
@@ -666,8 +686,8 @@ function acceptBaseline(cwd, opts) {
     console.error('verify: no baseline to accept. Run ' + SELF + ' --baseline first.');
     return 2;
   }
-  if (b.ownWork || b.abnormal) {
-    console.error(b.ownWork ? 'verify: the tree already holds work of the run, so nothing shows that these tests failed before it. Repair them.' : 'verify: the tests could not run to their end, so there is no list to accept. Make the test command run.');
+  if (b.ownWork || b.abnormal || b.early) {
+    console.error(b.early ? `verify: ${STOPPED_EARLY}.` : b.ownWork ? 'verify: the tree already holds work of the run, so nothing shows that these tests failed before it. Repair them.' : 'verify: the tests could not run to their end, so there is no list to accept. Make the test command run.');
     return 2;
   }
   let failures = b.failures;
@@ -1057,6 +1077,7 @@ function main(argv, startDir = process.cwd()) {
   let code;
   let fullOutput = '';
   let abnormal = false;
+  let early = false;
   let check = null;
   try {
     const artifacts = beforeTests(cwd);
@@ -1067,7 +1088,8 @@ function main(argv, startDir = process.cwd()) {
       // A full suite prints thousands of lines and the conversation re-sends them every turn, so the whole
       // output goes to a file and the conversation gets the failure lines and the tail.
       // A run cut short has partial output, which is never judged. Exit 127 is not counted here: it is a failed run.
-      const out = settled(runShell(choice.command, data, { cwd, ...CAPTURE }));
+      const out = runTests(choice.command, data, cwd);
+      early = out.early;
       code = out.code;
       abnormal = out.abnormal;
       const output = out.output;
@@ -1103,7 +1125,7 @@ function main(argv, startDir = process.cwd()) {
   if (code !== 0 && !abnormal) {
     const planFile = opts.plan || stateLib.readState(cwd).file || '';
     if (committedWhy) console.log(`verify: these failures are not recorded as old: ${committedWhy}.`);
-    if (mayRecord && !cannotRun(code)) {
+    if (mayRecord && !early && !cannotRun(code)) {
       const found = extractFailures(fullOutput, code);
       if (found.recognised) recordOld(cwd, { command: choice.command, exit: code, names: found.names, planFile: planOfCall(), repo: opts.repo });
     }
@@ -1111,6 +1133,10 @@ function main(argv, startDir = process.cwd()) {
     const status = baselineStatus(baseline, cwd, String(data.test_command).trim(), planFile ? path.basename(planFile) : '');
     if (status.applies) {
       verdict = judge(code, fullOutput, choice.mode === 'full' ? baseline : withoutOwnTests(baseline, planOfCall()));
+      if (early && verdict.passed) {
+        verdict = null;
+        baselineWhyNot = STOPPED_EARLY;
+      }
       acceptedBaseline = baseline;
     } else {
       baselineWhyNot = status.why;
@@ -1170,4 +1196,5 @@ function main(argv, startDir = process.cwd()) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { withoutOwnTests, OVERRIDE, readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED, CHECK_BASELINE, knownListOf };
+module.exports = {
+  STOPPED_EARLY, withoutOwnTests, OVERRIDE, readArtifacts, unchangedTestFiles, startRecord, fileHash, main, shellFor, readRecord, recordFull, recordRelated, RELATED_RECORD, fullEvidence, relatedTests, acquireLock, shortOutput, extractFailures, readBaseline, baselineApplies, baselineStatus, judge, setFrontLine: lenientFrontLine, writeKnownFailures, RECORD, LOCK, LOG, FAILED_RECORD, BASELINE, UNRECORDED, CHECK_BASELINE, knownListOf };

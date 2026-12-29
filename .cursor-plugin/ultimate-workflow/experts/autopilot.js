@@ -2886,6 +2886,7 @@ function redBaseline(cwd, branch, record, extra = {}) {
   const where = extra.repo ? `the suite of repository ${extra.repo}` : 'the suite';
   const reason = record.ownWork
     ? `${where} exits ${record.exit}, and the branch already holds work of the run, so nothing shows that these tests failed before it: nothing was recorded as old, and no card is built. The failing tests: ${(record.failures || []).join(', ')}. Make them pass, on the run branch or in the checkout, then run run-start again`
+    : record.early && !record.abnormal ? `${where} exits ${record.exit} before any change, so no card is built: ${require('../hooks/verify.js').STOPPED_EARLY}. Correct \`${reposLib.keyFor('test_command', extra.repo)}:\` in the plan's header, confirm the plan again and run run-start again`
     : `${where} exits ${record.exit} before any change, so no card is built: ${record.abnormal ? 'the tests cannot run' : 'no failing test name accounts for the failure'}. When the cause is the checkout (a missing dependency or tool), add the command that provides it as \`${reposLib.keyFor('setup', extra.repo)}:\` in the plan's header, confirm the plan again and run run-start again.${record.abnormal ? '' : ' When the failing tests are old, the user names them: verify.js --accept-baseline --failures-file <file>, then run-start again'}`;
   return {
     ok: false,

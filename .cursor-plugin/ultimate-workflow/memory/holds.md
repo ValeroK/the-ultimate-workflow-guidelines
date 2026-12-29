@@ -24,7 +24,7 @@ updated: 2026-11-26
 
 **Levels.** *Stop*: the work waits. *Repair*: the agent or code repairs it and goes on. *Warning*: shown at the moment, the work goes on. *Note*: written in the report.
 
-**Big question** (used below): it changes the goal or the behaviour the user sees, or it is about a new dependency, a schema, an external service or a security setting, or it contradicts the request.
+**Big question** (used below): it changes the goal or the behaviour the user sees, or it is about a new dependency, a schema, an external service or a security setting, or it contradicts the request. A question about behaviour that the request, the plan or a document of the project already answers is not big.
 
 ## Plan and tests
 
@@ -44,7 +44,7 @@ updated: 2026-11-26
 |---|---|
 | 7 | Stop when the user's work is at risk or the run cannot work (wrong folder or branch, a session folder that does not hold every repository the cards use, uncommitted files in the run folder at a first start, another active run, a folder link into another checkout, unsafe restore of parked work, no git author, old git, failed setup command). Uncommitted files in the user's own checkouts do not stop a run: the run never switches them. On a restart, save uncommitted changes of the run's own folder to a side branch, name it, and go on. Stop when the folder is not proven to be the run's own, or the save is not safe. Delete nothing. |
 | 8 | Ask for a new confirmation only when goals, needs or a command the run executes change, or for a big question. Code confirms changed tests again. The structure check still runs. |
-| 9 | Tests that fail on each repository's base at run start are old: code records them, shows them at the top of the report and they do not block; stop only when tests cannot run or failures have no names. A related run is judged against the same list as a full run, and passes when only listed tests fail. It does not excuse a test that the Tests section of a running card names, and it records nothing as old. |
+| 9 | Tests that fail on each repository's base at run start are old: code records them, shows them at the top of the report and they do not block; stop only when tests cannot run or failures have no names. A related run is judged against the same list as a full run, and passes when only listed tests fail. It does not excuse a test that the Tests section of a running card names, and it records nothing as old. Old failures excuse nothing when the test command stopped before its last part (`first && second`): the tests after it did not run. |
 
 ## Each card
 

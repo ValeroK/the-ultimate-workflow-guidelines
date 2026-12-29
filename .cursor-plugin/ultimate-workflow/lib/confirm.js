@@ -103,7 +103,7 @@ const userNow = (planText, lines) => ({ goals: hash(goalsOf(lines)), needs: need
 // A question of the plan or tests phase is decided by the agent only when it is clearly marked small and carries the
 // decision (rule 2). Every other form goes to the user. The phase scripts have this section pasted in.
 const isSmall = (q, key) => Boolean(q) && q[key] === 'small' && typeof q.decision === 'string' && q.decision.trim() !== '';
-const CLASS_TEXT = 'small, behaviour, dependency, schema, external-service, security or contradiction. A big question changes the goal or the behaviour the user sees (behaviour), is about a new dependency, a schema or migration, an external service or a security or permission setting, or contradicts the request. Every other question is small. A question with another class, or a small one with no decision, goes to the user';
+const CLASS_TEXT = 'small, behaviour, dependency, schema, external-service, security or contradiction. A big question changes the goal or the behaviour the user sees (behaviour), is about a new dependency, a schema or migration, an external service or a security or permission setting, or contradicts the request. Every other question is small, and so is a question about behaviour that the request, the plan or a document of the project already answers. A question with another class, or a small one with no decision, goes to the user';
 // @@end small-question
 
 // ---- the text that approves a stop (rules 15 to 21) ----

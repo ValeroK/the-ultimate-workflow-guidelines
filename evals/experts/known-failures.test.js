@@ -127,3 +127,71 @@ test('an old failure of a pytest case with parameters is not excused when the ru
   assert.deepStrictEqual(verify.withoutOwnTests({ failures }, file).failures, ['tests/test_x.py::test_other[fr]']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// Seen in a real run of 5.10.0 (2026-12-29): `pytest && node --test`, with one old failure in pytest, passed broken web code.
+const WEB = "delete process.env.NODE_TEST_CONTEXT; require('node:test')('the web text', () => require('node:assert')(!require('fs').existsSync('web-broken.txt')));\n";
+const twoParts = (command) => {
+  const dir = repo({ plan: realPlan({ test: command }) });
+  fs.writeFileSync(path.join(dir, 'web.js'), WEB);
+  fs.appendFileSync(path.join(dir, '.gitignore'), 'web-broken.txt\n');
+  git(dir, 'add', 'web.js', '.gitignore');
+  git(dir, 'commit', '-q', '-m', 'web');
+  return dir;
+};
+
+test('an old failure that stops the test command before its last part is not recorded as old, and the run start says how to write the command', () => {
+  for (const command of ['node suite.js && node web.js', 'node suite.js || exit 1; node web.js', 'cd . && node suite.js || exit 1; node web.js', "env sh -c 'node suite.js && node web.js'"]) {
+    const dir = twoParts(command);
+    const r = run(dir, ['--baseline', '--plan', 'PLAN-fr-price.md']);
+    assert.strictEqual(r.status, 1, r.stdout);
+    assert.ok(r.stdout.includes(verify.STOPPED_EARLY), r.stdout);
+    assert.ok(!fs.existsSync(path.join(dir, '.ultimate-workflow', 'baseline.json')), 'no record');
+    const accept = run(dir, ['--accept-baseline', '--plan', 'PLAN-fr-price.md']);
+    assert.strictEqual(accept.status, 2, accept.stdout + accept.stderr);
+  }
+});
+
+test('a run with an accepted old failure does not pass when a later part of its command did not run', () => {
+  const dir = twoParts('node web.js && node suite.js');
+  assert.strictEqual(run(dir, ['--baseline', '--plan', 'PLAN-fr-price.md']).status, 0, 'the failing part is the last one, so nothing is hidden');
+  const full = run(dir, ['--full', '--plan', 'PLAN-fr-price.md']);
+  assert.strictEqual(full.status, 0, full.stdout);
+  assert.doesNotMatch(full.stdout + read(dir, '.ultimate-workflow/verify.log'), /uw-verify-last-part/, 'the mark is not shown');
+  // The accepted list counts for a related run of the same plan, whose command has the parts the other way round.
+  const plan = path.join(dir, 'PLAN-fr-price.md');
+  fs.writeFileSync(plan, fs.readFileSync(plan, 'utf8').replace(/^test_related_command: .*$/m, 'test_related_command: node suite.js {files} && node web.js'));
+  fs.writeFileSync(path.join(dir, 'web.js'), `${WEB}// changed\n`);
+  fs.writeFileSync(path.join(dir, 'web-broken.txt'), '');
+  const related = run(dir, ['--plan', 'PLAN-fr-price.md']);
+  assert.match(related.stdout, /related because/);
+  assert.notStrictEqual(related.status, 0, related.stdout);
+  assert.ok(related.stdout.includes(verify.STOPPED_EARLY), related.stdout);
+});
+
+test('a command that runs every part keeps its old failures excused, and sees a new failure of the last part', { skip: process.platform === 'win32' && 'the command is for a POSIX shell' }, () => {
+  // Each form runs every part; the old failure is in the first part or in the last one.
+  for (const form of ['node web.js; r=$?; node suite.js || r=$?; exit $r', 'node web.js; r=$?; node suite.js && exit $r', "node web.js && node suite.js 'a && b'", "sh -c 'node web.js && node suite.js'"]) {
+    const last = run(twoParts(form), ['--baseline', '--plan', 'PLAN-fr-price.md']);
+    assert.strictEqual(last.status, 0, `${form}\n${last.stdout}`);
+  }
+  const quoted = run(twoParts("node suite.js && node web.js 'a && b'"), ['--baseline', '--plan', 'PLAN-fr-price.md']);
+  assert.ok(quoted.stdout.includes(verify.STOPPED_EARLY), 'a quoted && does not hide the real one');
+  const dir = twoParts('node suite.js; r=$?; node web.js || r=$?; exit $r');
+  assert.strictEqual(run(dir, ['--baseline', '--plan', 'PLAN-fr-price.md']).status, 0);
+  assert.strictEqual(run(dir, ['--full', '--plan', 'PLAN-fr-price.md']).status, 0);
+  fs.writeFileSync(path.join(dir, 'web-broken.txt'), '');
+  const broken = run(dir, ['--full', '--plan', 'PLAN-fr-price.md']);
+  assert.notStrictEqual(broken.status, 0, broken.stdout);
+  assert.match(broken.stdout, /not in the accepted baseline:\n  - .*the web text/);
+});
+
+test('run-start stops with the correction of the command when an old failure hides the tests after it', () => {
+  const world = h.createWorld({ files: { 'suite.js': `${SUITE}\n`, 'web.js': WEB, 'fails.txt': `${OLD}\n`, 'src/a.js': '\n' } });
+  world.main.write(world.planFile, h.planText({ front: { test_command: 'node suite.js && node web.js' }, cards: [{ name: 'a', paths: ['src/a.js'] }] }));
+  world.confirm();
+  world.main.commit('the confirmed plan');
+  const said = world.start({ refused: true });
+  assert.ok(said.answer, said.stdout + said.stderr);
+  assert.strictEqual(said.answer.needs, 'baseline');
+  assert.ok(said.answer.reason.includes(verify.STOPPED_EARLY), said.answer.reason);
+});

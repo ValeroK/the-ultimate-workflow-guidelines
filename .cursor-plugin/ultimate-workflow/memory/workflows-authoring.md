@@ -59,6 +59,7 @@ No filesystem or shell access from the script; no `import()`; `Date.now()`, `Mat
 - **A workflow agent does not see exit codes.** The Bash tool output it gets has none, so a command a script relies on prints one JSON line with a boolean `ok`, and the script parses that line from the agent's report. (Discovered 2026-11-07)
 - **`claude -p` stops a background workflow 10 minutes after its last turn** unless `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` is set. Interactive sessions are not affected. (Discovered 2026-11-07)
 - **Resume replays in order.** Cached results stop at the first agent that did not finish, and every agent that *started* after it re-runs even if it completed. Prefer many small agents to few long ones.
+- **Beware: an agent that ends without its answer, for example at its `maxTurns`, makes `agent()` throw, not return `null`.** Outside `parallel()` that error ends the whole script: it ended a real unattended run after 12 finished cards. In `phases/run.js` call agents through `ask()`, which turns only this error into `null`, and then handle the `null` (park the card, or ask one more time). In another phase, a bare `agent()` call still ends the script. (Discovered 2026-12-29)
 
 ## Measured cost
 

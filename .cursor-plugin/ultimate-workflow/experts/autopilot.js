@@ -4012,6 +4012,8 @@ function ensureIgnored(cwd) {
 // Options that stand alone; every other option takes the next argument as its value.
 const FLAGS = new Set(['--stop', '--resume', '--adhoc', '--accept', '--take-over', '--full-at-end', '--retried', '--needs-decision', '--noted', '--compact', '--record', '--review', '--harvest', '--full', '--unresolved', '--once']);
 
+// The name of a saved answer in the card folder.
+const SAVED_NAME = /^[a-z0-9-]+\.json$/;
 // One entry for each command: what it runs from the options `o` (`claimed`: the --claimed list). The answer is one JSON line.
 const commands = {
   pack: (cwd, o) => pack(cwd, { plan: o.plan, card: o.card, feature: o.feature, resume: Boolean(o.resume), adhoc: Boolean(o.adhoc) }),
@@ -4020,7 +4022,11 @@ const commands = {
   unpark: (cwd, o) => unpark(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'drop-card': (cwd, o) => dropCard(cwd, { plan: o.plan, card: o.card, feature: o.feature }),
   'commit-plan': (cwd, o) => commitPlanFile(cwd, { plan: o.plan }),
-  'card-commit': (cwd, o, claimed) => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' }),
+  'card-commit': (cwd, o, claimed) => {
+    const make = () => cardCommit(cwd, { plan: o.plan, card: o.card, feature: o.feature, claimed, fullAtEnd: Boolean(o['full-at-end']), testReasons: o['test-reasons'] || '', retried: Boolean(o.retried), extraFiles: o['extra-files'] || '' });
+    if (o.answer && !SAVED_NAME.test(o.answer)) throw new Error(`--answer "${o.answer}" is not a name of a saved answer`);
+    return o.answer ? savedAnswer(cwd, o, o.answer, make) : make();
+  },
   'card-close': (cwd, o, claimed) => savedAnswer(cwd, o, 'close.json', () => cardClose(cwd, o, claimed), { keepDone: true }),
   'answer-read': (cwd, o) => answerRead(cwd, { feature: o.feature, card: o.card, file: o.file, session: o.session || '' }),
   'card-status': (cwd, o) => cardStatus(cwd, { plan: o.plan, card: o.card, status: o.status }),
@@ -4090,9 +4096,9 @@ function savedAnswer(cwd, o, name, make, { keepDone = false } = {}) {
   return answer;
 }
 
-/** `answer-read`: the answer that `card-close` or `fix-step` saved, as that command printed it. */
+/** `answer-read`: the answer that `card-close`, `card-commit` or `fix-step` saved, as that command printed it. */
 function answerRead(cwd, { feature, card, file, session = '' }) {
-  if (!/^[a-z0-9-]+\.json$/.test(String(file || ''))) throw new Error(`--file "${file || ''}" is not a saved answer`);
+  if (!SAVED_NAME.test(String(file || ''))) throw new Error(`--file "${file || ''}" is not a saved answer`);
   const saved = jsonFile(path.join(cardDir(cwd, feature, card), file));
   // With a session, only an answer that this session saved counts: a file of an earlier session is another call's.
   if (saved && typeof saved === 'object' && !Array.isArray(saved) && (!session || saved.session === session)) {

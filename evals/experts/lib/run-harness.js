@@ -26,6 +26,10 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { stripMeta, readScript } = require('../../security-expert/lib/run-workflow.js');
 
+// What the host throws for an agent that ends without its answer, for example at its maxTurns (a real run, 2026-12-29).
+// A fake model role throws it; it is no fault of the harness.
+const HOST_NO_ANSWER = new Error('agent({schema}): subagent completed without calling StructuredOutput (after in-conversation nudge)');
+
 const PLUGIN = path.join(__dirname, '..', '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
@@ -376,7 +380,7 @@ async function runSource(world, source, models, { args = {}, before, relay, maxC
     try {
       return await answer(prompt, opts);
     } catch (err) {
-      faults.push(err);
+      if (err !== HOST_NO_ANSWER) faults.push(err);
       throw err;
     }
   };
@@ -597,4 +601,4 @@ function failedRun(world, output, { sh = world.sh } = {}) {
   return r;
 }
 
-module.exports = { echoedMarker, failedRun, realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };
+module.exports = { HOST_NO_ANSWER, echoedMarker, failedRun, realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };

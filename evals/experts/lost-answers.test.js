@@ -56,6 +56,21 @@ test('a lost close of finished work ends as committed', async () => {
   assert.strictEqual(entryOf(done, 'b').status, 'committed', done.result.summary);
 });
 
+test('an agent that ends without its answer parks its card and the run goes on', async () => {
+  const world = worldOf(['a', 'b']);
+  const stopped = (agent) => {
+    if (agent.who !== 'a' || agent.role !== 'attempt-1') return undefined;
+    agent.edit(work('a').code);
+    throw h.HOST_NO_ANSWER;
+  };
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a'), b: work('b') }, override: stopped }));
+
+  const a = entryOf(done, 'a');
+  assert.strictEqual(a.status, 'parked', done.result.summary);
+  assert.strictEqual(world.main.show(a.branch, 'src/a.js'), source(2), `the branch ${a.branch} holds the code of card a`);
+  assert.strictEqual(entryOf(done, 'b').status, 'committed', done.result.summary);
+});
+
 test('a lost park is asked one more time and the run goes on', async () => {
   const world = worldOf(['a', 'b']);
   const done = await world.run(world.start(), bothCards(), { relay: loseFirst(world, / park --plan /, `${CARD_A}/park.json`) });

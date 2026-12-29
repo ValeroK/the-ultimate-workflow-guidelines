@@ -78,6 +78,7 @@ function responder(o = {}) {
     // The fields are those of one real answer of each command; only the lists of files are these runs' own.
     if (role === 'tree-before') return steps({ ...harness.realTreeAnswers().before, runFiles: [], held: [] });
     if (role === 'tree-after') return steps({ ...harness.realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
+    if (role === 'commit-read') return steps({ ok: false, reason: 'no saved answer' });
     if (role === 'tree-hold') return steps({ ...harness.realTreeAnswers().hold, held: [] });
     // One answer for each command of the step: the guard's count, then ok for the rest (card-status, test-snapshot, a targeted run).
     if (role === 'tests-before') return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => (/test-guard/.test(l) ? { ok: true, files: 1 } : { ok: true })));

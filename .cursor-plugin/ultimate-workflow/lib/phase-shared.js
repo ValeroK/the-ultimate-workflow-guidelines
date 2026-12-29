@@ -1085,11 +1085,12 @@ async function reviewRange(o) {
     if (p) phase(p)
   }
   const agentOpts = o.agentOpts || {}
+  const askAgent = o.ask || agent
   // An agent that returns nothing is asked once more, under the same label with a retry mark, when the caller asks for it.
   const ask = async (prompt, opts) => {
-    const first = await agent(prompt, { ...opts, ...agentOpts })
+    const first = await askAgent(prompt, { ...opts, ...agentOpts })
     if (first || !retry) return first
-    return agent(prompt, { ...opts, label: `${opts.label}:retry`, ...agentOpts })
+    return askAgent(prompt, { ...opts, label: `${opts.label}:retry`, ...agentOpts })
   }
   const CORE = CORE_LENSES
   const extraLenses = o.extraLenses || []

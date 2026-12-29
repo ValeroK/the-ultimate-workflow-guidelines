@@ -109,11 +109,21 @@ function withReasons(owner, args, reasons, extra = []) {
  * `first`: the answer of a `card-commit` that `card-close` already ran with these same arguments. `then`: `{ commands }` that
  * run in the same step after the commit; `then.out` is the answer of the first one, unless a retry made the commit again.
  */
+let commitCalls = 0
 async function commitStep(label, owner, args, reasons, printed, extra = [], first = null, then = null) {
   let { command, files } = withReasons(owner, args, reasons, extra)
+  // card-commit saves its answer under a name of this call: a lost line is no refusal, because the commit may be made.
+  const commit = async (step, base, more = []) => {
+    commitCalls += 1
+    const saved = `commit-${commitCalls}.json`
+    command = `${base} --answer ${saved} ${sessionArgs.join(' ')}`.trim()
+    const [got, ...after] = await runSteps(step, [command, ...more], files)
+    return [got || (await savedAnswerOf(`${step}-read`, owner, saved)), ...after]
+  }
+  const plain = command
   let done = first
   if (!first) {
-    const [got, ...after] = await runSteps(label, [command, ...(then ? then.commands : [])], files)
+    const [got, ...after] = await commit(label, plain, then ? then.commands : [])
     done = got
     if (then) then.out = after[0]
   }
@@ -122,9 +132,8 @@ async function commitStep(label, owner, args, reasons, printed, extra = [], firs
     const again = done.outOfDate.map((x) => testRunAgain(owner, x))
     const ran = await runSteps(`${label}-tests`, again.map((x) => x.command), again.map((x) => x.file).filter(Boolean))
     if (ran.every((r) => r && r.ok === true)) {
-      command = `${command} --retried`
       if (then) then.out = undefined
-      ;[done] = await runSteps(`${label}-again`, [command], files)
+      ;[done] = await commit(`${label}-again`, `${plain} --retried`)
     } else done = { ...done, reason: `the test result was out of date, so the tests ran again and failed. ${done.reason}` }
   }
   if (printed) printed.command = command
@@ -149,8 +158,13 @@ const PINNED = args && args.situation === 'change' && Array.isArray(args.pinned)
 const isVerifyCard = (c) => c.verify === true || /^v\d*$/.test(c.name)
 // What the agents of the run cost, counted from the numbers their results report (a result with none counts 0).
 const totals = { rounds: 0, tokens: 0 }
+// An agent that ends without its answer, for example at its maxTurns, throws in the host. It is an agent that returned
+// nothing, so its card is parked and the run goes on. Each other error still ends the run.
 async function ask(prompt, opts) {
-  const r = await agent(prompt, opts)
+  const r = await agent(prompt, opts).catch((err) => {
+    if (!/without calling StructuredOutput/.test(String(err && err.message))) throw err
+    return null
+  })
   if (r && typeof r.tokens === 'number' && Number.isFinite(r.tokens)) totals.tokens += r.tokens
   return r
 }
@@ -592,8 +606,10 @@ async function runCard(card) {
   if (wasBroken.length > 0) {
     const repair = await ask(`${AUTH}\n\n${locate}\n\nA dependency manifest that this card changed is broken, so no commit takes it:\n${wasBroken.map((b) => `- ${b.file}: ${b.why}`).join('\n')}\n\nRepair each of these files so that it is a valid file of its kind, and keep what the card needs from it. Change nothing else. ${FIX_RULES}\n\n${runEnvironmentRule(CLI, FEATURE, card.name, buildSummary.rounds + 1)}`, { agentType: agentName('uw-implementer'), label: `${card.name}:repair-manifest`, phase: currentPhase, schema: BUILT, ...modelOpt(IMPLEMENTER_MODEL) })
     totals.rounds += 1
-    for (const e of (repair && repair.testEdits) || []) if (e && e.file && e.why) build.testReasons = [...(build.testReasons || []), { file: String(e.file), why: String(e.why) }]
-    declared.push(...((repair && repair.decisions) || []), { what: `repaired the broken manifest ${wasBroken.map((b) => b.file).join(', ')}`, major: false })
+    // What it changed and chose is not known, so its work is not committed.
+    if (!repair) return parkCard(card, `the agent that repaired the manifest ${wasBroken.map((b) => b.file).join(', ')} ended without its answer`, { build: buildSummary })
+    for (const e of repair.testEdits || []) if (e && e.file && e.why) build.testReasons = [...(build.testReasons || []), { file: String(e.file), why: String(e.why) }]
+    declared.push(...(repair.decisions || []), { what: `repaired the broken manifest ${wasBroken.map((b) => b.file).join(', ')}`, major: false })
     decided = await decide(`${card.name}:decisions-repaired`)
     const still = brokenIn(decided)
     if (still.length > 0) return parkCard(card, `the manifest ${still.map((b) => b.file).join(', ')} stays broken after one repair pass, so it is not committed: ${still.map((b) => b.why).join('; ')}`, { build: buildSummary })
@@ -1108,6 +1124,7 @@ const reviewOpts = {
   diffFile: abs('.ultimate-workflow/review.diff'),
   expertsDir: EXPERTS_DIR,
   plan: abs(PLAN),
+  ask,
   retry: true,
   labelPrefix: 'review:',
   phases: {},

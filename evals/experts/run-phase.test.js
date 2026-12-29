@@ -65,6 +65,7 @@ function responder(o = {}) {
     // PLAN-run-faults.md, card 4: the steps around a fix. These fake runs have no tree, so what changed is what the fake fix says it edited.
     if (role === 'tree-before') return steps({ ...realTreeAnswers().before, runFiles: [], held: [] });
     if (role === 'tree-after') return steps({ ...realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
+    if (role === 'commit-read') return steps({ ok: false, reason: 'no saved answer' });
     if (role === 'tree-hold') return steps({ ...realTreeAnswers().hold, held: [] });
     // One answer for each command of the step: the guard's count, then ok for the rest (card-status, test-snapshot, a targeted run).
     if (role === 'tests-before') return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => (/test-guard/.test(l) ? { ok: true, files: 1 } : { ok: true })));

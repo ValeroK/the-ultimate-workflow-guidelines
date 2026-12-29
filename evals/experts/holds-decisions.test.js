@@ -395,7 +395,7 @@ test('rule 15: a broken manifest is repaired and does not wait for the user', as
   }
 
   // The run: one repair pass, then the file is judged again.
-  const NOTE = { 'a plain repair': pkg({}, { description: 'repaired' }), 'a repair that adds a dependency': pkg({ 'left-pad': '1.3.0' }), 'a repair that fails': '{ broken\n' };
+  const NOTE = { 'a plain repair': pkg({}, { description: 'repaired' }), 'a repair that adds a dependency': pkg({ 'left-pad': '1.3.0' }), 'a repair that fails': '{ broken\n', 'a repair with no answer': pkg() };
   for (const [name, repaired] of Object.entries(NOTE)) {
     const run = project({ files: { 'src/package.json': '{"type":"commonjs"}\n', 'lib/package.json': pkg() } });
     const head = () => run.main.git('log', '--format=%s');
@@ -405,6 +405,7 @@ test('rule 15: a broken manifest is repaired and does not wait for the user', as
         if (agent.label !== 'a:repair-manifest') return undefined;
         assert.match(agent.prompt, /lib\/package\.json/);
         agent.edit({ 'lib/package.json': repaired });
+        if (name === 'a repair with no answer') throw h.HOST_NO_ANSWER;
         return h.built(agent.verify(), ['lib/package.json']);
       },
     }), { maxCalls: 80 });
@@ -416,7 +417,7 @@ test('rule 15: a broken manifest is repaired and does not wait for the user', as
       assert.match(JSON.stringify(entry.decisions), /repaired the broken manifest lib\/package\.json/);
     } else {
       assert.strictEqual(entry.status, name === 'a repair that adds a dependency' ? 'needs-decision' : 'parked', `${name}: ${entry.reason}`);
-      assert.match(entry.reason, name === 'a repair that adds a dependency' ? /added dependency left-pad@1\.3\.0 in lib\/package\.json/ : /lib\/package\.json.*stays broken/, name);
+      assert.match(entry.reason, name === 'a repair that adds a dependency' ? /added dependency left-pad@1\.3\.0 in lib\/package\.json/ : name === 'a repair with no answer' ? /lib\/package\.json ended without its answer/ : /lib\/package\.json.*stays broken/, name);
       assert.doesNotMatch(head(), /^card a:/m, name);
       assert.strictEqual(run.main.show('HEAD', 'lib/package.json'), pkg(), name);
     }
@@ -432,6 +433,28 @@ test('rule 15: a broken manifest is repaired and does not wait for the user', as
   assert.strictEqual(r.json && r.json.ok, false, said(r));
   assert.match(r.json.reason, /pom\.xml.*broken/);
   assert.strictEqual(commit.main.show('HEAD', 'pom.xml'), XML(''));
+});
+
+for (const [how, lose] of Object.entries({ 'is lost': () => { throw h.HOST_NO_ANSWER; }, 'is cut': (o) => ({ ...o, output: '{"ok":tr' }) })) test(`a commit after a manifest repair whose answer ${how} ends as committed`, async () => {
+  const run = project({ files: { 'src/package.json': '{"type":"commonjs"}\n', 'lib/package.json': pkg() } });
+  const repaired = pkg({}, { description: 'repaired' });
+  const done = await run.run(run.start(), h.standardModels({
+    cards: { a: { tests: { 'test/a.test.js': testOf('a', 2) }, code: { 'src/a.js': source(2), 'lib/package.json': '{ "name": "x", }\n' } } },
+    override: (agent) => {
+      if (agent.label !== 'a:repair-manifest') return undefined;
+      agent.edit({ 'lib/package.json': repaired });
+      return h.built(agent.verify(), ['lib/package.json']);
+    },
+  }), {
+    maxCalls: 80,
+    relay(step, outputs) {
+      return outputs.map((o) => (/ card-commit /.test(o.command) && JSON.parse(o.output).ok ? lose(o) : o));
+    },
+  });
+  const entry = done.result.cards.find((c) => c.card === 'a');
+  assert.strictEqual(entry.status, 'committed', `${entry.reason}: ${done.labels().join(' ')}`);
+  assert.strictEqual(run.main.git('log', '--format=%s').split('\n').filter((l) => /^card a:/.test(l)).length, 1);
+  assert.strictEqual(run.main.git('for-each-ref', 'refs/heads/uw/parked/').trim(), '');
 });
 
 test('rule 15: a source that changes only in a lockfile is a note', () => {

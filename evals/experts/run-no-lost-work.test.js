@@ -771,6 +771,152 @@ test('git pattern characters in a file name never widen what is staged, deleted 
   }
 });
 
+// ---- one way to set work aside: a park, the save of a resume and a held review fix -----------
+
+const RESUME = ['run-start', '--plan', 'PLAN-f.md', '--feature', 'f', '--resume'];
+const PARK = ['park', '--plan', 'PLAN-f.md', '--card', 'a', '--feature', 'f', '--reason', 'held for the test'];
+const ASIDE_CARDS = [card('a', ['src/**', 'test/a.test.js'])];
+
+/** A started run, ready for a park. */
+const parkRun = () => session({ cards: ASIDE_CARDS });
+/** A started run in its own folder, which is what a resume saves work from. */
+function resumeRun() {
+  const s = session({ cards: ASIDE_CARDS, start: false });
+  s.world.enterRunFolder();
+  s.world.start();
+  return s;
+}
+/** A run of one card whose review fix of src/b.js does `change` and then asks for a decision. */
+async function heldFix(change) {
+  const s = session({ cards: ASIDE_CARDS, front: REAL_FRONT });
+  s.done = await s.world.run(s.started, h.standardModels({
+    cards: { a: workOf('a') },
+    findings: { correctness: [{ file: 'src/b.js', line: 1, what: 'a wrong value', howItFails: 'it is wrong', confidence: 'high', severity: 'high' }] },
+    override: (agent) => {
+      if (!/^review-fix:\d+$/.test(agent.label)) return undefined;
+      const changed = change(s, agent);
+      return h.built(agent.verify({ targeted: 'node --test' }), changed, { decisions: [{ what: 'MARK-DECISION adds a cache', major: true }] });
+    },
+  }), { maxCalls: 120 });
+  return s;
+}
+const asideBranches = (repo) => repo.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/uw/').split('\n').filter((b) => b && b !== 'uw/run/f');
+/** git runs this when a ref changes. `body` runs for each branch under uw/ other than the run branch. */
+function refHook(repo, state, body) {
+  const hooks = path.resolve(repo.dir, repo.git('rev-parse', '--git-common-dir'), 'hooks');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, 'reference-transaction'), `#!/bin/sh\n[ "$1" = ${state} ] || exit 0\nwhile read old new ref; do\n  case "$ref" in\n    refs/heads/uw/run/*) ;;\n    refs/heads/uw/*) ${body} ;;\n  esac\ndone\nexit 0\n`, { mode: 0o755 });
+}
+
+/** A CRLF file under autocrlf, an executable file and a link. Returns their names. */
+function oddFiles(repo) {
+  repo.git('config', 'core.autocrlf', 'true');
+  repo.write('src/crlf.txt', 'one\r\ntwo\r\n');
+  repo.write('src/run.sh', '#!/bin/sh\n');
+  fs.chmodSync(path.join(repo.dir, 'src/run.sh'), 0o755);
+  fs.symlinkSync('a.js', path.join(repo.dir, 'src/link'));
+  return ['src/crlf.txt', 'src/run.sh', 'src/link'];
+}
+/** `<mode> <blob id>` of each odd file as it is in the folder, from its exact bytes. */
+function inFolder(s) {
+  const id = (input) => spawnSync('git', ['hash-object', '--stdin', '--no-filters'], { cwd: s.main.dir, env: s.world.env, input, encoding: 'utf8' }).stdout.trim();
+  const read = (f) => fs.readFileSync(path.join(s.main.dir, f));
+  return {
+    'src/crlf.txt': `100644 ${id(read('src/crlf.txt'))}`,
+    'src/run.sh': `100755 ${id(read('src/run.sh'))}`,
+    'src/link': `120000 ${id(fs.readlinkSync(path.join(s.main.dir, 'src/link')))}`,
+  };
+}
+/** The same of a branch; null when there is no branch. */
+const onBranch = (s, ref) => (ref ? Object.fromEntries(['src/crlf.txt', 'src/run.sh', 'src/link'].map((f) => {
+  const [mode, , rest = ''] = s.main.git('ls-tree', ref, '--', f).split(' ');
+  return [f, `${mode} ${rest.split('\t')[0]}`];
+})) : null);
+
+test('every caller sets work aside with the exact bytes', async () => {
+  const want = {};
+  const got = {};
+
+  const parked = parkRun();
+  oddFiles(parked.main);
+  want.park = inFolder(parked);
+  const park = parked.world.cli(PARK);
+  assert.ok(park.json && park.json.ok === true, lastWords(park));
+  got.park = onBranch(parked, park.json.branch);
+
+  const resumed = resumeRun();
+  oddFiles(resumed.main);
+  want.resume = inFolder(resumed);
+  const save = resumed.world.cli(RESUME);
+  assert.ok(save.json && save.json.ok === true && save.json.saved, lastWords(save));
+  got.resume = onBranch(resumed, save.json.saved.branch);
+
+  const held = await heldFix((s) => {
+    const files = oddFiles(s.main);
+    want.held = inFolder(s);
+    return files;
+  });
+  got.held = onBranch(held, asideBranches(held.main)[0]);
+
+  assert.deepStrictEqual(got, want);
+});
+
+test('no file goes back before its branch exists', async () => {
+  const BLOCKED = /cannot lock ref|exists; cannot create/;
+
+  const parked = parkRun();
+  parked.main.write('src/a.js', source(2));
+  parked.main.write('src/new.js', source(3));
+  parked.main.git('branch', 'uw/parked', 'HEAD');
+  const park = parked.world.cli(PARK);
+  assert.strictEqual(park.json && park.json.ok, false, lastWords(park));
+  assert.match(park.json.reason, BLOCKED);
+  assert.deepStrictEqual([parked.main.read('src/a.js'), parked.main.read('src/new.js')], [source(2), source(3)], 'park');
+
+  const resumed = resumeRun();
+  resumed.main.write('src/a.js', source(2));
+  resumed.main.write('src/new.js', source(3));
+  resumed.main.git('branch', 'uw/saved', 'HEAD');
+  const save = resumed.world.cli(RESUME);
+  assert.strictEqual(save.json && save.json.ok, false, lastWords(save));
+  assert.match(save.json.reason, BLOCKED);
+  assert.deepStrictEqual([resumed.main.read('src/a.js'), resumed.main.read('src/new.js')], [source(2), source(3)], 'resume');
+
+  // The name of the branch of a held fix is not fixed by the plan, so git refuses every new branch under uw/ here.
+  const held = await heldFix((s, agent) => {
+    const changed = agent.edit({ 'src/b.js': source(2), 'src/new.js': source(3) });
+    refHook(s.main, 'prepared', 'echo MARK-GIT-REFUSES >&2; exit 1');
+    return changed;
+  });
+  assert.match(JSON.stringify(held.done.result), /MARK-GIT-REFUSES/, held.done.result.summary);
+  assert.deepStrictEqual([held.main.read('src/b.js'), held.main.read('src/new.js')], [source(2), source(3)], 'held fix');
+  assert.deepStrictEqual(asideBranches(held.main), []);
+});
+
+test('a file that changes after its save is not put back by a park or a held fix', async () => {
+  const late = (repo, file) => refHook(repo, 'committed', `echo late > '${h.fwd(path.join(repo.dir, file))}'`);
+
+  const parked = parkRun();
+  parked.main.write('src/a.js', source(2));
+  late(parked.main, 'src/a.js');
+  const park = parked.world.cli(PARK);
+  assert.strictEqual(park.json && park.json.ok, false, lastWords(park));
+  assert.match(park.json.reason, /src\/a\.js/);
+  assert.strictEqual(parked.main.read('src/a.js'), 'late\n', 'park: the newer bytes stay');
+  assert.strictEqual(String(blob(parked.main, parked.world, asideBranches(parked.main)[0], 'src/a.js')), source(2));
+
+  const held = await heldFix((s, agent) => {
+    const changed = agent.edit({ 'src/b.js': source(2) });
+    late(s.main, 'src/b.js');
+    return changed;
+  });
+  assert.match(String(held.done.result.stopped), /src\/b\.js/, held.done.result.summary);
+  assert.strictEqual(held.main.read('src/b.js'), 'late\n', 'held fix: the newer bytes stay');
+  const side = asideBranches(held.main);
+  assert.strictEqual(side.length, 1, `one side branch: ${side.join(' ')}`);
+  assert.strictEqual(String(blob(held.main, held.world, side[0], 'src/b.js')), source(2));
+});
+
 test('the artifact record cannot delete anything outside the repository', () => {
   const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
   for (const how of HOWS) {

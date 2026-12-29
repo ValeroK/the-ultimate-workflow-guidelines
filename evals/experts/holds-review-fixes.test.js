@@ -355,6 +355,90 @@ test('rule 7: the save puts no file back when one changed after it was saved', (
   assert.deepStrictEqual(['src/a.js', 'src/b.js', 'src/new.js'].map((f) => world.main.read(f)), [source(2), source('"written after the save"'), source(2)]);
 });
 
+// ---- a review fix that needs a decision goes aside ---------------------------------------------
+
+const HELD_FILES = { ...PLAIN, 'src/c.js': source(1), 'src/old-b.js': source('"old"') };
+const needsDecision = { decisions: [{ what: 'MARK-DECISION adds a cache', major: true }] };
+
+/** One run with a finding in each of `files`, in this order. `edits[file]` is what the fix of that file does. */
+async function fixRun(files, edits) {
+  const world = setup({ files: HELD_FILES, cards: [{ ...CARD, paths: [...CARD.paths, 'src/old-b.js', 'src/new-b.js'] }] });
+  const order = [];
+  const done = await go(world, {
+    findings: { correctness: files.map((f) => finding(f)) },
+    override: (agent) => {
+      if (!isReviewFix(agent)) return undefined;
+      const file = files.find((f) => agent.prompt.includes(`at ${f}:1`));
+      order.push(file);
+      const changed = agent.edit(edits[file].files);
+      return h.built(agent.verify({ targeted: 'node --test' }), changed, edits[file].answer);
+    },
+  });
+  return { world, done, order };
+}
+/** The branches of the run other than the run branch itself. */
+const sideBranches = (world) => world.main.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/uw/').split('\n').filter((b) => b && b !== 'uw/run/f');
+/** What a side branch changes against the run branch, as git's `--name-status` lines. */
+const heldChange = (world, branch) => world.main.git('diff', '--name-status', '--no-renames', world.main.git('merge-base', 'HEAD', branch), branch).split('\n').filter(Boolean).sort();
+const onDisk = (world, file) => (world.main.exists(file) ? world.main.read(file) : null);
+const atRef = (world, ref, file) => world.main.git('ls-tree', '--name-only', ref, '--', file) === file ? world.main.show(ref, file).trim() : null;
+
+test('a review fix that needs a decision goes aside and the other fixes go on', async () => {
+  const b = `// held\n${source(1)}`;
+  const c = `// fixed\n${source(1)}`;
+  const { world, done, order } = await fixRun(['src/b.js', 'src/c.js'], {
+    'src/b.js': { files: { 'src/b.js': b }, answer: needsDecision },
+    'src/c.js': { files: { 'src/c.js': c } },
+  });
+  assert.strictEqual(order[0], 'src/b.js', 'the fix that needs a decision runs first');
+  assert.strictEqual(atRef(world, 'HEAD', 'src/c.js'), c.trim(), `the other fix is committed: ${done.result.summary}`);
+  assert.strictEqual(atRef(world, 'HEAD', 'src/b.js'), source(1).trim());
+  assert.strictEqual(onDisk(world, 'src/b.js'), source(1));
+  const side = sideBranches(world);
+  assert.strictEqual(side.length, 1, `one side branch: ${side.join(' ')}`);
+  assert.deepStrictEqual(heldChange(world, side[0]), ['M\tsrc/b.js']);
+  assert.strictEqual(atRef(world, side[0], 'src/b.js'), b.trim());
+});
+
+test('a held fix whose file is also in a waiting fix stops the run', async () => {
+  const first = `// first fix\n${source(1)}`;
+  const both = `${first}// second fix\n`;
+  const b = `// held\n${source(1)}`;
+  const { world, done, order } = await fixRun(['src/c.js', 'src/b.js'], {
+    'src/c.js': { files: { 'src/c.js': first } },
+    'src/b.js': { files: { 'src/b.js': b, 'src/c.js': both }, answer: needsDecision },
+  });
+  assert.deepStrictEqual(order, ['src/c.js', 'src/b.js']);
+  assert.match(String(done.result.stopped), /src\/c\.js/, done.result.summary);
+  for (const file of ['src/b.js', 'src/c.js']) assert.strictEqual(atRef(world, 'HEAD', file), source(1).trim(), `${file} is committed`);
+  assert.strictEqual(onDisk(world, 'src/b.js'), b);
+  assert.strictEqual(onDisk(world, 'src/c.js'), both);
+});
+
+test('a held review fix that adds and deletes files is set aside whole', async () => {
+  const b = `// held\n${source(1)}`;
+  const c = `// fixed\n${source(1)}`;
+  const { world, done } = await fixRun(['src/b.js', 'src/c.js'], {
+    'src/b.js': { files: { 'src/b.js': b, 'src/new-b.js': source('"new"'), 'src/old-b.js': null }, answer: needsDecision },
+    'src/c.js': { files: { 'src/c.js': c } },
+  });
+  const side = sideBranches(world);
+  assert.strictEqual(side.length, 1, `one side branch: ${side.join(' ')}; ${done.result.summary}`);
+  assert.deepStrictEqual(heldChange(world, side[0]), ['A\tsrc/new-b.js', 'D\tsrc/old-b.js', 'M\tsrc/b.js']);
+  assert.strictEqual(atRef(world, side[0], 'src/b.js'), b.trim());
+  assert.strictEqual(atRef(world, side[0], 'src/new-b.js'), source('"new"').trim());
+  for (const [file, text] of [['src/b.js', source(1)], ['src/old-b.js', source('"old"')]]) {
+    assert.strictEqual(onDisk(world, file), text, `${file} in the folder`);
+    assert.strictEqual(atRef(world, 'HEAD', file), text.trim(), `${file} on the run branch`);
+  }
+  assert.strictEqual(onDisk(world, 'src/new-b.js'), null);
+  assert.strictEqual(atRef(world, 'HEAD', 'src/new-b.js'), null);
+  const commit = world.main.git('log', '-1', '--format=%H', '--', 'src/c.js');
+  // Each commit of card-commit also carries the plan, with the sha of the card committed before it.
+  const committed = world.main.git('show', '--format=', '--name-only', commit).split('\n').filter((f) => f !== 'PLAN-f.md');
+  assert.deepStrictEqual(committed, ['src/c.js'], 'the commit of the next fix');
+});
+
 // ---- the review that only a blocking finding kept open -----------------------------------------
 
 test('rule 30: a dismissal holds when the run resumes, because the saved review is recorded again', async () => {

@@ -765,6 +765,8 @@ test('a resume after a stop that came after the cards still runs the full suite'
     });
     s.started = world.start();
     if (at === 'the full suite') main.write('.ultimate-workflow/machine-down', '');
+    // A fix that needs a decision stops the run only when it cannot be set aside: this ref blocks its side branch.
+    if (at === 'a review fix') main.git('branch', 'uw/held', 'HEAD');
     const first = await world.run(s.started, models);
     assert.deepStrictEqual(first.result.counts, { committed: 2 }, first.result.summary);
     if (at === 'the full suite') assert.match(first.result.summary, /FULL SUITE NOT GREEN/);

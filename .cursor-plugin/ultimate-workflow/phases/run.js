@@ -827,6 +827,19 @@ async function treeAfter(tag, key, { unresolved, full = false }, got) {
 /** Rule 27: why a final repair that code judged against rules 15 to 20 waits for the user; '' when nothing stops it. */
 const riskOf = (after, what) => (after.major.length > 0 ? `${what} needs your decision, because the plan does not state it: ${after.major.map((d) => `${d.kind}: ${d.what}`).join('; ')}. Nothing of it is committed` : '')
 
+/**
+ * G2: the files of a review fix that needs a decision go to a side branch and back to the last commit (fix-aside), so
+ * that the other fixes go on. `{ branch }`, or `{ why }` when that could not be done and the run has to stop.
+ */
+async function setAside(files, why) {
+  const file = `${RUN_DIR}/fix-aside.json`
+  const [got] = await runSteps('review-fix:aside', [cliCmd('fix-aside', '--plan', q(PLAN), '--feature', FEATURE, '--from', q(file))], [{ path: file, text: JSON.stringify({ files, why }) }])
+  if (!got || got.ok !== true || !got.branch) return { why: (got && got.reason) || 'fix-aside gave no usable answer' }
+  // They are as the last commit has them again, so no edit of them is left uncommitted.
+  files.forEach((f) => uncommittedEdits.delete(f))
+  return { branch: got.branch }
+}
+
 /** Files of fixes that are not committed after all: no later commit takes them. */
 async function holdEdits(tag, files) {
   if (files.length === 0) return
@@ -1230,7 +1243,7 @@ if (saved) {
   markDismissed([...findings, ...unverified], saved.lane, rec)
   const recorded = Boolean(rec && Array.isArray(rec.recorded))
   log('the committed work is what the saved review read, so the reviewers are not asked again')
-  review = { ran: true, replayed: true, range: saved.range || RANGE, runFiles: [], lane: saved.lane, failedLenses: [], findings, refuted: [], unverified, experts: saved.experts, recorded, ...(recorded ? {} : { recordProblem: 'the saved review was not recorded as evidence (experts.js record printed nothing usable)' }), fixed: [], decisions: [], leftInReport: findings.length }
+  review = { ran: true, replayed: true, range: saved.range || RANGE, runFiles: [], lane: saved.lane, failedLenses: [], findings, refuted: [], unverified, experts: saved.experts, recorded, ...(recorded ? {} : { recordProblem: 'the saved review was not recorded as evidence (experts.js record printed nothing usable)' }), fixed: [], decisions: saved.decisions || [], leftInReport: findings.length }
 } else if (mayReview) {
   review = await reviewAndRecord(RANGE, 'review', {}, { prep: readPrep, fixes: true })
   if (review.ran) {
@@ -1288,9 +1301,17 @@ if (saved) {
       }
       const against = notCommittable(after, `the fix of ${where}`)
       const risk = against || !done.ok ? '' : riskOf(after, `the fix of ${where}`)
-      if (against || risk) {
-        review.decisions.push({ what: against || risk, major: false, finding: where })
-        stoppedBecause = stoppedBecause || against || risk
+      if (against) {
+        review.decisions.push({ what: against, major: false, finding: where })
+        stoppedBecause = stoppedBecause || against
+      } else if (risk || done.decisions) {
+        // A fix that needs a decision is no stop: it goes aside, and its findings stay open.
+        const needs = risk || `the fix of ${where} needs a decision the plan does not state: ${done.decisions.map((d) => d.what).join('; ')}`
+        const shared = after.changed.filter((f) => files.includes(f))
+        const aside = after.changed.length === 0 ? {} : shared.length > 0 ? { why: `its files are also in a fix that waits for its commit (${shared.join(', ')})` } : await setAside(after.changed, needs)
+        const said = aside.why ? `. It could not be set aside: ${aside.why}` : aside.branch ? `. Its edit is on the branch ${aside.branch}, not on the run branch` : ''
+        review.decisions.push(...(risk ? [{ what: `${risk}${said}`, major: false, finding: where }] : done.decisions.map((d) => ({ ...d, what: `${d.what} (the fix of ${where} needs this decision${said})`, finding: where }))))
+        if (aside.why) stoppedBecause = stoppedBecause || `${needs}${said}`
       } else if (done.ok) {
         // A finding is fixed only when the fix says so: something changed, nothing is in notDone, and in a group its number is listed.
         const said = after.changed.length === 0 || (done.answer.notDone || []).length > 0 ? [] : group.length === 1 ? group : group.filter((_, i) => (done.answer.resolved || []).includes(i + 1))
@@ -1299,9 +1320,6 @@ if (saved) {
         reasons.push(...done.reasons)
         const open = group.filter((f) => !said.includes(f))
         if (open.length > 0) review.decisions.push({ what: `the fix of ${where} left these open: ${open.map((f) => `${f.file}:${f.line}`).join(', ')}${after.changed.length === 0 ? ' (it changed no file)' : ''}`, major: false, finding: where })
-      } else if (done.decisions) {
-        review.decisions.push(...done.decisions.map((d) => ({ ...d, finding: where })))
-        stoppedBecause = stoppedBecause || `a fix of a review finding needs a decision the plan does not state: ${done.decisions.map((d) => d.what).join('; ')}. The change is in the working tree, not committed`
       } else {
         // Its partial edits stay in the tree, and fix-after has taken them out of every later commit.
         review.decisions.push({ what: `the fix of ${where} did not resolve: ${done.reason}${after.changed.length > 0 ? `. Its edits stay in the tree, not committed: ${after.changed.join(', ')}` : ''}`, major: false, finding: where })
@@ -1412,7 +1430,7 @@ if (!review.replayed && reviewDone && blockingOpen.length > 0 && !blockingOpen.s
   const open = [...new Map(leftOpen.map((f) => [`${f.file}|${f.line}|${f.what}`, f])).values()]
   const brief = (f) => ({ ...(f.lens ? { lens: f.lens } : {}), ...(f.expert ? { expert: f.expert } : {}), file: f.file, line: f.line, what: f.what, confidence: f.confidence, severity: f.severity })
   const { concerns, ...kept } = lane
-  holdReview = { lane: kept, findings: open.filter((f) => !unjudged.includes(f)).map(brief), unverified: open.filter((f) => unjudged.includes(f)).map(brief), experts: review.experts || [], range: RANGE }
+  holdReview = { lane: kept, findings: open.filter((f) => !unjudged.includes(f)).map(brief), unverified: open.filter((f) => unjudged.includes(f)).map(brief), experts: review.experts || [], range: RANGE, decisions: review.decisions || [] }
 }
 
 // What ran is recorded by run-finish, each half apart: the next settling resume runs again only the half that is missing.

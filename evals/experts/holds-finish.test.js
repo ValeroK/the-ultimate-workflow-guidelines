@@ -252,9 +252,18 @@ test('rule 27: an undeclared sensitive change of a final repair is found by code
     const { result } = done;
     assert.ok(before, `${name}: no repair ran: ${result.summary}`);
     assert.deepStrictEqual(committed(world, before), [], `${name}: nothing of the fix is committed`);
-    assert.ok(String(result.stopped).includes(row.names), `${name}: the reason names the file: ${result.stopped}`);
-    assert.match(String(result.stopped), /needs your decision/, name);
-    for (const [file, text] of Object.entries(row.change)) assert.strictEqual(world.main.read(file), text, `${name}: ${file} stays in the tree`);
+    // A review fix goes aside and the run goes on; a repair of the full run stops the run.
+    const held = row.review ? result.review.decisions.map((d) => d.what).join('\n') : String(result.stopped);
+    assert.ok(held.includes(row.names), `${name}: the reason names the file: ${held}`);
+    assert.match(held, /needs your decision/, name);
+    if (row.review) {
+      assert.strictEqual(result.stopped, undefined, result.summary);
+      const [, branch] = /on the branch (uw\/held\/f-\d+)/.exec(held) || [];
+      for (const [file, text] of Object.entries(row.change)) {
+        assert.strictEqual(world.main.show(branch, file).trim(), text.trim(), `${name}: ${file} is on the side branch`);
+        assert.ok(!world.main.exists(file), `${name}: ${file} is not in the tree`);
+      }
+    } else for (const [file, text] of Object.entries(row.change)) assert.strictEqual(world.main.read(file), text, `${name}: ${file} stays in the tree`);
     notReady(world, result, name);
   }
 

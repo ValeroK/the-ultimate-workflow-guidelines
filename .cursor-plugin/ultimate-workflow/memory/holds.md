@@ -73,7 +73,7 @@ updated: 2026-11-26
 |---|---|
 | 25 | No file limit on the full-suite fix. List each extra file with its reason; a review of the fix checks it. |
 | 26 | The final review and the harvest wait until no card is held. |
-| 27 | Keep the safety stops of the final repairs. Use rule 11, not a limit of tries. Never show a run as ready with red tests or uncommitted repairs. |
+| 27 | Keep the safety stops of the final repairs. Use rule 11, not a limit of tries. Never show a run as ready with red tests or uncommitted repairs. A review fix that needs a decision, declared or found by code, is no stop: its edit goes to `uw/held/<feature>-<n>`, its files go back, and the other fixes go on. Stop only when its files are also in a fix that waits for its commit, or they cannot be set aside safely. The report names the finding, the decision and the branch; a blocking finding stays open. |
 
 ## Commit and work by hand
 

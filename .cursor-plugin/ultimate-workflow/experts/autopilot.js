@@ -9,7 +9,7 @@
 //   before the run   run-worktree, run-start, ensure-ignored, run-branch
 //   a card           pack, handoff, test-snapshot, loop-step, loop-note, decisions, card-commit, card-close, answer-read, card-status, journal add|compact
 //   held work        park, unpark, drop-card, commit-plan
-//   fixes            fix-before, fix-after, fix-step, fix-clear, fix-hold, run-paths, full-record
+//   fixes            fix-before, fix-after, fix-step, fix-clear, fix-hold, fix-aside, run-paths, full-record
 //   after the run    run-state, harvest-branch, run-report, run-finish
 //
 // Where things live: .ultimate-workflow/run/<feature>/journal.md and
@@ -25,7 +25,7 @@ const memoryLib = require('../lib/memory.js');
 const packLib = require('../lib/pack.js');
 const runRules = require('../lib/run-rules.js');
 const heldLib = require('../lib/held-edits.js');
-const { git, who: authorEnv, worktreesOf, lstatOrNull, pruneEmpty } = require('../lib/git-fs.js');
+const { git, worktreesOf, lstatOrNull, pruneEmpty } = require('../lib/git-fs.js');
 const { activeFile, folderFields, folderRefusal } = require('../lib/run-folder.js');
 const { blocking } = require('../lib/blocking.js');
 const runRecords = require('../lib/run-records.js');
@@ -378,21 +378,6 @@ function otherWork(cwd, planText) {
   return out;
 }
 
-/** One commit on HEAD of these files of one folder, made with a temporary index: no branch moves and no file changes. */
-function commitOf(dir, msg, files) {
-  const index = path.join(require('node:os').tmpdir(), `uw-park-${process.pid}-${crypto.randomBytes(6).toString('hex')}.index`);
-  const env = { GIT_INDEX_FILE: index };
-  const head = headOf(dir);
-  try {
-    git(dir, ['read-tree', 'HEAD'], { env });
-    stage(dir, files, env);
-    const tree = git(dir, ['write-tree'], { env }).stdout.trim();
-    return git(dir, ['commit-tree', tree, '-p', head, '-m', msg], { env: authorEnv() }).stdout.trim();
-  } finally {
-    fs.rmSync(index, { force: true });
-  }
-}
-
 /** The files that differ between a parked commit and its parent. */
 const parkedNames = (dir, ref, more = []) => namesOf(dir, ['diff', '--name-only', '--no-renames', '-z', ...more, `${ref}^`, ref, '--', '.', ...EXCLUDES]);
 
@@ -634,26 +619,6 @@ function unstage(cwd, keep = []) {
   onFiles(cwd, ['reset', '-q', 'HEAD'], staged.filter((f) => !kept.has(f)));
 }
 
-/**
- * After a park: the parked files go back to HEAD, and no other file is touched (a `reset --hard` would throw away what
- * the park left out). A file HEAD does not have is removed first, so that a folder or a file of HEAD can come back to
- * its place.
- */
-function putBack(cwd, files) {
-  unstage(cwd);
-  const tracked = [];
-  for (const f of files) {
-    if (inHead(cwd, f)) {
-      tracked.push(f);
-      continue;
-    }
-    if (!onDisk(cwd, f) || f.endsWith('/')) continue;
-    fs.rmSync(path.join(cwd, f), { force: true });
-    pruneEmpty(cwd, f);
-  }
-  onFiles(cwd, ['checkout', '-q', 'HEAD'], tracked);
-}
-
 const SNAPSHOT = /(^|\/)__snapshots__\/|\.snap$/;
 
 /** Whether a file of one repository is one the plan lists in `volatile_paths` (`volatile_paths@<folder>` for another one). */
@@ -850,6 +815,35 @@ function fixHold(cwd, { plan, from }) {
   const split = names.map((n) => reposLib.splitName(n, places.map((r) => r.name)));
   for (const r of places) heldLib.hold(r.dir, split.filter((x) => x.repo === r.name).map((x) => x.path), 'fix');
   return { ok: true, held: heldIn(places) };
+}
+
+/**
+ * A review fix that needs a decision: the files it changed (`from` holds `{ files, why }`, the files as the plan names
+ * them) go to one branch `uw/held/<feature>-<n>` in each repository that has some, and then go back to the last commit,
+ * so that the other fixes go on. The branch is written first; a save that is not safe throws with no file changed.
+ */
+function fixAside(cwd, { plan, feature, from }) {
+  const save = require('../lib/save-work.js');
+  const places = placesOf(cwd, fs.readFileSync(path.resolve(cwd, plan), 'utf8'));
+  const { files, why } = JSON.parse(fs.readFileSync(path.resolve(cwd, from), 'utf8'));
+  const split = files.map((n) => reposLib.splitName(n, places.map((r) => r.name)));
+  const dirty = places.map((r) => ({ ...r, files: split.filter((x) => x.repo === r.name).map((x) => x.path) })).filter((r) => r.files.length > 0);
+  for (const r of dirty) {
+    const unsafe = save.unsafe(r.dir, r.files);
+    if (unsafe) throw new Error(`${r.name ? `repository ${r.name}: ` : ''}${unsafe}`);
+  }
+  const branch = save.nextBranch(places.map((r) => r.dir), `uw/held/${checkFeature(feature)}-`);
+  const made = dirty.map((r) => ({ dir: r.dir, ...save.saveCommit(r.dir, r.files, `uw: a review fix that needs a decision\n\n${why}`) }));
+  const refused = save.createBranches(made, branch);
+  if (refused) throw new Error(`the branch ${branch} could not be written: ${refused}`);
+  for (const m of made) {
+    try {
+      save.putBack(m.dir, m);
+    } catch (err) {
+      throw new Error(`the fix is saved on ${branch}, and a file could not be put back as the last commit has it: ${err.message}`);
+    }
+  }
+  return { ok: true, branch, held: heldIn(places) };
 }
 
 /** A path with every link in it resolved, as far as it exists. */
@@ -1507,23 +1501,16 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   logFiles(cwd, feature, card.name, 'at the park', { deleted: lists('artifacts') });
   // The commit of each other repository is made first, so that the main one can record it: unpark brings back exactly
   // those.
-  const made = new Map(parking.map((r) => [r.name, commitOf(r.dir, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`, r.sorted.keep)]));
-  const recorded = `Parked-repos: ${[...made.keys()].join(', ') || 'none'}${made.size ? `\nParked-commits: ${[...made].map(([n, c]) => `${n}=${c}`).join(', ')}` : ''}`;
+  const save = require('../lib/save-work.js');
+  const made = new Map(parking.map((r) => [r.name, save.folderCommit(r.dir, r.sorted.keep, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(r.dir, path.resolve(cwd, plan)))}`)]));
+  const recorded = `Parked-repos: ${[...made.keys()].join(', ') || 'none'}${made.size ? `\nParked-commits: ${[...made].map(([n, c]) => `${n}=${c.commit}`).join(', ')}` : ''}`;
   // The last lines record which other repositories hold work of this park.
-  const commit = commitOf(home.dir, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(home.dir, path.resolve(cwd, plan)))}\n${recorded}`, sorted.keep);
+  const saved = save.folderCommit(home.dir, sorted.keep, `${needsDecision ? 'needs decision' : stop ? 'stopped' : 'parked'}: card ${card.name} (${card.title})\n\n${why}\n\nPlan: ${fwd(path.relative(home.dir, path.resolve(cwd, plan)))}\n${recorded}`);
+  const commit = saved.commit;
   // The branch of every repository is made before any file goes back. A branch that git refuses takes the others of this
   // call with it: the trees still hold all the work, so a park that is run again parks all of it under the same name.
-  const branched = [];
-  try {
-    for (const b of [{ dir: home.dir, commit }, ...parking.map((r) => ({ dir: r.dir, commit: made.get(r.name) }))]) {
-      // Never -f: a branch of an earlier park is never moved.
-      git(b.dir, ['branch', branch, b.commit]);
-      branched.push(b.dir);
-    }
-  } catch (err) {
-    for (const dir2 of branched) git(dir2, ['branch', '-q', '-D', branch], { allowFail: true });
-    throw err;
-  }
+  const refused = save.createBranches([{ dir: home.dir, commit }, ...parking.map((r) => ({ dir: r.dir, commit: made.get(r.name).commit }))], branch);
+  if (refused) throw new Error(`the branch ${branch} could not be written: ${refused}`);
   fs.writeFileSync(path.join(dir, 'parked.md'), `# Parked: card ${card.name} (${card.title})\n\nBranch: ${branch} (commit ${commit.slice(0, 12)}, on ${head.slice(0, 12)})\n\n${why}\n`);
   // The whole reason on one line, not its first line: a reason that is a heading and a list must not shrink to its heading.
   // The plan lines stay short: cut at a word end, and they name parked.md, which holds the whole text.
@@ -1540,17 +1527,17 @@ function park(cwd, { plan, card: name, feature, reasonFile = '', reason = '', ne
   }
   // The run branch gets the plan's new state as its own commit, so the plan there matches git.
   const planCommit = commitPlan(cwd, plan, `plan: card ${card.name} ${needsDecision ? 'needs a decision' : stop ? 'stopped' : 'parked'}, work on ${branch}`);
-  // Last, when the branches and the plan name the work: the files go back.
-  putBack(home.dir, sorted.keep);
+  // Last, when the branches and the plan name the work: the files go back. What was staged is unstaged, also what is not
+  // parked.
+  unstage(home.dir);
+  save.putBack(home.dir, saved);
   // The card's work in each other repository of the plan is parked there, on the branch of the same name.
   const elsewhere = [];
   for (const r of elsewhereWork) {
-    if (r.sorted.keep.length === 0) {
-      unstage(r.dir);
-      continue;
-    }
-    putBack(r.dir, r.sorted.keep);
-    elsewhere.push({ repo: r.name, files: r.sorted.keep.length, commit: made.get(r.name).slice(0, 12) });
+    unstage(r.dir);
+    if (r.sorted.keep.length === 0) continue;
+    save.putBack(r.dir, made.get(r.name));
+    elsewhere.push({ repo: r.name, files: r.sorted.keep.length, commit: made.get(r.name).commit.slice(0, 12) });
   }
   const removed = lists('removed');
   // What the parked work changed in a held file stays in the tree with it, and the record takes the content as it is now.
@@ -2154,7 +2141,7 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
   if (saw && saw.lane && sameWork(cwd, saw.head) && Object.keys(repoHeads).every((n) => repoHeads[n] === (saw.repoHeads || {})[n])) {
     const laneFile = path.join(runDir(cwd, feature), 'review-held-lane.json');
     writeJson(laneFile, { ok: true, expertLane: saw.lane }, 1);
-    heldReview = { laneFile: rel(cwd, laneFile), lane: saw.lane, findings: saw.findings || [], unverified: saw.unverified || [], experts: saw.experts || [], range: saw.range || '' };
+    heldReview = { laneFile: rel(cwd, laneFile), lane: saw.lane, findings: saw.findings || [], unverified: saw.unverified || [], experts: saw.experts || [], range: saw.range || '', decisions: saw.decisions || [] };
   }
   return { ok: true, head, held, ...(heldReview ? { heldReview } : {}), ...(flags.length ? { flags } : {}), fullOwed, reviewCurrent: sameWork(cwd, saved.reviewedHead),...(Object.keys(repoHeads).length ? { repoHeads, reposMoved } : {}), reviewedHead: saved.reviewedHead || '', harvestedHead: saved.harvestedHead || '', harvestBranch: saved.harvestBranch || '', reviewed: saved.reviewed || null, openHarvests };
 }
@@ -2874,7 +2861,7 @@ function saveRunWork(cwd, { feature, places, dirty }) {
   } catch (err) {
     return { stop: stop(`the record of the saved work, ${err.message}. Repair or move it, then start again`) };
   }
-  const side = save.nextBranch(places.map((p) => p.dir), feature);
+  const side = save.nextBranch(places.map((p) => p.dir), `uw/saved/${feature}-`);
   const made = [];
   const savedOf = (list) => ({ branch: side, files: list.flatMap(({ p }) => namedIn(p.name, p.files)) });
   // A branch written before a later repository fails is named in the stop and in the record; no file was changed yet.
@@ -3944,6 +3931,7 @@ const commands = {
   'fix-step': (cwd, o) => savedAnswer(cwd, o, `fix-step-${Number(o.round)}.json`, () => fixStep(cwd, o)),
   'fix-clear': (cwd, o) => fixClear(cwd, { plan: o.plan, feature: o.feature }),
   'fix-hold': (cwd, o) => fixHold(cwd, { plan: o.plan, from: o.from }),
+  'fix-aside': (cwd, o) => fixAside(cwd, { plan: o.plan, feature: o.feature, from: o.from }),
   'run-paths': (cwd, o) => runPaths(cwd, { plan: o.plan, from: o.from }),
   // A loop command that cannot answer ends the loop: the agent never sees an error it could read as "go on".
   'loop-step': (cwd, o) => {

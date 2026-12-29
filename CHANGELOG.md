@@ -15,7 +15,10 @@ Fewer false stops of the unattended run, from its real runs of December 2026.
 - **Fewer parks for reasons outside the work.** Known old failures do not fail a related run, a missing cited document is a note, a test run can be longer than 10 minutes (host setting `BASH_MAX_TIMEOUT_MS`), and an agent can start and stop the app with the commands that the plan names. One related command with runners of two languages runs both.
 - **Lessons are in the same pull request.** They are the last commits of the run branch, one for each file, and only traps, reasons and open faults are kept. No `uw/harvest/` branch is made. A lesson never changes the text of an agent, a command or a skill. Work that is committed between the review and `run-finish` is reported as not reviewed.
 
-Not merged: the overlapping reviewers. A replay of 5 past reviews found 7 of 19 known findings with the merged ones, so all reviewers stay. The counts are in `evals/experts/results/README.md`. The code has about 400 lines more than 5.9.0; the plan's goal was fewer.
+- **An old failure hides no other tests.** With `first && second`, one accepted old failure in the first suite passed the run although the second suite never started, in 5.9.0 also for a full run. Now such a run does not pass, and run start says how to write the command. Code sees only `&&` and `|| exit` in the text of the command: a suite that is skipped inside `make test` or `npm test`, or by an earlier `&&` of a longer command, is still not seen.
+- **Fewer questions.** A question about behaviour that the request, the plan or a project document already answers does not go to the user.
+
+Not merged: the overlapping reviewers. A replay of 5 past reviews found 7 of 19 known findings with the merged ones, so all reviewers stay. The counts are in `evals/experts/results/README.md`. The code has about 470 lines more than 5.9.0; the plan's goal was fewer.
 
 ## [5.9.0] - 2026-12-14
 

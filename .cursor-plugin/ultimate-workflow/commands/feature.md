@@ -41,6 +41,7 @@ After step 2, when the plan has a `## Cards` section and the host has the Workfl
 
 3. `build.md`.
 4. `experts.md`: the one review before a commit, by the experts only.
+5. The lessons step, for every plan, also one with no cards. Run `harvest.md`, but do not stop at its result: write its `proposals` as JSON to `.ultimate-workflow/run/<feature>/harvest.json`, then run `node "${CLAUDE_PLUGIN_ROOT}/experts/experts.js" harvest-branch --feature <feature> --from .ultimate-workflow/run/<feature>/harvest.json`. It commits each lesson on the current branch, one commit for each file, so the lessons are in the same pull request as the work; the user drops one there. Show the commits and what it refused.
 
 **Full, with the Workflow tool (Claude Code):** follow `${CLAUDE_PLUGIN_ROOT}/phases/run.md` instead of the list below. It runs the same phases, stops as they do, and then builds, checks and commits every card in one unattended run on its own branch, with review and harvest at the end and one report. It is the default for the Full tier because a card-by-card main conversation was 89% of the tokens on a real project. Use the list below only when the user asks to go card by card, or the host has no Workflow tool.
 
@@ -51,7 +52,7 @@ After step 2, when the plan has a `## Cards` section and the host has the Workfl
 
 **The build is always the build phase.** When the user wants the cards built in one go with the tests at the end, or the unattended run cannot start, run `build.md` one time for the whole plan: its test writer and its implementer run on Sonnet by default, and it ends with one full run. Never give the build to a general-purpose agent, and never start an agent for it with no model named: such an agent runs on the session model, which on an Opus session is the most costly way to write the code. If you must call an agent directly for build work, it is `uw-implementer` with the model `sonnet`.
 4. `review.md` on the uncommitted changes. Its record is the evidence the commit gate reads: do not run `experts.md` after it. Only a change made after the review needs a new one; for a small fix, `experts.md` re-reviews the files that changed since.
-5. `harvest.md`. Its proposals wait for the user, as that command says.
+5. The lessons step, as step 5 of the Light tier.
 
 ## 3. When to stop
 

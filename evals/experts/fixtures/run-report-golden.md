@@ -80,7 +80,7 @@ Parked cards resume with `/ultimate-workflow:feature --resume <card>`. Nothing w
 
 # Run report: f
 
-Branch `uw/run/f` from <hash>. 2 committed, 0 parked, 0 blocked. Reviewed by the experts at <hash>: 0 findings open. Full suite: passed. Review: 1 confirmed. Harvest: 1 proposals on uw/harvest/f.
+Branch `uw/run/f` from <hash>. 2 committed, 0 parked, 0 blocked. Reviewed by the experts at <hash>: 0 findings open. Full suite: passed. Review: 1 confirmed. Harvest: 1 proposals.
 
 **Reviewed by the experts at <hash>: 0 findings open.** Before merging: `node "<plugin>/experts/experts.js" check --range <hash>..<hash>`.
 
@@ -138,9 +138,8 @@ The experts check of the fix-up cards (<hash>..HEAD): 0 confirmed, left open and
 
 ## Harvest
 
-1 proposal(s) on `uw/harvest/f`, one commit per file: AGENTS.md (<hash>). Merge it to keep them, or delete it.
-
-Open harvest branches of this feature: `uw/harvest/f`. Merge or delete each.
+1 proposal(s). One commit for each file on the run branch. To drop one: `git revert <commit>`.
+- <hash> AGENTS.md: - Beware: src files export one number.
 
 Nothing was pushed.
 

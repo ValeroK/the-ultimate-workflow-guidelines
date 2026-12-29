@@ -38,6 +38,7 @@ const confirmLib = require('../lib/confirm.js');
 const { rowOf } = require('../lib/holds.js');
 const { fullRunCovers, OVERRIDE_FILE } = require('../lib/coverage.js');
 const { blocking } = require('../lib/blocking.js');
+const { noWorkParent } = require('../lib/git-fs.js');
 const { globToRegExp } = require('./cards.js');
 const { basisKind, basisSkill, readJsonFile, measure, isPasteEra } = require('./ledger.js');
 
@@ -1387,11 +1388,18 @@ function allFindings(cwd, hash, names) {
 /**
  * Whether a range was reviewed and has no blocking finding open: the question before merging a run branch. The range is
  * fingerprinted by its own diff, so only a review of this very range answers it, and a later commit makes it unreviewed.
+ * Lesson commits and plan commits at the end of a `a..b` range add nothing to review, so the review before them answers.
  */
 function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
-  const hash = rangeHash(git(cwd, ['diff', ...DIFF_FORMAT, range]));
   const names = list(pluginRoot).experts.map((e) => e.name);
-  const records = names.map((n) => readJson(rangeEvidenceFile(cwd, hash, n))).filter((r) => r && r.hash === hash);
+  const [, from, to] = /^(.*[^.])\.\.([^.].*)$/.exec(range) || [];
+  let hash;
+  let records;
+  for (let end = to; ; ) {
+    hash = rangeHash(git(cwd, ['diff', ...DIFF_FORMAT, end ? `${from}..${end}` : range]));
+    records = names.map((n) => readJson(rangeEvidenceFile(cwd, hash, n))).filter((r) => r && r.hash === hash);
+    if (records.length > 0 || !end || !(end = noWorkParent(cwd, end))) break;
+  }
   const waivers = readWaivers(cwd);
   // The general review lenses are no experts. Their blocking findings of this range count too, as they do in the run.
   const lenses = readJson(rangeEvidenceFile(cwd, hash, GENERAL));

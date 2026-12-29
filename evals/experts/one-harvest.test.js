@@ -1,8 +1,10 @@
 'use strict';
 
-// PLAN-simplify, card one-harvest. A feature is harvested once: its branch is uw/harvest/<feature>, the name is
-// written to run.json before the branch is made, and a second call (or a resume after a crash) returns the recorded
-// branch instead of making a -2.
+// PLAN-a-smaller-plugin-with-fewer-stops.md, card lessons (G12). The lessons of a run are committed once for one result,
+// on the run branch; a later session of the same feature commits its own new lessons; no lesson branch is made.
+//
+// What is real: run-start, the run script, every command step, run-finish, verify.js and git in temporary repositories
+// (lib/run-harness.js). Only the model roles are fakes.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -10,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const h = require('./lib/run-harness.js');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
@@ -22,14 +25,12 @@ const git = (cwd, ...a) => {
   assert.strictEqual(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 };
-const gitTry = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
 const write = (dir, rel, text) => {
   fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
   fs.writeFileSync(path.join(dir, rel), text);
 };
 const cli = (cwd, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd, encoding: 'utf8', env: { ...process.env } });
 const last = (r) => JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
-const refs = (dir) => git(dir, 'for-each-ref', '--format=%(refname) %(objectname)');
 
 function repo() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uw-harv-')));
@@ -45,72 +46,11 @@ function repo() {
   return dir;
 }
 const harvest = (dir, feature = 'calc') => cli(dir, 'harvest-branch', '--feature', feature, '--from', `.ultimate-workflow/run/${feature}/harvest.json`);
-const runJson = (dir, feature = 'calc') => JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', feature, 'run.json'), 'utf8'));
-const setRecorded = (dir, value, feature = 'calc') => write(dir, `.ultimate-workflow/run/${feature}/run.json`, JSON.stringify({ feature, harvestBranch: value, reviewedHead: 'abc' }));
 
-test('harvest once: a second harvest-branch call returns the recorded branch and makes no new ref', () => {
-  const dir = repo();
-  const first = last(harvest(dir));
-  assert.strictEqual(first.ok, true, JSON.stringify(first));
-  assert.strictEqual(first.branch, 'uw/harvest/calc');
-  assert.strictEqual(runJson(dir).harvestBranch, 'uw/harvest/calc', 'the name is recorded');
-  const before = refs(dir);
-  const second = last(harvest(dir));
-  assert.strictEqual(second.ok, true, JSON.stringify(second));
-  assert.strictEqual(second.branch, 'uw/harvest/calc');
-  assert.strictEqual(refs(dir), before);
-});
-
-test('harvest once: when making the branch fails the name is already in run.json, and the next call ends with exactly one uw/harvest/<feature> and no -2', () => {
-  const dir = repo();
-  git(dir, 'branch', 'uw/harvest'); // a branch named uw/harvest blocks the ref uw/harvest/calc
-  const failed = last(harvest(dir));
-  assert.strictEqual(failed.ok, false, JSON.stringify(failed));
-  assert.strictEqual(runJson(dir).harvestBranch, 'uw/harvest/calc', 'recorded before the branch was made');
-  git(dir, 'branch', '-D', 'uw/harvest');
-  const again = last(harvest(dir));
-  assert.strictEqual(again.ok, true, JSON.stringify(again));
-  const mine = git(dir, 'for-each-ref', '--format=%(refname)', 'refs/heads/uw/harvest/').split('\n').filter(Boolean);
-  assert.deepStrictEqual(mine, ['refs/heads/uw/harvest/calc']);
-});
-
-test('harvest safety: a recorded branch that is not the computed name is an error and no ref moves', () => {
-  for (const bad of ['main', 'master', '-x', 'uw/run/calc', 'uw/harvest/other', 'uw/harvest/calc/../../main', 'refs/heads/main', 'uw/harvest/calc-2x', 'uw/harvest/calc -f', 'uw/harvest/calcx', ['main']]) {
-    const dir = repo();
-    git(dir, 'branch', 'other-branch');
-    git(dir, 'branch', 'uw/harvest/other');
-    if (bad === 'uw/harvest/other') git(dir, 'branch', '-f', 'uw/harvest/other');
-    setRecorded(dir, bad);
-    const before = refs(dir);
-    const treeBefore = git(dir, 'status', '--porcelain');
-    const r = last(harvest(dir));
-    assert.strictEqual(r.ok, false, `${JSON.stringify(bad)}: ${JSON.stringify(r)}`);
-    assert.match(r.reason, /recorded harvest branch/);
-    assert.strictEqual(refs(dir), before, `${JSON.stringify(bad)}: no ref moved`);
-    assert.strictEqual(git(dir, 'status', '--porcelain'), treeBefore);
-  }
-});
-
-test('harvest: a recorded uw/harvest/<feature>-2 from a 4.8.0 run is recognised as open, used, and no new -N is made', () => {
-  const dir = repo();
-  git(dir, 'branch', 'uw/harvest/calc-2');
-  setRecorded(dir, 'uw/harvest/calc-2');
-  const before = refs(dir);
-  const r = last(harvest(dir));
-  assert.strictEqual(r.ok, true, JSON.stringify(r));
-  assert.strictEqual(r.branch, 'uw/harvest/calc-2');
-  assert.strictEqual(refs(dir), before);
-  // A recorded -2 whose ref does not exist is not used: the computed name is made.
-  const dir2 = repo();
-  setRecorded(dir2, 'uw/harvest/calc-2');
-  const made2 = last(harvest(dir2));
-  assert.strictEqual(made2.ok, false);
-});
-
-test('harvest: the last output line keeps ok, branch, commits and reason', () => {
+test('harvest: the last output line keeps ok, commits and reason', () => {
   const dir = repo();
   const r = last(harvest(dir));
-  for (const k of ['ok', 'branch', 'commits']) assert.ok(k in r, k);
+  for (const k of ['ok', 'commits']) assert.ok(k in r, k);
   assert.ok(Array.isArray(r.commits));
   const bad = last(cli(dir, 'harvest-branch', '--feature', 'other', '--from', 'nope.json'));
   assert.strictEqual(bad.ok, false);
@@ -120,8 +60,131 @@ test('run.json has one writer: a harvest write keeps reviewedHead and pendingFin
   const dir = repo();
   write(dir, '.ultimate-workflow/run/calc/run.json', JSON.stringify({ feature: 'calc', reviewedHead: 'abc123', pendingFindings: [{ what: 'x' }] }));
   assert.strictEqual(last(harvest(dir)).ok, true);
-  const state = runJson(dir);
+  const state = JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'calc', 'run.json'), 'utf8'));
   assert.strictEqual(state.reviewedHead, 'abc123');
   assert.deepStrictEqual(state.pendingFindings, [{ what: 'x' }]);
-  assert.strictEqual(state.harvestBranch, 'uw/harvest/calc');
+});
+
+// ---- a whole run, then run-finish ----
+
+const source = (value) => `module.exports = ${value};\n`;
+const testOf = (name) => `const test = require('node:test');\nconst assert = require('node:assert');\ntest('${name} is 2', () => assert.strictEqual(require('../src/${name}.js'), 2));\n`;
+const FILES = {
+  'src/a.js': source(1),
+  'src/b.js': source(1),
+  'test/base.test.js': "require('node:test')('base', () => {});\n",
+  'AGENTS.md': '# Rules\n\n## Gotchas\n\n- Old one.\n',
+};
+const FRONT = { test_command: 'node --test', test_related_command: 'node --test {tests}' };
+const card = (name) => ({ name, paths: [`src/${name}.js`, `test/${name}.test.js`] });
+const work = (name) => ({ tests: { [`test/${name}.test.js`]: testOf(name) }, code: { [`src/${name}.js`]: source(2) } });
+
+const gotcha = (mark) => ({ destination: 'gotcha', path: 'AGENTS.md', text: `- ${mark} beware.`, source: 'card a', rationale: 'seen twice' });
+const fault = (mark) => ({ destination: 'progress', path: 'progress.md', text: `- ${mark} stays open.`, source: 'card a', rationale: 'open fault' });
+const lessons = (...proposals) => (agent) => (agent.label === 'harvest' ? { proposals, discarded: [] } : undefined);
+
+const newWorld = () => h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
+const runOf = (world, { override, findings } = {}) => world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override, findings }));
+
+/** run-finish of one result, as often as a test asks. */
+function finish(world, result) {
+  world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result }));
+  return world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', world.planFile]);
+}
+/** The commits of the run branch that change `file`, newest first. */
+const commitsOf = (world, file) => world.main.git('log', '--format=%H', 'main..uw/run/f', '--', file).split('\n').filter(Boolean);
+const times = (world, file, mark) => (world.main.exists(file) ? world.main.read(file).split(mark).length - 1 : 0);
+const stateOf = (world) => JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json'));
+/** A git hook that refuses each commit of `file`; returns what removes it. */
+function refuse(world, file) {
+  const hook = path.join(world.main.dir, '.git', 'hooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, `#!/bin/sh\nif git diff --cached --name-only | grep -qx '${file}'; then echo 'refused by the test hook' >&2; exit 1; fi\n`, { mode: 0o755 });
+  return () => fs.rmSync(hook);
+}
+
+test('lessons are committed once for one result', async () => {
+  const two = lessons(gotcha('L-AGENTS'), fault('L-PROGRESS'));
+  const once = (world) => {
+    for (const [file, mark] of [['AGENTS.md', 'L-AGENTS'], ['progress.md', 'L-PROGRESS']]) {
+      assert.strictEqual(commitsOf(world, file).length, 1, `one commit of ${file} on the run branch`);
+      assert.strictEqual(times(world, file, mark), 1, `${mark} is one time in ${file}`);
+    }
+  };
+
+  const world = newWorld();
+  const done = await runOf(world, { override: two });
+  finish(world, done.result);
+  finish(world, done.result);
+  once(world);
+
+  const second = newWorld();
+  const ran = await runOf(second, { override: two });
+  const allow = refuse(second, 'progress.md');
+  finish(second, ran.result);
+  assert.strictEqual(commitsOf(second, 'AGENTS.md').length, 1, 'the first destination is committed');
+  assert.strictEqual(commitsOf(second, 'progress.md').length, 0, 'the hook refused the second one');
+  assert.ok(!stateOf(second).harvestedHead, 'the lessons are not recorded as done');
+  allow();
+  finish(second, ran.result);
+  once(second);
+});
+
+test('old lesson branches are left alone', async () => {
+  const world = newWorld();
+  const branches = ['uw/harvest/f', 'uw/harvest/g'];
+  for (const b of branches) world.main.git('branch', b);
+  const shas = () => branches.map((b) => world.main.git('rev-parse', b));
+  const before = shas();
+  const done = await runOf(world, { override: lessons(gotcha('L-AGENTS')) });
+  const report = world.main.read(world.finish(done.result).report);
+  assert.deepStrictEqual(shas(), before, 'both branches still point at the same commits');
+  assert.doesNotMatch(report.replace(/\\/g, ''), /uw\/harvest\/|Open harvest branches/i, 'the report lists no open lesson branch');
+  assert.strictEqual(commitsOf(world, 'AGENTS.md').length, 1, 'the lesson is on the run branch');
+});
+
+test('a second run-finish after a lessons failure keeps the saved review valid', async () => {
+  const world = newWorld();
+  const finding = { file: 'src/b.js', line: 1, what: 'a fault', howItFails: 'it gives the wrong value', confidence: 'high', severity: 'high' };
+  const override = (agent) => (/^review-fix:\d+$/.test(agent.label) ? null : lessons(gotcha('L-AGENTS'))(agent));
+  const done = await runOf(world, { override, findings: { correctness: [finding] } });
+  assert.match(done.result.summary, /NOT READY TO MERGE: 1 blocking finding/, done.result.summary);
+  const allow = refuse(world, 'AGENTS.md');
+  finish(world, done.result);
+  assert.strictEqual(commitsOf(world, 'AGENTS.md').length, 0, 'the lesson commit failed');
+  assert.ok(stateOf(world).heldReview, 'the review is saved');
+  allow();
+  const finished = finish(world, done.result).json;
+  assert.strictEqual(commitsOf(world, 'AGENTS.md').length, 1, 'the second call commits the lesson');
+  const id = (/resolve --id ([0-9a-f]{10})/.exec(world.main.read(finished.report)) || [])[1];
+  assert.ok(id, 'the report names the id of the finding');
+  assert.strictEqual(world.cli(['resolve', '--id', id, '--reason', 'the user leaves it open']).status, 0);
+  const again = await world.run(world.start({ resume: true }), h.standardModels({ cards: { a: work('a') }, override: lessons() }));
+  const reviewers = again.calls.filter((c) => /^(review|review-fix):/.test(c.label) && !(c.schema && (c.schema.required || [])[0] === 'outputs'));
+  assert.deepStrictEqual(reviewers.map((c) => c.label), [], 'no reviewer is asked');
+  assert.doesNotMatch(String(again.result.summary), /NOT READY|NOT REVIEWED/, again.result.summary);
+});
+
+test('a later session of the same feature commits its new lessons', async () => {
+  const world = newWorld();
+  const first = await runOf(world, { override: lessons(gotcha('L-ONE')) });
+  world.finish(first.result);
+  assert.strictEqual(commitsOf(world, 'AGENTS.md').length, 1, 'session one committed its lesson');
+
+  // One more card in the same plan, confirmed by the user.
+  const plan = world.main.read(world.planFile)
+    .replace('\n## Tests\n\n', '- b: card b\n  paths: src/b.js, test/b.test.js\n\n## Tests\n\n### b: card b\n- card b works\n\n');
+  world.main.write(world.planFile, plan);
+  world.confirm();
+  world.main.commit('one more card');
+  const second = await world.run(world.start({ resume: true }), h.standardModels({ cards: { a: work('a'), b: work('b') }, override: lessons(gotcha('L-TWO')) }));
+  world.finish(second.result);
+
+  const now = commitsOf(world, 'AGENTS.md');
+  assert.strictEqual(now.length, 2, 'one new lesson commit');
+  assert.strictEqual(times(world, 'AGENTS.md', 'L-ONE'), 1);
+  assert.strictEqual(times(world, 'AGENTS.md', 'L-TWO'), 1);
+  const cardCommit = commitsOf(world, 'src/b.js')[0];
+  assert.ok(cardCommit, 'the new card is committed');
+  world.main.git('merge-base', '--is-ancestor', cardCommit, now[0]);
 });

@@ -48,7 +48,7 @@ const ROWS = [
   row(30, 'stop', 'stop', 'Blocking finding of a review', 'Only a finding with high confidence and high severity blocks. Repair it, or ask the user before you leave it open.'),
   row(31, 'repair', 'warning', 'Memory problem', 'The memory check never stops the work. Rebuild an old index, and warn about what cannot be repaired.'),
   row(33, 'stop', 'warning', 'Check command of the plan', 'The check command of the plan (check_command) runs with each full test run, and a full run counts only when it ran it. In a run, a failure is repaired, and the run is not ready while it fails. By hand it is a warning. A command that failed before the work is recorded and does not block.'),
-  row(32, null, 'stop', 'Question that only you can answer', 'Ask whether the user wants a plan for a feature, ask for approval of the harvest proposals, and commit only when the user asks.'),
+  row(32, null, 'stop', 'Question that only you can answer', 'Ask whether the user wants a plan for a feature, ask for approval of the proposals of a harvest that the user asked for, and commit only when the user asks.'),
 ];
 
 // The row of each kind of entry that the decisions check reports.

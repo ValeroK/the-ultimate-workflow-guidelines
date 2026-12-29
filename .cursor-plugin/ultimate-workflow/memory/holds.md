@@ -83,7 +83,7 @@ updated: 2026-11-26
 | 29 | By hand, a commit needs an expert review of the exact changes when an expert's selector (`review-when`) names them. A change that no selector names needs none. A final review always has security. |
 | 30 | Only a finding with high confidence and high severity blocks. The agent can repair it without a question; it asks only to leave it open. It repairs or lists the others. |
 | 31 | The memory check never stops. Rebuild an old index, in a run and by hand. Warn about what cannot be repaired. |
-| 32 | Keep these questions: "do you want a plan?" for a feature, approval of harvest proposals, commit only when the user asks. |
+| 32 | Keep these questions: "do you want a plan?" for a feature, approval of the proposals of a harvest that the user asked for, commit only when the user asks. The lessons of a run and of `/ultimate-workflow:feature` are committed with no question: the merge is their approval. |
 
 ## Accepted risk
 

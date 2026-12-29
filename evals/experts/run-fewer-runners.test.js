@@ -288,40 +288,41 @@ test('full-suite: what the runner copied of the full run does not decide; the re
   assert.match(silent.done.result.fullSuite.text, /^FULL SUITE NOT GREEN: the full run is not proven/);
 });
 
-// ---- end: the harvest branch and the run-state record are done by run-finish ----
+// ---- end: the lesson commits and the run-state record are done by run-finish ----
 
 const PROPOSAL = { destination: 'gotcha', path: 'AGENTS.md', text: '- Beware: src files export one number.', source: 'card a', rationale: 'seen twice' };
 const harvesting = (agent) => (agent.label === 'harvest' ? { proposals: [PROPOSAL], discarded: [] } : undefined);
 const noNoticeFile = (world) => assert.ok(!fs.existsSync(`${world.main.dir}/.ultimate-workflow/run/f/notifications.jsonl`), 'no notice file');
 
-test('end: the script starts no step for the harvest branch or the record, and sends no notice; run-finish does each, once', async () => {
+const lessonCommits = (world) => world.main.git('log', '--format=%h', '--grep=^Lesson-of: f$', 'uw/run/f').split('\n').filter(Boolean);
+
+test('end: the script starts no step for the lesson commits or the record, and sends no notice; run-finish does each, once', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
   assert.ok(!done.calls.some((c) => /^(harvest:branch|settle:record|settle:hold-review|finished:notify)$/.test(c.label)), done.labels().join(' '));
-  // Until run-finish nothing is recorded and no branch exists.
-  assert.strictEqual(world.main.git('branch', '--list', 'uw/harvest/f').trim(), '');
-  assert.strictEqual(done.result.harvest.branch, null);
+  // Until run-finish nothing is recorded and no lesson is committed.
+  assert.strictEqual(lessonCommits(world).length, 0);
+  assert.deepStrictEqual(done.result.harvest.commits, []);
   assert.strictEqual(done.result.finish.proposals.length, 1);
 
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
   const finished = world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', 'PLAN-f.md']);
   assert.strictEqual(finished.json && finished.json.ok, true, finished.stdout + finished.stderr);
-  // The harvest branch, in the same order as before: the branch, then the record that names it.
-  assert.strictEqual(finished.json.finish.harvest.branch, 'uw/harvest/f');
-  assert.match(world.main.git('branch', '--list', 'uw/harvest/f'), /uw\/harvest\/f/);
+  // The lesson commit, then the record of the heads.
+  assert.deepStrictEqual(finished.json.finish.harvest.commits.map((c) => c.file), ['AGENTS.md']);
+  assert.strictEqual(lessonCommits(world).length, 1);
   const state = JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json'));
-  assert.strictEqual(state.harvestBranch, 'uw/harvest/f');
   assert.ok(state.harvestedHead && state.reviewedHead, JSON.stringify(state));
   assert.strictEqual(state.reviewed.open, 0);
   noNoticeFile(world);
   // The report shows the outcome, with the command to run before merging.
   const report = world.main.read(finished.json.report);
   assert.match(report, /Before merging: .*check --range \w+\.\.[0-9a-f]{12}/);
-  assert.match(report, /1 proposal\(s\) on `uw\/harvest\/f`/);
+  assert.match(report, new RegExp(`1 proposal\\(s\\)[\\s\\S]*- ${finished.json.finish.harvest.commits[0].commit} AGENTS\\.md`));
   assert.match(report, new RegExp(`Reviewed by the experts at ${state.reviewedHead}: 0 findings open`));
   assert.doesNotMatch(report, /@@/);
-  assert.match(finished.json.summary, /Harvest: 1 proposals on uw\/harvest\/f/);
+  assert.match(finished.json.summary, /Harvest: 1 proposals\./);
 });
 
 test('end: a blocking finding that stays open is saved by run-finish, and the record does not call the review done', async () => {
@@ -421,25 +422,25 @@ test('cost: a whole run (a green card, a review with one fix, a passing full sui
   finish(world, done);
 });
 
-test('end: a harvest branch that run-finish could not make is not recorded as done, and the review still is; the report shows the error', async () => {
+test('end: a lesson that run-finish could not commit is not recorded as done, and the review still is; the report shows the error', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
-  const bad = { ...done.result, finish: { ...done.result.finish, proposals: [{ ...PROPOSAL, path: '../outside.md' }] } };
+  // A proposal that names memory.md: nothing is committed and the whole step fails.
+  const bad = { ...done.result, finish: { ...done.result.finish, proposals: [{ ...PROPOSAL, path: 'memory.md' }] } };
   const finished = world.finish(bad);
-  assert.match(finished.finish.harvest.reason, /must be relative to the project/);
+  assert.match(finished.finish.harvest.reason, /names memory\.md/);
   const state = JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json'));
   assert.ok(state.reviewedHead, 'the review is recorded');
   assert.ok(!state.harvestedHead, 'the harvest is not');
-  assert.strictEqual(world.main.git('branch', '--list', 'uw/harvest/f').trim(), '');
-  assert.match(world.main.read(finished.report), /not committed: must be relative|not committed: .*must be relative to the project/);
+  assert.strictEqual(lessonCommits(world).length, 0);
+  assert.match(world.main.read(finished.report).replace(/\\/g, ''), /not committed: .*names memory\.md/);
 });
 
 // ---- run-finish runs once per result ----
 
 const finishCli = (world) => world.cli(['run-finish', '--output', '.ultimate-workflow/run/output.json', '--plan', 'PLAN-f.md']);
-const harvestBranches = (world) => world.main.git('branch', '--list', 'uw/harvest/*').split('\n').filter(Boolean);
 
-test('once: two run-finish calls on one result give one harvest branch and one set of notes; the second reports it', async () => {
+test('once: two run-finish calls on one result give one set of lesson commits and one set of notes; the second reports it', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
   const late = { card: 'a', round: 1, kind: 'dispute', text: 'MARK-ONCE a test says the wrong thing' };
@@ -451,33 +452,35 @@ test('once: two run-finish calls on one result give one harvest branch and one s
   assert.strictEqual(second.status, 0, second.stdout + second.stderr);
   assert.strictEqual(second.json.ok, true);
   assert.strictEqual(second.json.alreadyFinished, true);
-  assert.strictEqual(harvestBranches(world).length, 1);
+  assert.strictEqual(lessonCommits(world).length, 1);
   const log = JSON.parse(world.main.read('.ultimate-workflow/run/f/agent-decisions.json'));
   assert.strictEqual(log.filter((d) => d.kind === 'dispute').length, 1);
   // The report is rebuilt, with the same content.
   assert.match(world.main.read(second.json.report), /MARK-ONCE a test says the wrong thing/);
-  assert.match(world.main.read(second.json.report), /1 proposal\(s\) on `uw\/harvest\/f`/);
+  assert.match(world.main.read(second.json.report), /1 proposal\(s\)[\s\S]*AGENTS\.md/);
   assert.strictEqual(second.json.report, first.json.report);
 });
 
-test('once: a failed harvest branch is retried by the second call, and the parts that finished are not repeated', async () => {
+test('once: a failed lesson commit is retried by the second call, and the parts that finished are not repeated', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
   world.main.write('.ultimate-workflow/run/output.json', JSON.stringify({ result: done.result }));
-  // A branch named uw/harvest blocks uw/harvest/f until it is gone.
-  world.main.git('branch', 'uw/harvest');
+  // A git hook refuses the lesson commit until it is gone.
+  const hook = path.join(world.main.dir, '.git', 'hooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, "#!/bin/sh\nif git diff --cached --name-only | grep -qx AGENTS.md; then exit 1; fi\n", { mode: 0o755 });
   const first = finishCli(world);
   assert.strictEqual(first.status, 0, first.stdout + first.stderr);
   assert.strictEqual(first.json.finish.harvest.ok, false, JSON.stringify(first.json.finish.harvest));
   assert.ok(!JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json')).harvestedHead);
-  world.main.git('branch', '-D', 'uw/harvest');
+  fs.rmSync(hook);
   const second = finishCli(world);
   assert.strictEqual(second.status, 0, second.stdout + second.stderr);
   assert.notStrictEqual(second.json.alreadyFinished, true);
-  assert.strictEqual(second.json.finish.harvest.branch, 'uw/harvest/f');
-  assert.deepStrictEqual(harvestBranches(world).map((b) => b.trim()), ['uw/harvest/f']);
+  assert.deepStrictEqual(second.json.finish.harvest.commits.map((c) => c.file), ['AGENTS.md']);
+  assert.strictEqual(lessonCommits(world).length, 1);
   assert.ok(JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json')).harvestedHead, 'the record now names the harvest');
-  assert.match(world.main.read(second.json.report), /1 proposal\(s\) on `uw\/harvest\/f`/);
+  assert.match(world.main.read(second.json.report), /1 proposal\(s\)[\s\S]*AGENTS\.md/);
   const third = finishCli(world);
   assert.strictEqual(third.json.alreadyFinished, true);
 });

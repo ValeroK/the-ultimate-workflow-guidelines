@@ -1358,6 +1358,8 @@ const PROPOSALS = {
     },
   },
 }
+// What both harvest steps keep.
+const LESSON_KINDS = 'Keep three kinds of lesson and no other: traps (what to beware of), reasons (why something is as it is) and open faults (a known fault that nobody repaired yet). A summary of what was built is not a lesson. Write to progress.md only for an open fault, one line for each.'
 // @@end harvest-proposals
 
 

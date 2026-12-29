@@ -27,6 +27,7 @@ test('a range the caller names is passed through, and the uncommitted work is st
 });
 
 // ---- PLAN-memory-index, card harvest: headers for a new topical, the regenerated index, the migration ----
+// PLAN-a-smaller-plugin-with-fewer-stops, card lessons (G12): the lessons are commits on the current branch.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -67,13 +68,16 @@ const put = (dir, rel, text) => {
   fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
   fs.writeFileSync(path.join(dir, rel), text);
 };
+const get = (dir, rel) => fs.readFileSync(path.join(dir, rel), 'utf8');
 // Untrimmed: a file's last newline is part of what a test may assert.
 const show = (dir, rev, file) => {
   const r = spawnSync('git', ['show', `${rev}:${file}`], { cwd: dir, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`git show ${rev}:${file}: ${r.stderr}`);
   return r.stdout;
 };
-const hasBranch = (dir, name) => spawnSync('git', ['rev-parse', '--verify', '-q', `refs/heads/${name}`], { cwd: dir }).status === 0;
+const headOf = (dir) => git(dir, 'rev-parse', 'HEAD');
+const lessonRefs = (dir) => git(dir, 'for-each-ref', '--format=%(refname)', 'refs/heads/uw/harvest/');
+const times = (text, mark) => text.split(mark).length - 1;
 
 const INTRO = '# Memory\n\nThe owner writes this part.\n\n';
 const HOOKS = '---\ndescription: How enforcement works.\nread_when:\n  paths:\n    - hooks/**\n  keywords:\n    - heartbeat\nupdated: 2026-01-01\n---\n\n# Hooks\n\n## Key decisions\n\n- Fail open.\n\n## Other\n\ntext\n';
@@ -83,7 +87,7 @@ const OLD_HOOKS = '# Hooks\n\nLast updated 2026-01-01.\n\nbody\n';
 const OLD_ENTRY = '- [memory/hooks.md](memory/hooks.md) - How enforcement works. **Read when** `hooks/**`, heartbeat.\n';
 
 // A git project at its root: migrated (headers and markers) or not (the state before 4.8.0).
-function project({ migrated = true } = {}) {
+function project({ migrated = true, extra = {} } = {}) {
   const dir = tmp();
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@localhost');
@@ -99,6 +103,7 @@ function project({ migrated = true } = {}) {
     put(dir, 'memory/hooks.md', OLD_HOOKS);
     put(dir, 'memory.md', INTRO + OLD_ENTRY);
   }
+  for (const [f, t] of Object.entries(extra)) put(dir, f, t);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
   return dir;
@@ -117,18 +122,101 @@ function exportTree(dir, rev) {
 }
 const checks = (root) => spawnSync(process.execPath, [CLI, 'memory', 'check', '--root', root], { encoding: 'utf8' });
 
-const subjects = (dir, range) => git(dir, 'log', '--format=%s', range).split('\n').filter(Boolean);
+// Without the word in front of the colon, which names the step that made the commit.
+const subjects = (dir, range) => git(dir, 'log', '--format=%s', range).split('\n').filter(Boolean).map((s) => s.split(' -> ')[0].replace(/^[\w-]+: /, ''));
 const filesOf = (dir, rev) => git(dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', rev).split('\n').filter(Boolean).sort();
+const countSince = (dir, head) => Number(git(dir, 'rev-list', '--count', `${head}..HEAD`));
 const NEW = { destination: 'memory', path: 'memory/parsing.md', text: '# Parsing\n\nHow it works.', description: 'How parsing works.', paths: ['lib/parse.js'], keywords: ['parser'], source: 'card 2', rationale: 'explains' };
+const gotcha = (file, text, extra = {}) => ({ destination: 'gotcha', path: file, text, source: 's', rationale: 'r', ...extra });
+
+test('lessons are commits on the current branch, one for each file', () => {
+  const dir = project({ extra: { 'AGENTS.md': '# Agents\n\n## Gotchas\n\n- Old one.\n' } });
+  const head = headOf(dir);
+  const r = harvest(dir, 'f', [
+    gotcha('AGENTS.md', '- LESSON-ONE beware.'),
+    { destination: 'progress', path: 'progress.md', text: '- LESSON-FAULT stays open.', source: 's', rationale: 'r' },
+    gotcha('AGENTS.md', '- LESSON-TWO beware.'),
+    NEW,
+  ]);
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(countSince(dir, head), 3, 'one commit for each destination, on the current branch');
+  assert.strictEqual(git(dir, 'rev-parse', 'HEAD~3'), head, 'directly after the old HEAD');
+  assert.strictEqual(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.deepStrictEqual(['HEAD~2', 'HEAD~1', 'HEAD'].map((c) => filesOf(dir, c).join(' ')).sort(), ['AGENTS.md', 'memory.md memory/parsing.md', 'progress.md']);
+  assert.strictEqual(times(get(dir, 'AGENTS.md'), 'LESSON-ONE'), 1);
+  assert.strictEqual(times(get(dir, 'AGENTS.md'), 'LESSON-TWO'), 1);
+  assert.match(get(dir, 'progress.md'), /LESSON-FAULT/);
+  assert.match(get(dir, 'memory.md'), /memory\/parsing\.md/);
+  assert.strictEqual(git(dir, 'status', '--porcelain', '--untracked-files=all'), '', 'the files in the folder equal HEAD');
+  assert.strictEqual(lessonRefs(dir), '', 'no lesson branch');
+});
+
+test('a lesson for a file that is no document is refused and named', () => {
+  const dir = project({ extra: { 'src/a.js': 'module.exports = 1;\n', 'requirements.txt': 'pytest\n', 'real.md': '# Real\n' } });
+  fs.symlinkSync('real.md', path.join(dir, 'linked.md'));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'a link');
+  const head = headOf(dir);
+  const outside = `../${path.basename(dir)}-outside.md`;
+  const bad = ['src/a.js', 'requirements.txt', outside, 'linked.md'];
+  const r = harvest(dir, 'f', [...bad.map((p) => gotcha(p, '- LESSON-BAD.')), gotcha('CLAUDE.md', '- LESSON-GOOD.')]);
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(countSince(dir, head), 1, 'the good lesson is committed, the others are not');
+  assert.deepStrictEqual(filesOf(dir, 'HEAD'), ['CLAUDE.md']);
+  assert.match(get(dir, 'CLAUDE.md'), /LESSON-GOOD/);
+  assert.strictEqual(get(dir, 'src/a.js'), 'module.exports = 1;\n');
+  assert.strictEqual(get(dir, 'requirements.txt'), 'pytest\n');
+  assert.strictEqual(get(dir, 'real.md'), '# Real\n', 'nothing is written through the link');
+  assert.ok(fs.lstatSync(path.join(dir, 'linked.md')).isSymbolicLink());
+  assert.ok(!fs.existsSync(path.join(dir, outside)), 'nothing is written above the repository');
+  assert.strictEqual(git(dir, 'status', '--porcelain', '--untracked-files=all'), '');
+  for (const p of bad) {
+    const entry = (r.refused || []).find((x) => x.path === p);
+    assert.ok(entry && entry.reason, `${p} is refused with its path and a reason: ${JSON.stringify(r.refused)}`);
+  }
+});
+
+test('a lesson commit takes no other edit of the folder', () => {
+  const agents = '# Agents\n\n## Gotchas\n\n- Old one.\n';
+  const dir = project({ extra: { 'AGENTS.md': agents, 'src/a.js': 'module.exports = 1;\n' } });
+  // Partly staged: one line in the index, one more only in the folder, at the place where a lesson would go.
+  for (const [f, base, mark] of [['AGENTS.md', agents, '- USER'], ['src/a.js', 'module.exports = 1;\n', '// USER']]) {
+    put(dir, f, `${base}${mark} staged\n`);
+    git(dir, 'add', f);
+    put(dir, f, `${base}${mark} staged\n${mark} not staged\n`);
+  }
+  put(dir, 'progress.md', 'USER text that git does not know\n');
+  const head = headOf(dir);
+  const mine = ['AGENTS.md', 'src/a.js', 'progress.md'];
+  const state = () => ({
+    index: git(dir, 'ls-files', '-s', '--', ...mine),
+    folder: mine.map((f) => get(dir, f)),
+    status: git(dir, 'status', '--porcelain', '--untracked-files=all', '--', ...mine),
+  });
+  const before = state();
+  const r = harvest(dir, 'f', [
+    gotcha('AGENTS.md', '- LESSON-AGENTS.'),
+    { destination: 'progress', path: 'progress.md', text: '- LESSON-PROGRESS.', source: 's', rationale: 'r' },
+    NEW,
+  ]);
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(countSince(dir, head), 1, 'only the lesson that can be written safely');
+  assert.deepStrictEqual(filesOf(dir, 'HEAD'), ['memory.md', 'memory/parsing.md']);
+  assert.deepStrictEqual(state(), before, 'every byte of the user is still in the folder and the index');
+  for (const f of ['AGENTS.md', 'progress.md']) {
+    const entry = (r.refused || []).find((x) => x.path === f);
+    assert.ok(entry && String(entry.reason).includes(f), `${f} is refused with a reason that names it: ${JSON.stringify(r.refused)}`);
+  }
+});
 
 test('a new topical gets its header, memory.md lists it, and both are one commit', () => {
   const dir = project();
-  const head = git(dir, 'rev-parse', 'HEAD');
+  const head = headOf(dir);
   const r = harvest(dir, 'f', [NEW]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(git(dir, 'rev-list', '--count', `${head}..uw/harvest/f`), '1', 'the migrated project gets no migration commit');
-  assert.deepStrictEqual(filesOf(dir, 'uw/harvest/f'), ['memory.md', 'memory/parsing.md']);
-  const topical = show(dir, 'uw/harvest/f', 'memory/parsing.md');
+  assert.equal(countSince(dir, head), 1, 'the migrated project gets no migration commit');
+  assert.deepStrictEqual(filesOf(dir, 'HEAD'), ['memory.md', 'memory/parsing.md']);
+  const topical = show(dir, 'HEAD', 'memory/parsing.md');
   assert.ok(topical.startsWith('---\n'), 'the file starts with the header');
   const parsed = memory.parseHeader(topical);
   assert.deepStrictEqual(parsed.errors, []);
@@ -136,15 +224,15 @@ test('a new topical gets its header, memory.md lists it, and both are one commit
   assert.deepStrictEqual(parsed.header.paths, ['lib/parse.js']);
   assert.deepStrictEqual(parsed.header.keywords, ['parser']);
   assert.match(topical, /# Parsing\n\nHow it works\./);
-  const index = show(dir, 'uw/harvest/f', 'memory.md');
+  const index = show(dir, 'HEAD', 'memory.md');
   assert.match(index, /- \[memory\/parsing\.md\]\(memory\/parsing\.md\) - How parsing works\./);
   assert.ok(index.startsWith(INTRO), 'text outside the markers is kept');
-  assert.equal(checks(exportTree(dir, 'uw/harvest/f')).status, 0, 'memory check passes on the branch tip');
+  assert.equal(checks(exportTree(dir, 'HEAD')).status, 0, 'memory check passes on the new tip');
 });
 
 test('a new topical without a description, or without paths and keywords, is refused and nothing is committed', () => {
   const dir = project();
-  const head = git(dir, 'rev-parse', 'HEAD');
+  const head = headOf(dir);
   const noDescription = harvest(dir, 'a', [{ ...NEW, description: undefined }]);
   assert.equal(noDescription.ok, false);
   assert.match(noDescription.reason, /description/);
@@ -153,8 +241,7 @@ test('a new topical without a description, or without paths and keywords, is ref
   assert.match(noCue.reason, /paths|keywords/);
   const absent = harvest(dir, 'c', [{ destination: 'memory', path: 'memory/parsing.md', text: '# Parsing\n\nx', description: 'd', source: 's', rationale: 'r' }]);
   assert.equal(absent.ok, false, 'paths and keywords missing altogether');
-  for (const f of ['a', 'b', 'c']) assert.ok(!hasBranch(dir, `uw/harvest/${f}`), `no branch ${f}`);
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+  assert.equal(headOf(dir), head);
 });
 
 test('add_paths merges into the header without duplicates, sets updated, and the text goes under Key decisions', () => {
@@ -163,54 +250,55 @@ test('add_paths merges into the header without duplicates, sets updated, and the
   const r = harvest(dir, 'f', [{ destination: 'memory', path: 'memory/hooks.md', text: '- Heartbeat is written first.', add_paths: ['hooks/**', 'adapters/**'], add_keywords: ['heartbeat', 'adapter'], source: 'card 3', rationale: 'r' }]);
   assert.equal(r.ok, true, JSON.stringify(r));
   const after = new Date().toISOString().slice(0, 10);
-  const text = show(dir, 'uw/harvest/f', 'memory/hooks.md');
+  const text = show(dir, 'HEAD', 'memory/hooks.md');
   const { header } = memory.parseHeader(text);
   assert.deepStrictEqual(header.paths, ['hooks/**', 'adapters/**']);
   assert.deepStrictEqual(header.keywords, ['heartbeat', 'adapter']);
   assert.ok([before, after].includes(header.updated), `updated ${header.updated}`);
   assert.match(text, /## Key decisions\n[\s\S]*- Heartbeat is written first\.[\s\S]*## Other/, 'inside Key decisions, before the next heading');
-  assert.match(show(dir, 'uw/harvest/f', 'memory.md'), /adapters\/\*\*/, 'the regenerated index shows the new path');
+  assert.match(show(dir, 'HEAD', 'memory.md'), /adapters\/\*\*/, 'the regenerated index shows the new path');
 });
 
 test('an existing topical with no Key decisions section gets the text at the end', () => {
   const dir = project();
   const r = harvest(dir, 'f', [{ destination: 'memory', path: 'memory/plain.md', text: 'Appended note.', add_keywords: ['extra'], source: 's', rationale: 'r' }]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  const text = show(dir, 'uw/harvest/f', 'memory/plain.md');
+  const text = show(dir, 'HEAD', 'memory/plain.md');
   assert.match(text, /body\n\nAppended note\.\n$/);
   assert.deepStrictEqual(memory.parseHeader(text).header.keywords, ['plainword', 'extra']);
 });
 
 test('two memory proposals and a gotcha: the memory files and memory.md are one commit, CLAUDE.md another', () => {
   const dir = project();
-  const head = git(dir, 'rev-parse', 'HEAD');
+  const head = headOf(dir);
   const r = harvest(dir, 'f', [
     NEW,
     { destination: 'memory', path: 'memory/hooks.md', text: '- Another decision.', add_keywords: ['decision'], source: 's', rationale: 'r' },
-    { destination: 'gotcha', path: 'CLAUDE.md', text: '- Beware the glob.', source: 's', rationale: 'r' },
+    gotcha('CLAUDE.md', '- Beware the glob.'),
   ]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(git(dir, 'rev-list', '--count', `${head}..uw/harvest/f`), '2');
-  assert.deepStrictEqual(filesOf(dir, 'uw/harvest/f'), ['CLAUDE.md']);
-  assert.deepStrictEqual(filesOf(dir, 'uw/harvest/f~1'), ['memory.md', 'memory/hooks.md', 'memory/parsing.md']);
+  assert.equal(countSince(dir, head), 2);
+  assert.deepStrictEqual(filesOf(dir, 'HEAD'), ['CLAUDE.md']);
+  assert.deepStrictEqual(filesOf(dir, 'HEAD~1'), ['memory.md', 'memory/hooks.md', 'memory/parsing.md']);
   assert.equal(r.commits.length, 2);
 });
 
 test('a proposal that names memory.md is refused with a reason', () => {
   const dir = project();
+  const head = headOf(dir);
   const r = harvest(dir, 'f', [{ destination: 'memory', path: 'memory.md', text: '- [x](memory/x.md) - hand written', source: 's', rationale: 'r' }]);
   assert.equal(r.ok, false);
   assert.match(r.reason, /memory\.md/);
-  assert.ok(!hasBranch(dir, 'uw/harvest/f'), 'no branch');
+  assert.equal(headOf(dir), head);
 });
 
 test('a project that is not migrated: the migration is the first commit, its tree passes memory check, the proposals follow', () => {
   const dir = project({ migrated: false });
-  const head = git(dir, 'rev-parse', 'HEAD');
-  const r = harvest(dir, 'f', [{ destination: 'gotcha', path: 'CLAUDE.md', text: '- Beware x.', source: 's', rationale: 'r' }]);
+  const head = headOf(dir);
+  const r = harvest(dir, 'f', [gotcha('CLAUDE.md', '- Beware x.')]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepStrictEqual(subjects(dir, `${head}..uw/harvest/f`).reverse().map((s) => s.split(' -> ')[0]), ['harvest: migrate memory to headers', 'harvest: gotcha']);
-  const first = git(dir, 'rev-list', '--reverse', `${head}..uw/harvest/f`).split('\n')[0];
+  assert.deepStrictEqual(subjects(dir, `${head}..HEAD`).reverse(), ['migrate memory to headers', 'gotcha']);
+  const first = git(dir, 'rev-list', '--reverse', `${head}..HEAD`).split('\n')[0];
   assert.match(show(dir, first, 'memory/hooks.md'), /^---\ndescription: How enforcement works\./);
   assert.match(show(dir, first, 'memory.md'), /uw:memory-index:start/);
   const out = checks(exportTree(dir, first));
@@ -218,48 +306,53 @@ test('a project that is not migrated: the migration is the first commit, its tre
   assert.doesNotMatch(out.stdout, /not migrated/);
 });
 
-test('not migrated and no proposals: the branch holds the migration commit alone; migrated and no proposals: no branch', () => {
+test('not migrated and no proposals: the migration commit alone; migrated and no proposals: no commit', () => {
   const old = project({ migrated: false });
-  const head = git(old, 'rev-parse', 'HEAD');
+  const head = headOf(old);
   const r = harvest(old, 'f', []);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.branch, 'uw/harvest/f');
-  assert.equal(git(old, 'rev-list', '--count', `${head}..uw/harvest/f`), '1');
-  assert.equal(git(old, 'log', '-1', '--format=%s', 'uw/harvest/f'), 'harvest: migrate memory to headers');
+  assert.equal(countSince(old, head), 1);
+  assert.deepStrictEqual(subjects(old, `${head}..HEAD`), ['migrate memory to headers']);
   const fresh = project();
+  const freshHead = headOf(fresh);
   const none = harvest(fresh, 'f', []);
   assert.equal(none.ok, true);
-  assert.equal(none.branch, null);
-  assert.ok(!hasBranch(fresh, 'uw/harvest/f'));
+  assert.deepStrictEqual(none.commits, []);
+  assert.equal(headOf(fresh), freshHead);
 });
 
 test('remove_paths removes the named globs; removing the last cue of a topical is refused', () => {
   const dir = project();
   const ok = harvest(dir, 'a', [{ destination: 'memory', path: 'memory/hooks.md', text: '- Moved.', add_paths: ['adapters/**'], remove_paths: ['hooks/**'], source: 's', rationale: 'r' }]);
   assert.equal(ok.ok, true, JSON.stringify(ok));
-  assert.deepStrictEqual(memory.parseHeader(show(dir, 'uw/harvest/a', 'memory/hooks.md')).header.paths, ['adapters/**']);
+  assert.deepStrictEqual(memory.parseHeader(show(dir, 'HEAD', 'memory/hooks.md')).header.paths, ['adapters/**']);
+  const head = headOf(dir);
   const refused = harvest(dir, 'b', [{ destination: 'memory', path: 'memory/one.md', text: '- x', remove_paths: ['only/**'], source: 's', rationale: 'r' }]);
   assert.equal(refused.ok, false);
   assert.match(refused.reason, /last|cue/);
-  assert.ok(!hasBranch(dir, 'uw/harvest/b'), 'no branch');
+  assert.equal(headOf(dir), head);
 });
 
-test('the last harvest commit says how to resolve a conflict in memory.md', () => {
+test('the last lesson commit says how to resolve a conflict in memory.md', () => {
   const dir = project();
-  harvest(dir, 'f', [NEW, { destination: 'gotcha', path: 'CLAUDE.md', text: '- Beware y.', source: 's', rationale: 'r' }]);
-  const message = git(dir, 'log', '-1', '--format=%B', 'uw/harvest/f');
+  harvest(dir, 'f', [NEW, gotcha('CLAUDE.md', '- Beware y.')]);
+  const message = git(dir, 'log', '-1', '--format=%B', 'HEAD');
   assert.match(message, /memory\.md/);
   assert.match(message, /memory index/);
   assert.match(message, /either side/);
 });
 
-test('two harvest branches from one tip, each adding a topical, merge to an index that lists both and passes memory check', () => {
+test('two branches with lessons from one tip, each adding a topical, merge to an index that lists both and passes memory check', () => {
   const dir = project();
   const other = { ...NEW, path: 'memory/other.md', description: 'Something else.', paths: ['lib/other.js'], keywords: ['other'] };
+  git(dir, 'switch', '-q', '-c', 'a');
   assert.equal(harvest(dir, 'a', [NEW]).ok, true);
+  git(dir, 'switch', '-q', 'main');
+  git(dir, 'switch', '-q', '-c', 'b');
   assert.equal(harvest(dir, 'b', [other]).ok, true);
-  git(dir, 'merge', '-q', '--ff-only', 'uw/harvest/a');
-  const merged = spawnSync('git', ['merge', '-q', '--no-edit', 'uw/harvest/b'], { cwd: dir, encoding: 'utf8' });
+  git(dir, 'switch', '-q', 'main');
+  git(dir, 'merge', '-q', '--ff-only', 'a');
+  const merged = spawnSync('git', ['merge', '-q', '--no-edit', 'b'], { cwd: dir, encoding: 'utf8' });
   if (merged.status !== 0) {
     git(dir, 'checkout', '--ours', 'memory.md');
     git(dir, 'add', 'memory.md');
@@ -270,24 +363,10 @@ test('two harvest branches from one tip, each adding a topical, merge to an inde
     git(dir, 'add', 'memory.md');
     git(dir, 'commit', '-q', '--no-edit');
   }
-  const index = fs.readFileSync(path.join(dir, 'memory.md'), 'utf8');
+  const index = get(dir, 'memory.md');
   assert.match(index, /memory\/parsing\.md/);
   assert.match(index, /memory\/other\.md/);
   assert.equal(checks(dir).status, 0);
-});
-
-test('the working tree and the current branch are unchanged after harvest-branch', () => {
-  const dir = project();
-  put(dir, 'wip.js', '// wip\n');
-  const head = git(dir, 'rev-parse', 'HEAD');
-  const status = git(dir, 'status', '--short');
-  const memoryMd = fs.readFileSync(path.join(dir, 'memory.md'), 'utf8');
-  assert.equal(harvest(dir, 'f', [NEW]).ok, true);
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
-  assert.equal(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
-  assert.equal(git(dir, 'status', '--short'), status);
-  assert.equal(fs.readFileSync(path.join(dir, 'memory.md'), 'utf8'), memoryMd);
-  assert.ok(!fs.existsSync(path.join(dir, 'memory/parsing.md')));
 });
 
 // ---- the two scripts and the interactive command ----
@@ -344,16 +423,15 @@ function healthy(calls) {
     if (role === 'commit') return steps({ ok: true, card: who, commit: `c-${who}`, files: 1, handoff: 'h', missingClaims: [] });
     if (role === 'decisions') return steps({ ok: true, card: who, major: [], minor: [] });
     if (role === 'journal' || role === 'carry') return steps({ ok: true });
-    if (who === 'settle') return steps({ ok: true, head: 'head1', reviewedHead: '', harvestBranch: '' });
+    if (who === 'settle') return steps({ ok: true, head: 'head1', reviewedHead: '' });
     if (who === 'review') return { lensVerdict: 'ok', findings: [] };
     if (call.label === 'harvest') return { proposals: [], discarded: [] };
-    if (role === 'branch') return steps({ ok: true, branch: 'uw/harvest/f', commits: [] });
     throw new Error(`unexpected agent ${call.label}`);
   };
   return async (call) => withNotes(call, await answer(call));
 }
 
-test('the run harvest prompt tells the harvester to run memory check, and the branch is asked of run-finish even with no proposals', async () => {
+test('the run harvest prompt tells the harvester to run memory check, and the commit is asked of run-finish even with no proposals', async () => {
   const calls = [];
   const { result } = await loadWorkflow(RUN)(runArgs([card1()]), healthy(calls));
   const prompt = calls.find((c) => c.label === 'harvest');
@@ -361,37 +439,64 @@ test('the run harvest prompt tells the harvester to run memory check, and the br
   // Run 4: with no model named the harvester ran on the session's model (Opus, 304k tokens for one proposal).
   assert.strictEqual(prompt.model, 'sonnet', 'the harvester runs on the build model, as the review agents do');
   assert.match(prompt.prompt, /node "\/p\/experts\/experts\.js" memory check/, 'the prompt holds the command');
-  assert.deepStrictEqual(result.finish.proposals, [], 'harvest-branch is asked for although the harvester proposed nothing, so a project can be migrated');
-  assert.ok(!calls.some((c) => c.label === 'harvest:branch'), 'it is no step of the script');
+  assert.deepStrictEqual(result.finish.proposals, [], 'the commit step is asked for although the harvester proposed nothing, so a project can be migrated');
+});
+
+test('the lessons step asks for traps, reasons and open faults only', async () => {
+  const phaseCalls = [];
+  await loadWorkflow(SCRIPT)({ scope: 'a feature' }, async (call) => {
+    phaseCalls.push(call);
+    if (call.label === 'existing') return { gotchas: [], topicals: [], notes: '' };
+    if (call.label === 'route') return { proposals: [], discarded: [] };
+    return { candidates: [{ lesson: 'l', source: 's', evidence: 'e' }] };
+  });
+  const runCalls = [];
+  await loadWorkflow(RUN)(runArgs([card1()]), healthy(runCalls));
+  const route = phaseCalls.find((c) => c.label === 'route');
+  const step = runCalls.find((c) => c.label === 'harvest');
+  assert.ok(route && step, 'both prompts were built');
+  for (const [name, prompt] of [['harvest phase', route.prompt], ['run', step.prompt]]) {
+    assert.match(prompt, /\btraps?\b/i, `${name}: traps`);
+    assert.match(prompt, /\breasons?\b/i, `${name}: reasons`);
+    assert.match(prompt, /\bopen faults?\b/i, `${name}: open faults`);
+    assert.match(prompt, /summar[^.]*what was built[^.]*not a lesson/i, `${name}: a summary is not a lesson`);
+    const progress = prompt.split(/(?<=[.!?])\s+/).filter((s) => s.includes('progress.md'));
+    assert.ok(progress.some((s) => /\bonly\b/i.test(s) && /open fault/i.test(s)), `${name}: progress.md only for an open fault: ${JSON.stringify(progress)}`);
+  }
+  const dated = /\bdated\b[^\n]*\b(entry|summary)\b|\bentry (per|for the whole) (feature|run)\b/i;
+  for (const c of [...phaseCalls, step]) assert.doesNotMatch(c.prompt, dated, c.label);
+  for (const line of get(PAYLOAD, 'agents/uw-harvester.md').split(/\r?\n/)) assert.doesNotMatch(line, dated, 'uw-harvester.md');
 });
 
 // ---- review findings of 2026-11-11 ----
 
 test('not migrated, and a gotcha proposal names a topical: the later commit keeps the header the migration wrote', () => {
   const dir = project({ migrated: false });
-  const r = harvest(dir, 'f', [{ destination: 'gotcha', path: 'memory/hooks.md', text: '- Beware the overwrite.', source: 's', rationale: 'r' }]);
+  const r = harvest(dir, 'f', [gotcha('memory/hooks.md', '- Beware the overwrite.')]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  const text = show(dir, 'uw/harvest/f', 'memory/hooks.md');
+  const text = show(dir, 'HEAD', 'memory/hooks.md');
   assert.match(text, /^---\ndescription: How enforcement works\./, 'the header is still there');
   assert.match(text, /- Beware the overwrite\./);
-  const out = checks(exportTree(dir, 'uw/harvest/f'));
+  const out = checks(exportTree(dir, 'HEAD'));
   assert.equal(out.status, 0, out.stdout);
 });
 
 test('a memory proposal for a folder with no tracked memory.md is refused: nothing would index the topical', () => {
   const dir = project();
+  const head = headOf(dir);
   const r = harvest(dir, 'f', [{ ...NEW, path: 'docs/memory/parsing.md' }]);
   assert.equal(r.ok, false, JSON.stringify(r));
   assert.match(r.reason, /docs\/memory\/parsing\.md/);
   assert.match(r.reason, /memory\.md/);
-  assert.ok(!hasBranch(dir, 'uw/harvest/f'), 'no branch');
+  assert.equal(headOf(dir), head);
 });
 
 test('a new topical with an empty keyword and no path is refused', () => {
   const dir = project();
+  const head = headOf(dir);
   const r = harvest(dir, 'f', [{ ...NEW, paths: [], keywords: [''] }]);
   assert.equal(r.ok, false, JSON.stringify(r));
-  assert.ok(!hasBranch(dir, 'uw/harvest/f'), 'no branch');
+  assert.equal(headOf(dir), head);
 });
 
 // Memory under a nested root (as this repo keeps it): sub/memory.md and sub/memory/*.md, nothing at the project root.
@@ -417,24 +522,24 @@ function nested({ migrated = true } = {}) {
 
 test('memory under a nested root: a new topical gets its header and the nested memory.md lists it, in one commit', () => {
   const dir = nested();
-  const head = git(dir, 'rev-parse', 'HEAD');
+  const head = headOf(dir);
   const r = harvest(dir, 'f', [{ ...NEW, path: 'sub/memory/parsing.md' }]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(git(dir, 'rev-list', '--count', `${head}..uw/harvest/f`), '1');
-  assert.deepStrictEqual(filesOf(dir, 'uw/harvest/f'), ['sub/memory.md', 'sub/memory/parsing.md']);
-  assert.match(show(dir, 'uw/harvest/f', 'sub/memory.md'), /- \[memory\/parsing\.md\]\(memory\/parsing\.md\) - How parsing works\./, 'the index line is relative to the memory root');
-  const out = checks(path.join(exportTree(dir, 'uw/harvest/f'), 'sub'));
+  assert.equal(countSince(dir, head), 1);
+  assert.deepStrictEqual(filesOf(dir, 'HEAD'), ['sub/memory.md', 'sub/memory/parsing.md']);
+  assert.match(show(dir, 'HEAD', 'sub/memory.md'), /- \[memory\/parsing\.md\]\(memory\/parsing\.md\) - How parsing works\./, 'the index line is relative to the memory root');
+  const out = checks(path.join(exportTree(dir, 'HEAD'), 'sub'));
   assert.equal(out.status, 0, out.stdout);
 });
 
 test('memory under a nested root, not migrated: a proposal there brings the migration commit first', () => {
   const dir = nested({ migrated: false });
-  const head = git(dir, 'rev-parse', 'HEAD');
+  const head = headOf(dir);
   const r = harvest(dir, 'f', [{ ...NEW, path: 'sub/memory/parsing.md' }]);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepStrictEqual(subjects(dir, `${head}..uw/harvest/f`).reverse().map((s) => s.split(' -> ')[0]), ['harvest: migrate memory to headers', 'harvest: memory']);
-  assert.match(show(dir, 'uw/harvest/f', 'sub/memory/hooks.md'), /^---\ndescription: How enforcement works\./);
-  const out = checks(path.join(exportTree(dir, 'uw/harvest/f'), 'sub'));
+  assert.deepStrictEqual(subjects(dir, `${head}..HEAD`).reverse(), ['migrate memory to headers', 'memory']);
+  assert.match(show(dir, 'HEAD', 'sub/memory/hooks.md'), /^---\ndescription: How enforcement works\./);
+  const out = checks(path.join(exportTree(dir, 'HEAD'), 'sub'));
   assert.equal(out.status, 0, out.stdout);
   assert.doesNotMatch(out.stdout, /not migrated/);
 });

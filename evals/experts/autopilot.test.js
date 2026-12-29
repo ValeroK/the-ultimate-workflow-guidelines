@@ -727,7 +727,7 @@ test('ensure-ignored adds .ultimate-workflow/ to .gitignore once, keeping the fi
 
 // --- harvest to a branch (W5) ------------------------------------------------------------------
 
-test('harvest-branch commits each destination file once on uw/harvest/<feature>, without touching the working tree', () => {
+test('harvest-branch commits each destination file once on the current branch, without touching other work', () => {
   const dir = repo();
   write(dir, 'AGENTS.md', '# Rules\n\n## Gotchas\n\n- Old one.\n\n## Other\n\ntext\n');
   git(dir, 'add', 'AGENTS.md');
@@ -741,35 +741,32 @@ test('harvest-branch commits each destination file once on uw/harvest/<feature>,
   ]));
   const r = json(cli(dir, 'harvest-branch', '--feature', 'calc', '--from', '.ultimate-workflow/run/calc/harvest.json'));
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.branch, 'uw/harvest/calc');
   assert.deepStrictEqual(r.commits.map((c) => [c.file, c.proposals]), [['AGENTS.md', 2], ['memory/parsing.md', 1]]);
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), head, 'the working branch did not move');
-  assert.equal(git(dir, 'rev-parse', 'uw/harvest/calc~2'), head, 'the branch starts at the tip');
+  assert.equal(git(dir, 'rev-parse', 'HEAD~2'), head, 'the lessons come directly after the old HEAD');
   assert.equal(read(dir, 'src/add.js'), 'module.exports = (a, b) => a + b; // wip\n', 'uncommitted work is untouched');
-  assert.ok(!fs.existsSync(path.join(dir, 'memory/parsing.md')), 'nothing is written into the working tree');
-  const agents = git(dir, 'show', 'uw/harvest/calc:AGENTS.md');
+  const agents = git(dir, 'show', 'HEAD~1:AGENTS.md');
   assert.match(agents, /- Old one\.\n- Beware the quoted glob\.\n- Note that CRLF matters\.\n\n## Other/, 'gotchas go under the Gotchas heading');
   const again = json(cli(dir, 'harvest-branch', '--feature', 'calc', '--from', '.ultimate-workflow/run/calc/harvest.json'));
-  // PLAN-simplify, card one-harvest: a feature is harvested once; a second call returns its branch and makes no -2.
+  // A lesson that is committed already is not committed a second time.
   assert.equal(again.ok, true, JSON.stringify(again));
-  assert.equal(again.branch, 'uw/harvest/calc');
+  assert.deepStrictEqual(again.commits, []);
   write(dir, 'bad.json', JSON.stringify([{ destination: 'gotcha', path: '../out.md', text: 'x' }]));
-  assert.equal(json(cli(dir, 'harvest-branch', '--feature', 'other', '--from', 'bad.json')).ok, false);
+  assert.deepStrictEqual(json(cli(dir, 'harvest-branch', '--feature', 'other', '--from', 'bad.json')).refused.map((x) => x.path), ['../out.md']);
 });
 
 // 2026-11-08, a real run: the harvester named its files by absolute path, and harvest-branch refused
-// every proposal, so the lessons never reached the branch.
+// every proposal, so the lessons were never committed.
 test('harvest-branch takes an absolute path inside the project as relative, and still refuses one outside it', () => {
   const dir = repo();
   write(dir, 'in.json', JSON.stringify([{ destination: 'gotcha', path: path.join(dir, 'CLAUDE.md'), text: '- Test each guard.' }]));
   const r = json(cli(dir, 'harvest-branch', '--feature', 'abs', '--from', 'in.json'));
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.deepStrictEqual(r.commits.map((c) => c.file), ['CLAUDE.md']);
-  assert.match(git(dir, 'show', 'uw/harvest/abs:CLAUDE.md'), /- Test each guard\./);
+  assert.match(git(dir, 'show', 'HEAD:CLAUDE.md'), /- Test each guard\./);
   write(dir, 'out.json', JSON.stringify([{ destination: 'gotcha', path: path.join(path.dirname(dir), 'elsewhere.md'), text: 'x' }]));
   const out = json(cli(dir, 'harvest-branch', '--feature', 'out', '--from', 'out.json'));
-  assert.equal(out.ok, false);
-  assert.match(out.reason, /must be relative to the project/);
+  assert.deepStrictEqual(out.commits, []);
+  assert.match(out.refused[0].reason, /outside the repository/);
 });
 
 // --- script --phase run (W1) -------------------------------------------------------------------
@@ -912,7 +909,7 @@ test('run-finish writes a Run status block into the plan and commits the plan on
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.planStatus.committed, true, JSON.stringify(r.planStatus));
   const committed = git(dir, 'show', 'HEAD:PLAN-calc.md');
-  assert.match(committed, /## Run status\n\n- Date: \d{4}-\d{2}-\d{2}\n- Run branch: uw\/run\/calc\n- Cards: 1 committed, 1 parked, 1 blocked\n- Harvest: uw\/harvest\/calc\n- Report: \.ultimate-workflow\/run\/calc\/report\.md/);
+  assert.match(committed, /## Run status\n\n- Date: \d{4}-\d{2}-\d{2}\n- Run branch: uw\/run\/calc\n- Cards: 1 committed, 1 parked, 1 blocked\n- Report: \.ultimate-workflow\/run\/calc\/report\.md/);
   assert.equal(git(dir, 'status', '--porcelain', '--', 'PLAN-calc.md'), '', 'the plan on the run branch matches git');
   json(cli(dir, 'run-finish', '--output', 'out/wf_st-1.output'));
   assert.equal((read(dir, 'PLAN-calc.md').match(/## Run status/g) || []).length, 1, 'a second finish replaces the block');
@@ -1052,8 +1049,8 @@ test('harvest-branch routes a backslash path to a new topical with its header, a
   write(dir, 'in.json', JSON.stringify([{ destination: 'memory', path: '.\\memory\\c.md', text: '# C\n\nHow C works.', description: 'Topic C.', paths: ['src/**'] }]));
   const r = json(cli(dir, 'harvest-branch', '--feature', 'bs', '--from', 'in.json'));
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.match(git(dir, 'show', 'uw/harvest/bs:memory/c.md'), /^---\ndescription: Topic C\./, 'the new topical has a header');
-  assert.match(git(dir, 'show', 'uw/harvest/bs:memory.md'), /memory\/c\.md/, 'and is in the regenerated index');
+  assert.match(git(dir, 'show', 'HEAD:memory/c.md'), /^---\ndescription: Topic C\./, 'the new topical has a header');
+  assert.match(git(dir, 'show', 'HEAD:memory.md'), /memory\/c\.md/, 'and is in the regenerated index');
   for (const [i, p] of ['.\\memory.md', './memory.md', 'memory.md'].entries()) {
     write(dir, `idx${i}.json`, JSON.stringify([{ destination: 'memory', path: p, text: 'x' }]));
     const bad = json(cli(dir, 'harvest-branch', '--feature', `idx${i}`, '--from', `idx${i}.json`));

@@ -7,7 +7,7 @@ export const meta = {
     { title: 'Cards', detail: 'per card: context pack, tests, implementation, commit or park' },
     { title: 'Review', detail: 'the whole run diff once, through the lenses and the experts; confirmed findings are fixed in the same loop, then one experts check of the fixes' },
     { title: 'Full suite', detail: 'the whole test suite one time after the review; a failure is fixed in the same loop' },
-    { title: 'Harvest', detail: 'lessons from the journal and the diff, committed to uw/harvest/<feature>' },
+    { title: 'Harvest', detail: 'lessons from the journal and the diff, committed on the run branch' },
   ],
 }
 
@@ -635,7 +635,7 @@ async function runCard(card) {
 // ---- the card loop ----
 
 // What the run saw of the repository, read once the cards are done; the commands built above read it.
-let state = { head: '', reviewedHead: '', harvestedHead: '', harvestBranch: '' }
+let state = { head: '', reviewedHead: '', harvestedHead: '' }
 
 // The main flow. When it throws, the notes still queued are written by one last step before the error goes on.
 async function main() {
@@ -1395,30 +1395,31 @@ const openCount = reviewDone ? review.findings.length + (review.unverified || []
 // The confirmed findings of the security expert, at the top of the report, with whether a fix took each.
 const securityFindings = review.ran ? (review.findings || []).filter((f) => /security/i.test(`${f.expert || ''} ${f.lens || ''}`)).map((f) => ({ file: f.file, line: f.line, what: f.what, fixed: fixedFindings.includes(f) })) : []
 
-// ---- harvest to a branch ----
+// ---- the lessons ----
 
 waiting = waitingFor()
 setPhase('Harvest')
 // @shared harvest-proposals
-const harvested = covered(state.harvestedHead) && !fixesCommitted
-// Branch names from run.json, shown to an agent: only names of the right shape are passed on.
-const openHarvests = (state.openHarvests || []).filter((b) => /^uw\/harvest\/[A-Za-z0-9._-]+$/.test(b))
-// What run-finish does after the script, in code: the harvest branch and the run-state record (and the notes still queued).
-let proposalsToBranch = null
+// `harvestCurrent`: only lessons and the plan were committed after the last harvest, so there is nothing new to learn from.
+const harvested = (covered(state.harvestedHead) || (state.harvestCurrent === true && state.reposMoved !== true)) && !fixesCommitted
+// What run-finish does after the script, in code: the lesson commits and the run-state record (and the notes still queued).
+let proposalsToCommit = null
 let harvest = { ran: false, reason: agentCommitted ? `nothing more is committed: ${agentCommitted}` : stateError ? stateError : waiting.length > 0 ? waitingReason(waiting) : !anyCommitted ? 'nothing was committed' : harvested ? 'no card was committed since the last harvest' : '' }
 if (anyCommitted && !agentCommitted && !stateError && waiting.length === 0 && !harvested) {
   const routed = await ask(
-    `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`git -C ${q(x.name)} log --oneline -20\``).join('; ')}). The lessons are written in this folder only.` : ''}${openHarvests.length > 0 ? ` Earlier harvests of this feature are still open on ${openHarvests.join(', ')}: read what each holds (\`git log ${BASE}..<branch>\` and \`git show\`) and drop what they already hold.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of ${GOTCHAS_FILE}, memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
+    `Harvest the durable lessons of this run.${REPOS.length ? ` This run changed more than one repository: read the changes of each (${REPOS.map((x) => `\`git -C ${q(x.name)} log --oneline -20\``).join('; ')}). The lessons are written in this folder only.` : ''} Read the run journal ${RUN_DIR}/journal.md (what each card learned), the plan ${PLAN}, \`git diff ${BASE}..HEAD --stat\` and \`git log ${BASE}..HEAD\`, and what the project already records: the "## Gotchas" of ${GOTCHAS_FILE}, memory.md and memory/*.md. First run \`${CLI} memory check\` (add \`--root <folder>\` when memory.md is not in the project root) and use its warnings: a topical not migrated, or a header path that matches no file, which you correct with add_paths, add_keywords and remove_paths on that topical.
 
-Route each lesson worth keeping: "Beware / Don't / Note that" is a Gotcha (path ${GOTCHAS_FILE}); "how X works / why we picked Y" extends or starts a memory/<topic>.md (a new topical needs description, paths and keywords, its header; never propose an edit to memory.md, its index is generated); one dated summary of the whole run is a progress.md entry. Discard what is already recorded, obvious from the code, a one-off slip, or not durable, and say why. For each kept one write the exact text to add, in the voice of the target file. ${NO_QUOTA}`,
+${LESSON_KINDS}
+
+Route each lesson worth keeping: "Beware / Don't / Note that" is a Gotcha (path ${GOTCHAS_FILE}); "how X works / why we picked Y" extends or starts a memory/<topic>.md (a new topical needs description, paths and keywords, its header; never propose an edit to memory.md, its index is generated). Discard what is already recorded, obvious from the code, a one-off slip, or not durable, and say why. For each kept one write the exact text to add, in the voice of the target file. ${NO_QUOTA}`,
     // On the build model, as the review agents are: with no model named it ran on the session's (Run 4: Opus, 304k tokens).
     { agentType: agentName('uw-harvester'), label: 'harvest', phase: 'Harvest', schema: PROPOSALS, ...modelOpt(IMPLEMENTER_MODEL) }
   )
   if (!routed) harvest = { ran: false, reason: 'the harvest agent returned nothing' }
   else {
-    // run-finish makes the branch (harvest-branch) from these, even when there are none: a project can be migrated.
-    proposalsToBranch = routed.proposals
-    harvest = { ran: true, proposals: routed.proposals.length, discarded: routed.discarded.length, branch: null, commits: [], list: routed.proposals.map((p) => ({ destination: p.destination, path: p.path, source: p.source })) }
+    // run-finish commits these (harvest-branch), even when there are none: a project can be migrated.
+    proposalsToCommit = routed.proposals
+    harvest = { ran: true, proposals: routed.proposals.length, discarded: routed.discarded.length, commits: [], list: routed.proposals.map((p) => ({ destination: p.destination, path: p.path, source: p.source })) }
   }
 }
 // Rule 30: only a dismissal or a new commit changes what blocks. So when only confirmed findings keep a complete review
@@ -1439,9 +1440,8 @@ if (!review.replayed && reviewDone && blockingOpen.length > 0 && !blockingOpen.s
 // With a blocking finding open the review is not recorded as done, so no resume reads as ready from the record of this
 // one: it records the saved review again, or reviews again after a new commit.
 const recordReview = reviewDone && blockingOpen.length === 0
-// run-finish puts the head of that record and the harvest branch in the texts below, where these marks stand.
+// run-finish puts the head of that record in the texts below, where this mark stands.
 const HEAD_MARK = '@@HEAD@@'
-const ON_MARK = '@@ON@@'
 
 // Every edit of a fix that stays uncommitted is named, whatever else stopped or did not stop.
 if (uncommittedEdits.size > 0) {
@@ -1501,7 +1501,7 @@ const reviewedText = `${reviewed ? `Reviewed by the experts at ${reviewed.head |
 // run-finish writes the notes still queued, then the report.
 const finish = {
   notes: noteQueue.splice(0),
-  proposals: proposalsToBranch,
+  proposals: proposalsToCommit,
   holdReview,
   record: { review: recordReview, open: openCount },
 }
@@ -1535,7 +1535,7 @@ return {
   ...(notReadyWhy.length > 0 ? { notReady: notReadyWhy } : {}),
   ...(stateError ? { stateError } : {}),
   ...(stoppedBecause ? { stopped: stoppedBecause } : {}),
-  summary: `${counts['needs-decision'] ? `${counts['needs-decision']} NEED YOUR DECISION, ` : ''}${counts.committed || 0} committed${committedEarlier ? ` (and ${committedEarlier} committed earlier)` : ''}${counts.verified ? `, ${counts.verified} verified with no commit` : ''}, ${counts.parked || 0} parked, ${counts.blocked || 0} blocked${counts['not started'] ? `, ${counts['not started']} not started` : ''}${counts.dropped ? `, ${counts.dropped} dropped` : ''}${stoppedBecause ? `; stopped: ${stoppedBecause}` : ''}. ${reviewedText}. ${fullSuiteText}.${correctedText}${passedFirstText}${leftOutText} ${review.ran ? `Review: ${(review.findings || []).length} confirmed.` : ''} Harvest: ${harvest.ran ? `${harvest.proposals || 0} proposals${proposalsToBranch ? ON_MARK : harvest.branch ? ` on ${harvest.branch}` : ''}` : harvest.reason || 'not run'}.`,
+  summary: `${counts['needs-decision'] ? `${counts['needs-decision']} NEED YOUR DECISION, ` : ''}${counts.committed || 0} committed${committedEarlier ? ` (and ${committedEarlier} committed earlier)` : ''}${counts.verified ? `, ${counts.verified} verified with no commit` : ''}, ${counts.parked || 0} parked, ${counts.blocked || 0} blocked${counts['not started'] ? `, ${counts['not started']} not started` : ''}${counts.dropped ? `, ${counts.dropped} dropped` : ''}${stoppedBecause ? `; stopped: ${stoppedBecause}` : ''}. ${reviewedText}. ${fullSuiteText}.${correctedText}${passedFirstText}${leftOutText} ${review.ran ? `Review: ${(review.findings || []).length} confirmed.` : ''} Harvest: ${harvest.ran ? `${harvest.proposals || 0} proposals` : harvest.reason || 'not run'}.`,
 }
 }
 try {

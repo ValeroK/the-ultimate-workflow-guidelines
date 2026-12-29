@@ -25,7 +25,7 @@ const memoryLib = require('../lib/memory.js');
 const packLib = require('../lib/pack.js');
 const runRules = require('../lib/run-rules.js');
 const heldLib = require('../lib/held-edits.js');
-const { git, worktreesOf, lstatOrNull, pruneEmpty } = require('../lib/git-fs.js');
+const { git, worktreesOf, lstatOrNull, pruneEmpty, noWorkParent } = require('../lib/git-fs.js');
 const { activeFile, featureDir, folderFields, folderRefusal } = require('../lib/run-folder.js');
 const { blocking } = require('../lib/blocking.js');
 const runRecords = require('../lib/run-records.js');
@@ -1413,7 +1413,7 @@ function cardStatus(cwd, { plan, card: name, status }) {
 }
 
 /** The `## Run status` block at the end of the plan, replaced when there is one already. */
-function writeRunStatus(cwd, plan, { branch, harvest, report, date }) {
+function writeRunStatus(cwd, plan, { branch, report, date }) {
   const file = path.resolve(cwd, plan);
   const text = fs.readFileSync(file, 'utf8');
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
@@ -1429,7 +1429,6 @@ function writeRunStatus(cwd, plan, { branch, harvest, report, date }) {
     `- Date: ${date}`,
     `- Run branch: ${branch}`,
     `- Cards: ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ') || 'none'}`,
-    `- Harvest: ${harvest || 'none'}`,
     `- Report: ${report}`,
   ];
   const all = text.split(/\r?\n/);
@@ -2088,14 +2087,15 @@ function runBranch(cwd, { feature }) {
   return { ok: true, branch, created: true, from: current, base: base.slice(0, 12) };
 }
 
-/** The harvest branches of one feature that still exist: `uw/harvest/<feature>` and its `-2`, `-3`, ... */
-function openHarvestBranches(cwd, feature) {
-  const mine = new RegExp(`^uw/harvest/${String(feature).replace(/[.]/g, '[.]')}(-[0-9]+)?$`);
-  return git(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/uw/harvest/'], { allowFail: true }).stdout.split(/\r?\n/).filter((b) => mine.test(b)).sort();
+/** The newest commit at or before `rev` that changed the work: lesson commits and plan commits are passed over. */
+function workOf(dir, rev) {
+  let at = rev;
+  for (let parent; (parent = noWorkParent(dir, at)); ) at = parent;
+  return at;
 }
 
-/** Whether the committed files of a folder are those of commit `sha`; the plans and the plugin's folder do not count. */
-const sameWork = (dir, sha) => Boolean(sha) && git(dir, ['diff', '--quiet', String(sha), 'HEAD', '--', '.', ...EXCLUDES], { allowFail: true }).status === 0;
+/** Whether the committed files of a folder are those of commit `sha`; the plans, the lessons and the plugin's folder do not count. */
+const sameWork = (dir, sha) => Boolean(sha) && git(dir, ['diff', '--quiet', workOf(dir, String(sha)), workOf(dir, 'HEAD'), '--', '.', ...EXCLUDES], { allowFail: true }).status === 0;
 
 /**
  * The one coverage answer (lib/coverage.js) for the full run of one folder of the run, with the commands the plan gives
@@ -2133,12 +2133,11 @@ function fullProven(dir, { mainCwd = dir, plan = '', repo = '' } = {}) {
 
 /**
  * The HEAD now, and what run.json (next to the run's base) recorded of the last review and harvest:
- * the HEAD the review covered, the HEAD the harvest covered and the harvest branch made. They are
- * recorded apart, so the half that failed is run again: `record` with `review` or `harvest` moves
- * that head only, and with neither it moves both. A harvest branch recorded earlier is kept when
- * none is given.
+ * the HEAD the review covered and the HEAD the harvest covered. They are recorded apart, so the half
+ * that failed is run again: `record` with `review` or `harvest` moves that head only, and with
+ * neither it moves both.
  */
-function runState(cwd, { feature, record, review, harvest, harvestBranch: branch, open, intend, holdReview = '' }) {
+function runState(cwd, { feature, record, review, harvest, open, holdReview = '' }) {
   const file = path.join(runDir(cwd, feature), 'run.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   // A run folder that is no repository has no head of its own; its repositories have theirs (`repoHeads`).
@@ -2149,12 +2148,6 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
   for (const [name, r] of Object.entries(saved.repos || {})) repoHeads[name] = headOf(r.dir, { allowFail: true }).slice(0, 12);
   const reposMoved = Object.keys(repoHeads).some((n) => repoHeads[n] !== ((saved.repoHeads || {})[n] || ''));
   const write = (next) => writeJson(file, { ...saved, feature, ...next }, 2);
-  // The name of the harvest branch is written BEFORE the branch is made, so a crash between the two leaves the name to be reused
-  // and never a second branch (-2). Every other key is kept.
-  if (intend) {
-    write({ harvestBranch: intend });
-    return { ok: true, head, harvestBranch: intend };
-  }
   // A complete review that only blocking findings keep from being recorded is saved. A resume on the same committed work
   // records it again and does not review again: a dismissal is keyed on the words of a finding, and a new review words it
   // in a new way.
@@ -2163,16 +2156,14 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
     write({ heldReview: { ...held, head, repoHeads } });
     return { ok: true, head };
   }
-  // The harvest branches of this feature still open (not merged away or deleted): a later harvest is told them.
-  const openHarvests = openHarvestBranches(cwd, feature);
   if (record) {
     const both = !review && !harvest;
     // `reviewed` is what the report and the notice say about the run's one review: the head it covered, when, and how many
     // findings were still open. An old run.json that holds `pendingFindings` keeps the field; nothing reads it any more.
     const reviewed = review || both ? { head, at: new Date().toISOString(), open: Number.isInteger(Number(open)) && open !== undefined && open !== '' ? Number(open) : 0 } : saved.reviewed;
-    const next = { ...(review || both ? { reviewedHead: head, reviewed, ...(Object.keys(repoHeads).length ? { repoHeads } : {}) } : {}), ...(harvest || both ? { harvestedHead: head } : {}), harvestBranch: branch || saved.harvestBranch || '' };
+    const next = { ...(review || both ? { reviewedHead: head, reviewed, ...(Object.keys(repoHeads).length ? { repoHeads } : {}) } : {}), ...(harvest || both ? { harvestedHead: head } : {}) };
     write({ ...next, ...(review || both ? { heldReview: undefined } : {}) });
-    return { ok: true, head, ...(Object.keys(repoHeads).length ? { repoHeads, reposMoved: review || both ? false : reposMoved } : {}), reviewedHead: next.reviewedHead || saved.reviewedHead || '', reviewed: next.reviewed || saved.reviewed || null, harvestedHead: next.harvestedHead || saved.harvestedHead || '', harvestBranch: next.harvestBranch, openHarvests };
+    return { ok: true, head, ...(Object.keys(repoHeads).length ? { repoHeads, reposMoved: review || both ? false : reposMoved } : {}), reviewedHead: next.reviewedHead || saved.reviewedHead || '', reviewed: next.reviewed || saved.reviewed || null, harvestedHead: next.harvestedHead || saved.harvestedHead || '' };
   }
   // A resume that commits no card still owes the full run when no pass covers the work as it is, and the review of this
   // work stands when only the plan was committed after it (run-finish does that).
@@ -2189,29 +2180,35 @@ function runState(cwd, { feature, record, review, harvest, harvestBranch: branch
     writeJson(laneFile, { ok: true, expertLane: saw.lane }, 1);
     heldReview = { laneFile: rel(cwd, laneFile), lane: saw.lane, findings: saw.findings || [], unverified: saw.unverified || [], experts: saw.experts || [], range: saw.range || '', decisions: saw.decisions || [] };
   }
-  return { ok: true, head, held, ...(heldReview ? { heldReview } : {}), ...(flags.length ? { flags } : {}), fullOwed, reviewCurrent: sameWork(cwd, saved.reviewedHead),...(Object.keys(repoHeads).length ? { repoHeads, reposMoved } : {}), reviewedHead: saved.reviewedHead || '', harvestedHead: saved.harvestedHead || '', harvestBranch: saved.harvestBranch || '', reviewed: saved.reviewed || null, openHarvests };
+  return { ok: true, head, held, ...(heldReview ? { heldReview } : {}), ...(flags.length ? { flags } : {}), fullOwed, reviewCurrent: sameWork(cwd, saved.reviewedHead),...(Object.keys(repoHeads).length ? { repoHeads, reposMoved } : {}), reviewedHead: saved.reviewedHead || '', harvestedHead: saved.harvestedHead || '', harvestCurrent: sameWork(cwd, saved.harvestedHead), reviewed: saved.reviewed || null };
+}
+
+/** Why a lesson cannot go to `file`, a path as a proposal names it; '' when it is a document of the repository. */
+function noDocument(cwd, file) {
+  const parts = file.split('/');
+  if (path.isAbsolute(file) || /^[A-Za-z]:/.test(file) || parts.includes('..') || parts.includes('.git')) return 'it is outside the repository';
+  if (!/\.md$/i.test(file)) return 'it is no document (.md)';
+  const linked = parts.some((_, i) => {
+    const entry = lstatOrNull(path.join(cwd, ...parts.slice(0, i + 1)));
+    return Boolean(entry) && entry.isSymbolicLink();
+  });
+  return linked ? 'it is reached through a link' : '';
+}
+
+/** Whether `file` holds text that no commit holds (uncommitted, not tracked, ignored): a lesson commit would take it. */
+function holdsUserText(cwd, file) {
+  const changed = git(cwd, ['--literal-pathspecs', 'status', '--porcelain', '--untracked-files=all', '--', file]).stdout;
+  return Boolean(changed) || git(cwd, ['check-ignore', '-q', '--', file], { allowFail: true }).status === 0;
 }
 
 /**
- * Harvest proposals as commits on uw/harvest/<feature>, one per destination file, from the current
- * tip, built from a temporary index so nothing is checked out and the working branch is untouched.
- * The user merges the branch or drops it; nothing reaches project memory unseen.
+ * The lessons (the proposals of a harvest) as commits on the current branch, one for each destination file, so that they
+ * are in the same pull request as the work and the user can drop one. Only a document that holds nothing uncommitted is
+ * written; every other proposal is in `refused` with its reason. `ok: false` when git did not make a commit.
  */
-function harvestBranch(cwd, { feature, from }) {
-  if (!reposLib.isRepo(cwd)) return { ok: false, reason: 'the run folder is no repository, so the harvest proposals are not committed: they stay in the report' };
-  const branch = `uw/harvest/${checkFeature(feature)}`;
-  // A feature is harvested once. The name run.json recorded is used only if it is the name computed here, or an older -N
-  // branch of this feature that still exists; anything else (run.json sits in the working tree, where an agent can write
-  // it) is an error, and no ref is created or moved.
-  const refExists = (name) => git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${name}`], { allowFail: true }).status === 0;
-  const recorded = (runRecord(cwd, feature) || {}).harvestBranch || '';
-  if (recorded !== '') {
-    const old = typeof recorded === 'string' && new RegExp(`^uw/harvest/${feature.replace(/[.]/g, '[.]')}-[0-9]+$`).test(recorded) && refExists(recorded);
-    if (recorded !== branch && !old) return { ok: false, branch, reason: `the recorded harvest branch ${JSON.stringify(recorded)} is not this feature's name (${branch}); nothing was made` };
-    if (refExists(recorded)) return { ok: true, branch: recorded, commits: [], note: 'this feature was already harvested; its branch is returned and no new one is made' };
-  } else if (refExists(branch)) {
-    return { ok: true, branch, commits: [], note: 'this feature was already harvested; its branch is returned and no new one is made' };
-  }
+function commitLessons(cwd, { feature, from }) {
+  if (!reposLib.isRepo(cwd)) return { ok: false, reason: 'the run folder is no repository, so the lessons are not committed: they stay in the report' };
+  checkFeature(feature);
   const raw = JSON.parse(fs.readFileSync(path.resolve(cwd, from), 'utf8').replace(/^﻿/, ''));
   const proposals = (Array.isArray(raw) ? raw : raw.proposals || []).filter((p) => p && typeof p.path === 'string' && typeof p.text === 'string' && p.text.trim());
   // A harvester may name a file by its absolute path; one inside the project is taken as relative to it.
@@ -2224,61 +2221,79 @@ function harvestBranch(cwd, { feature, from }) {
     // Backslashes and a leading ./ would slip past the memory.md refusal and the topical routing, which read the raw string.
     p.path = fwd(p.path).replace(/^(\.\/)+/, '');
   }
-  const bad = proposals.find((p) => path.isAbsolute(p.path) || /^[A-Za-z]:/.test(p.path) || fwd(p.path).split('/').includes('..') || /(^|\/)\.git(\/|$)/.test(fwd(p.path)));
-  if (bad) throw new Error(`proposal path "${bad.path}" must be relative to the project and stay inside it`);
-  const who = { GIT_AUTHOR_NAME: 'ultimate-workflow', GIT_AUTHOR_EMAIL: 'uw@localhost', GIT_COMMITTER_NAME: 'ultimate-workflow', GIT_COMMITTER_EMAIL: 'uw@localhost' };
-  let tip = headOf(cwd);
+  const refused = [];
+  const refuse = (paths, reason) => refused.push(...[...new Set(paths)].map((p) => ({ path: p, reason })));
+  const lf = (text) => String(text).replace(/\r\n/g, '\n');
+  const atHead = (file) => git(cwd, ['show', `HEAD:./${file}`], { allowFail: true });
+  // A lesson whose text the last commit holds already is not added again: a retry commits only what is missing.
+  const held = (p) => {
+    const r = atHead(p.path);
+    return r.status === 0 && `\n${lf(r.stdout)}\n`.includes(`\n${lf(p.text).trim()}\n`);
+  };
+  const wanted = [];
+  for (const p of proposals) {
+    const why = noDocument(cwd, p.path);
+    if (why) refuse([p.path], `${p.path}: ${why}, so the lesson is not written`);
+    else if (!held(p)) wanted.push(p);
+  }
   // The memory proposals and the migration of a project not yet on headers come from lib/memory.js;
-  // every other proposal is one commit per file, as before.
-  const tracked = git(cwd, ['ls-tree', '-r', '--name-only', tip]).stdout.split(/\r?\n/).filter(Boolean);
-  const read = (file) => git(cwd, ['show', `${tip}:${file}`], { allowFail: true });
-  const made = memoryLib.harvestMemory(tracked, (file) => read(file).stdout, proposals, new Date().toISOString().slice(0, 10));
-  if (made.error) return { ok: false, branch, reason: made.error };
-  const byFile = new Map();
-  for (const p of made.rest) {
-    const f = fwd(p.path).replace(/^\.\//, '');
-    if (!byFile.has(f)) byFile.set(f, []);
-    byFile.get(f).push(p);
+  // every other proposal is one commit per file.
+  const tracked = git(cwd, ['ls-tree', '-r', '--name-only', 'HEAD']).stdout.split(/\r?\n/).filter(Boolean);
+  const made = memoryLib.harvestMemory(tracked, (file) => atHead(file).stdout, wanted, new Date().toISOString().slice(0, 10));
+  if (made.error) return { ok: false, reason: made.error, commits: [], refused };
+  const steps = made.steps.map((s) => ({ ...s, names: Object.keys(s.files), texts: () => s.files }));
+  for (const file of new Set(made.rest.map((p) => p.path))) {
+    const list = made.rest.filter((p) => p.path === file);
+    // Read when it is written: a migration or a memory commit before it can have changed the file.
+    const texts = () => {
+      const full = path.join(cwd, file);
+      let text = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
+      for (const p of list) text = memoryLib.withAddition(text, p.text, p.destination);
+      return { [file]: text };
+    };
+    steps.push({ subject: `harvest: ${[...new Set(list.map((p) => p.destination || 'note'))].join(', ')} -> ${file}`, names: [file], texts, list });
   }
-  const steps = [...made.steps];
-  // A file the migration or the memory commit already wrote is continued from that text, not from the tip.
-  const written = Object.assign({}, ...made.steps.map((s) => s.files));
-  for (const [file, list] of byFile) {
-    const shown = read(file);
-    let text = Object.hasOwn(written, file) ? written[file] : shown.status === 0 ? shown.stdout : '';
-    for (const p of list) text = memoryLib.withAddition(text, p.text, p.destination);
-    steps.push({ subject: `harvest: ${[...new Set(list.map((p) => p.destination || 'note'))].join(', ')} -> ${file}`, files: { [file]: text }, list });
+  // Two branches that both add a topical can conflict in the generated block of memory.md.
+  if (steps.some((s) => s.names.some((f) => /(^|\/)memory\.md$/.test(f)))) {
+    steps[steps.length - 1].note = 'If a merge conflicts in memory.md, take either side, run `' + SELF + ' memory index`, and commit.';
   }
-  if (steps.length === 0) return { ok: true, branch: null, commits: [], note: 'no proposals, so no branch' };
-  // The name goes into run.json first (the one writer), then the branch is made.
-  runState(cwd, { feature, intend: branch });
-  // Merging a second harvest branch can conflict in the generated block of memory.md.
-  if (steps.some((s) => Object.keys(s.files).some((f) => /(^|\/)memory\.md$/.test(f)))) {
-    steps[steps.length - 1].note = 'If merging this branch conflicts in memory.md, take either side, run `' + SELF + ' memory index`, and commit.';
-  }
-  const dir = runDir(cwd, feature);
-  fs.mkdirSync(dir, { recursive: true });
-  const index = path.join(dir, 'harvest.index');
   const commits = [];
-  try {
-    fs.rmSync(index, { force: true });
-    git(cwd, ['read-tree', tip], { env: { GIT_INDEX_FILE: index } });
-    for (const step of steps) {
-      for (const [file, text] of Object.entries(step.files)) {
-        const blob = git(cwd, ['hash-object', '-w', '--stdin'], { input: text, allowFail: true }).stdout.trim();
-        git(cwd, ['update-index', '--add', '--cacheinfo', `100644,${blob},${file}`], { env: { GIT_INDEX_FILE: index } });
-      }
-      const tree = git(cwd, ['write-tree'], { env: { GIT_INDEX_FILE: index } }).stdout.trim();
-      const body = step.list.map((p) => `- ${p.source ? `from ${p.source}: ` : ''}${p.rationale || ''}`.trim()).join('\n');
-      const msg = [step.subject, body, step.note, `Run: uw/run/${feature}`].filter(Boolean).join('\n\n');
-      tip = git(cwd, ['commit-tree', tree, '-p', tip, '-m', msg], { env: who }).stdout.trim();
-      commits.push({ commit: tip.slice(0, 12), file: Object.keys(step.files).join(', '), proposals: step.list.length });
+  let memoryRefused = '';
+  for (const step of steps) {
+    const isMemory = step.list.every((p) => p.destination === 'memory');
+    const unsafe = step.names.filter((f) => holdsUserText(cwd, f));
+    const why = unsafe.length > 0 ? `${unsafe.join(', ')} has uncommitted changes or is not tracked, so the lesson is not written and your text stays as it is` : isMemory ? memoryRefused : '';
+    if (why) {
+      refuse(step.list.length > 0 ? step.list.map((p) => p.path) : unsafe, why);
+      // A memory commit builds on the migration before it.
+      if (isMemory) memoryRefused = why;
+      continue;
     }
-  } finally {
-    fs.rmSync(index, { force: true });
+    const texts = step.texts();
+    const before = step.names.map((f) => [f, fs.existsSync(path.join(cwd, f)) ? fs.readFileSync(path.join(cwd, f)) : null]);
+    for (const [file, text] of Object.entries(texts)) {
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, file), text);
+    }
+    const body = step.list.map((p) => `- ${p.source ? `from ${p.source}: ` : ''}${p.rationale || ''}`.trim()).join('\n');
+    const message = [step.subject, body, step.note, `Lesson-of: ${feature}\nRun: uw/run/${feature}`].filter(Boolean).join('\n\n');
+    let done = git(cwd, ['--literal-pathspecs', 'add', '--', ...step.names], { allowFail: true });
+    // The commit takes these files only; what else is staged stays staged.
+    if (done.status === 0) done = git(cwd, ['--literal-pathspecs', 'commit', '-q', '-F', '-', '--', ...step.names], { input: message, allowFail: true });
+    if (done.status !== 0) {
+      git(cwd, ['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...step.names], { allowFail: true });
+      for (const [file, bytes] of before) {
+        if (bytes) fs.writeFileSync(path.join(cwd, file), bytes);
+        else {
+          fs.rmSync(path.join(cwd, file), { force: true });
+          pruneEmpty(cwd, file);
+        }
+      }
+      return { ok: false, reason: `git did not commit the lesson for ${step.names.join(', ')}: ${String(done.stderr || done.stdout || '').trim()}`, commits, refused };
+    }
+    commits.push({ commit: headOf(cwd).slice(0, 12), file: step.names.join(', '), proposals: step.list.length, lessons: step.list.map((p) => p.text.trim().split(/\r?\n/)[0]) });
   }
-  git(cwd, ['branch', branch, tip]);
-  return { ok: true, branch, commits };
+  return { ok: true, commits, refused };
 }
 
 // ---- the one report writer: every note, warning and flag of a run ----
@@ -2516,11 +2531,22 @@ function parksPart(cwd, feature, cards) {
   return ['', `Parks per commit: ${many(parks, 'park')}, ${many(commits, 'commit')}${commits ? ` (${Math.round((parks / commits) * 100) / 100})` : ''}.`];
 }
 
+/** The lessons of a run: each lesson commit, so that the user can drop one, and each lesson that was not committed. */
+function lessonsPart(h) {
+  if (!h.ran) return [`Not run: ${inert(h.reason || 'unknown')}.`];
+  const commits = h.commits || [];
+  return [
+    `${inert(h.proposals || 0)} proposal(s)${h.error ? `; not committed: ${inert(h.error)}` : ''}.${commits.length ? ' One commit for each file on the run branch. To drop one: `git revert <commit>`.' : ''}`,
+    ...commits.map((c) => `- ${inert(c.commit)} ${inert(c.file)}: ${inert((c.lessons || []).join(' / ') || 'memory headers')}`),
+    ...(h.refused || []).map((x) => `- Not committed: ${inert(x.reason)}`),
+  ];
+}
+
 /**
  * The final report of a run, written in code from the Workflow output file (the completion notice is
  * cut off when a result is large, so the session never summarises it): every card with its outcome,
- * commit or parked branch and reason, the findings card, the review, the fix-up card, the harvest
- * branch and the findings still pending.
+ * commit or parked branch and reason, the findings card, the review, the fix-up card, the lesson
+ * commits and the findings still pending.
  */
 function runReport(cwd, { result: resultFile, out = '', patch = null }) {
   const rawText = fs.readFileSync(path.resolve(cwd, resultFile), 'utf8');
@@ -2610,9 +2636,7 @@ function runReport(cwd, { result: resultFile, out = '', patch = null }) {
     '',
     '## Harvest',
     '',
-    r.harvest && r.harvest.ran ? (r.harvest.branch ? `${inert(r.harvest.proposals)} proposal(s) on ${codeSpan(r.harvest.branch)}, one commit per file: ${inert((r.harvest.commits || []).map((c) => `${c.file} (${c.commit})`).join(', '))}. Merge it to keep them, or delete it.` : `${inert(r.harvest.proposals || 0)} proposals${r.harvest.error ? `; not committed: ${inert(r.harvest.error)}` : ''}.`) : `Not run: ${inert((r.harvest && r.harvest.reason) || 'unknown')}.`,
-    // Every harvest branch of the feature still open: two can hold the same lesson, so the user sees them all.
-    ...(openHarvestBranches(cwd, r.feature).length ? ['', `Open harvest branches of this feature: ${openHarvestBranches(cwd, r.feature).map((b) => `\`${b}\``).join(', ')}. Merge or delete each.`] : []),
+    ...lessonsPart(r.harvest || {}),
     ...(memoryWarnings.length ? ['', '## Memory', '', ...memoryWarnings.map((w) => `- ${wordsOf(31)}: ${inert(w)}`)] : []),
     '',
     `${all.some((c) => ['parked', 'needs-decision', 'blocked'].includes(c.status)) ? 'Parked cards resume with `/ultimate-workflow:feature --resume <card>`. ' : ''}Nothing was pushed.`,
@@ -3371,9 +3395,9 @@ function startRun(cwd, { plan, feature, resume = null, implementerModel = '', di
 }
 
 /**
- * What the script leaves for the end, in the order the script used to do it: the notes still queued, the harvest branch, the
+ * What the script leaves for the end, in the order the script used to do it: the notes still queued, the lesson commits, the
  * saved review and the run-state record. `result.finish` holds what they need. Returns what each
- * did and `patch`: the parts of the result that hold what only these steps know (the harvest branch, the head recorded).
+ * did and `patch`: the parts of the result that hold what only these steps know (the lesson commits, the head recorded).
  * `prior` is what an earlier call of the same result did: a part that finished then is not done again.
  */
 function finishRun(cwd, result, prior = {}) {
@@ -3399,8 +3423,15 @@ function finishRun(cwd, result, prior = {}) {
   let harvestAgain = false;
   if (Array.isArray(f.proposals)) {
     harvestAgain = !had('harvest');
-    const made = harvestAgain ? attempt(() => harvestBranch(cwd, { feature, from: fileOf('harvest.json', f.proposals) })) : prior.harvest;
-    harvest = { ...harvest, branch: made.ok ? made.branch : null, commits: made.ok ? made.commits : [], ...(made.ok ? {} : { error: made.reason || 'harvest-branch printed nothing' }) };
+    const commit = () => {
+      const on = branchName(cwd);
+      if (result.branch && on !== result.branch) return { ok: false, reason: `HEAD is ${on}, not ${result.branch}, so no lesson is committed` };
+      return commitLessons(cwd, { feature, from: fileOf('harvest.json', f.proposals) });
+    };
+    let made = harvestAgain ? attempt(commit) : prior.harvest;
+    // What an earlier call committed before it failed stays in the list: the report names every lesson commit.
+    if (harvestAgain && prior.harvest) made = { ...made, commits: [...(prior.harvest.commits || []), ...(made.commits || [])] };
+    harvest = { ...harvest, commits: made.commits || [], refused: made.refused || [], ...(made.ok ? {} : { error: made.reason || 'harvest-branch printed nothing' }) };
     done.harvest = made;
   }
   if (f.holdReview) done.holdReview = had('holdReview') ? prior.holdReview : attempt(() => runState(cwd, { feature, holdReview: fileOf('review-held.json', f.holdReview) }));
@@ -3408,12 +3439,11 @@ function finishRun(cwd, result, prior = {}) {
   const harvestDone = Boolean(harvest.ran) && !harvest.error;
   let recState = null;
   if (record.review || harvestDone) {
-    const branch = /^uw\/harvest\/[A-Za-z0-9._-]+$/.test(harvest.branch || '') ? harvest.branch : '';
-    recState = had('record') && !harvestAgain ? prior.record : attempt(() => runState(cwd, { feature, record: true, review: Boolean(record.review), harvest: harvestDone, harvestBranch: branch, open: record.open }));
+    recState = had('record') && !harvestAgain ? prior.record : attempt(() => runState(cwd, { feature, record: true, review: Boolean(record.review), harvest: harvestDone, open: record.open }));
     done.record = recState;
   }
   const head = (record.review && recState && recState.ok && recState.reviewed && recState.reviewed.head) || '';
-  const put = (text) => (typeof text === 'string' ? text.split('..@@HEAD@@').join(`..${head || 'HEAD'}`).split('@@HEAD@@').join(head || 'the run head').split('@@ON@@').join(harvest.branch ? ` on ${harvest.branch}` : '') : text);
+  const put = (text) => (typeof text === 'string' ? text.split('..@@HEAD@@').join(`..${head || 'HEAD'}`).split('@@HEAD@@').join(head || 'the run head') : text);
   const patch = {
     harvest,
     summary: put(result.summary),
@@ -3506,6 +3536,17 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
       return null;
     }
   };
+  // The plan's own record of the run: a Run status block, and every card's last status (the last
+  // card's sha was written after its commit), committed on the run branch. It goes before the lessons,
+  // which are the branch's last commits.
+  const planFile = plan || result.plan;
+  if (result.ok === true && planFile && fs.existsSync(path.resolve(cwd, planFile))) {
+    step('planStatus', () => {
+      const reportFile = rel(cwd, path.join(runDir(cwd, result.feature), 'report.md'));
+      const counts = writeRunStatus(cwd, planFile, { branch: result.branch || `uw/run/${result.feature}`, report: reportFile, date: new Date().toISOString().slice(0, 10) });
+      return { planStatus: { counts, ...commitPlan(cwd, planFile, `plan: run status for ${result.feature}`) } };
+    });
+  }
   let patch = null;
   if (result.ok === true) {
     const made = finishRun(cwd, result, prior);
@@ -3530,15 +3571,6 @@ function runFinish(cwd, { output, runId = '', plan = '' }) {
       const entry = ledger.addRun(cwd, 'run', row, raw);
       const catches = ledger.readAll(cwd).filter((e) => e.kind === 'catch' && e.run === entry.id).length;
       return { ledger: { runId: row.runId, tokens: row.tokens, agents: row.agents, durationMs: row.durationMs, catches } };
-    });
-  }
-  // The plan's own record of the run: a Run status block, and every card's last status (the last
-  // card's sha was written after its commit), committed on the run branch.
-  const planFile = plan || result.plan;
-  if (report && planFile && fs.existsSync(path.resolve(cwd, planFile))) {
-    step('planStatus', () => {
-      const counts = writeRunStatus(cwd, planFile, { branch: result.branch || `uw/run/${result.feature}`, harvest: result.harvest && result.harvest.branch, report: report.report, date: new Date().toISOString().slice(0, 10) });
-      return { planStatus: { counts, ...commitPlan(cwd, planFile, `plan: run status for ${result.feature}`) } };
     });
   }
   if (recordFile) writeJson(recordFile, { key, runId: row.runId, parts, patch }, 1);
@@ -3995,9 +4027,9 @@ const commands = {
   decisions: (cwd, o) => detectDecisions(cwd, { plan: o.plan, card: o.card, feature: o.feature || '', declaredFile: o.declared || '' }),
   'run-branch': (cwd, o) => runBranch(cwd, { feature: o.feature }),
   'ensure-ignored': (cwd) => ensureIgnored(cwd),
-  'run-state': (cwd, o) => runState(cwd, { feature: o.feature, record: Boolean(o.record), review: Boolean(o.review), harvest: Boolean(o.harvest), harvestBranch: o['harvest-branch'] || '', open: o.open, holdReview: o['hold-review'] || '' }),
+  'run-state': (cwd, o) => runState(cwd, { feature: o.feature, record: Boolean(o.record), review: Boolean(o.review), harvest: Boolean(o.harvest), open: o.open, holdReview: o['hold-review'] || '' }),
   'full-record': (cwd, o) => ({ ...fullRecord(cwd, { plan: o.plan || '', repo: o.repo || '' }), ...(o.repo ? { repo: o.repo } : {}) }),
-  'harvest-branch': (cwd, o) => harvestBranch(cwd, { feature: o.feature, from: o.from }),
+  'harvest-branch': (cwd, o) => commitLessons(cwd, { feature: o.feature, from: o.from }),
   'fix-before': (cwd, o) => fixBefore(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', pendingFile: o.pending || '' }),
   'fix-after': (cwd, o) => fixAfter(cwd, { plan: o.plan, feature: o.feature, base: o.base || '', full: Boolean(o.full), unresolved: Boolean(o.unresolved), fix: o.fix || '' }),
   'fix-step': (cwd, o) => savedAnswer(cwd, o, `fix-step-${Number(o.round)}.json`, () => fixStep(cwd, o)),
@@ -4166,4 +4198,4 @@ function cli(argv, cwd, out, fail) {
   });
 }
 
-module.exports = { laneTokens, unresolvedCitations, saveRunWork, functionNotes, testChangesOf, runReport, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, cardStatus, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, harvestBranch, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };
+module.exports = { laneTokens, unresolvedCitations, saveRunWork, functionNotes, testChangesOf, runReport, leftOutOfCommit, otherRepos, otherWork, pluginIsAnotherCheckout, COMMANDS, cardStatus, detectDecisions, acceptDecision, writeRunStatus, commitPlan, pack, handoff, park, unpark, journalAdd, journalCompact, cardCommit, cardClose, journalClose, runBranch, runStart, oldGitReason, ensureIgnored, commitLessons, withAddition: memoryLib.withAddition, matchingTopicals, testSection, TESTS_TITLE, sections, cli, JOURNAL_CARD_LINES, JOURNAL_MAX_LINES };

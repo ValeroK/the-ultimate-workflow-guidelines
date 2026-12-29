@@ -646,19 +646,11 @@ test('57: the review and the harvest are recorded apart, so the half that failed
   assert.deepStrictEqual(recordsOf(outC.result), [{ review: true, harvest: false }]);
 });
 
-test('harvest-name 53: a second harvest is told the open uw/harvest/<f>* branches and to drop what they hold', async () => {
-  const open = ['uw/harvest/f', 'uw/harvest/f-2'];
-  const second = responder({ state: { head: 'h3', reviewedHead: 'r1', harvestedHead: 'r1', openHarvests: open } });
+test('harvest-name 53: a resume with only lessons and the plan after the last harvest makes no second lessons step', async () => {
+  const r = responder({ state: { head: 'h3', reviewedHead: 'h1', reviewCurrent: true, harvestedHead: 'h2', harvestCurrent: true } });
   const calls = [];
-  await run(baseArgs([card('1', { committed: true }), card('2')]), async (c) => { calls.push(c); return second(c); });
-  const prompt = calls.find((c) => c.label === 'harvest').prompt;
-  for (const b of open) assert.ok(prompt.includes(b), `${b} is named: ${prompt.slice(0, 400)}`);
-  assert.match(prompt, /drop what they already hold/);
-  // A first harvest has no open branch to read.
-  const first = responder();
-  const firstCalls = [];
-  await run(baseArgs([card('1')]), async (c) => { firstCalls.push(c); return first(c); });
-  assert.doesNotMatch(firstCalls.find((c) => c.label === 'harvest').prompt, /drop what they already hold/);
+  await run(baseArgs([card('1', { committed: true })]), async (c) => { calls.push(c); return r(c); });
+  assert.equal(labelsOf(calls).filter((l) => l === 'harvest').length, 0);
 });
 
 test('58: a fix of this run\'s review is harvested, though the harvest covered the head read before it', async () => {

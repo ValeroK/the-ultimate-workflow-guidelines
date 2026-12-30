@@ -252,13 +252,11 @@ test('a new topical without a description, or without paths and keywords, is ref
   const dir = project();
   const head = headOf(dir);
   const noDescription = harvest(dir, 'a', [{ ...NEW, description: undefined }]);
-  assert.equal(noDescription.ok, false);
-  assert.match(noDescription.reason, /description/);
+  assert.match(noDescription.refused[0].reason, /description/);
   const noCue = harvest(dir, 'b', [{ ...NEW, paths: [], keywords: [] }]);
-  assert.equal(noCue.ok, false);
-  assert.match(noCue.reason, /paths|keywords/);
+  assert.match(noCue.refused[0].reason, /paths|keywords/);
   const absent = harvest(dir, 'c', [{ destination: 'memory', path: 'memory/parsing.md', text: '# Parsing\n\nx', description: 'd', source: 's', rationale: 'r' }]);
-  assert.equal(absent.ok, false, 'paths and keywords missing altogether');
+  assert.match(absent.refused[0].reason, /paths or keywords/, 'missing altogether');
   assert.equal(headOf(dir), head);
 });
 
@@ -301,12 +299,33 @@ test('two memory proposals and a gotcha: the memory files and memory.md are one 
   assert.equal(r.commits.length, 2);
 });
 
+test('a topical with no header gets the text and the report names the cues it did not get, and one refused lesson does not keep the others out', () => {
+  // The shape of the lessons of a real run (2026-12-30): one of them cost the run all seven.
+  const dir = project({ extra: { 'memory/broken.md': '---\nfoo: x\n---\n\n# Broken\n', 'memory/testing.md': '# Testing rules\n\n## Backend traps\n\n- Old trap.\n' } });
+  const lesson = (file, text, more = {}) => ({ destination: 'memory', path: file, text, source: 's', rationale: 'r', ...more });
+  const r = harvest(dir, 'f', [
+    gotcha('CLAUDE.md', '- Beware x.'),
+    lesson('memory/testing.md', '- A new trap.', { add_paths: ['tests/**'], add_keywords: ['pytest'] }),
+    lesson('memory/one.md', '- Not written.', { remove_paths: ['only/**'] }),
+    lesson('memory/broken.md', '- Not written either.'),
+    lesson('memory.md', '- Never.'),
+    lesson('other/memory/x.md', '- No index.', { description: 'd', keywords: ['k'] }),
+    lesson('memory/hooks.md', '- Written.'),
+  ]);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepStrictEqual(r.refused.map((x) => x.path).sort(), ['memory.md', 'memory/broken.md', 'memory/one.md', 'memory/testing.md', 'other/memory/x.md']);
+  assert.deepStrictEqual(r.commits.flatMap((c) => c.lessons).sort(), ['- A new trap.', '- Beware x.', '- Written.']);
+  assert.equal(show(dir, 'HEAD', 'memory/testing.md').trim(), '# Testing rules\n\n## Backend traps\n\n- Old trap.\n\n- A new trap.');
+  assert.doesNotMatch(show(dir, 'HEAD', 'memory/one.md'), /Not written/);
+  assert.doesNotMatch(show(dir, 'HEAD', 'memory/broken.md'), /Not written/);
+});
+
 test('a proposal that names memory.md is refused with a reason', () => {
   const dir = project();
   const head = headOf(dir);
   const r = harvest(dir, 'f', [{ destination: 'memory', path: 'memory.md', text: '- [x](memory/x.md) - hand written', source: 's', rationale: 'r' }]);
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /memory\.md/);
+  assert.equal(r.refused.length, 1, JSON.stringify(r));
+  assert.match(r.refused[0].reason, /memory\.md/);
   assert.equal(headOf(dir), head);
 });
 
@@ -346,8 +365,7 @@ test('remove_paths removes the named globs; removing the last cue of a topical i
   assert.deepStrictEqual(memory.parseHeader(show(dir, 'HEAD', 'memory/hooks.md')).header.paths, ['adapters/**']);
   const head = headOf(dir);
   const refused = harvest(dir, 'b', [{ destination: 'memory', path: 'memory/one.md', text: '- x', remove_paths: ['only/**'], source: 's', rationale: 'r' }]);
-  assert.equal(refused.ok, false);
-  assert.match(refused.reason, /last|cue/);
+  assert.match(refused.refused[0].reason, /last cue/);
   assert.equal(headOf(dir), head);
 });
 
@@ -503,9 +521,9 @@ test('a memory proposal for a folder with no tracked memory.md is refused: nothi
   const dir = project();
   const head = headOf(dir);
   const r = harvest(dir, 'f', [{ ...NEW, path: 'docs/memory/parsing.md' }]);
-  assert.equal(r.ok, false, JSON.stringify(r));
-  assert.match(r.reason, /docs\/memory\/parsing\.md/);
-  assert.match(r.reason, /memory\.md/);
+  assert.equal(r.refused.length, 1, JSON.stringify(r));
+  assert.match(r.refused[0].reason, /docs\/memory\/parsing\.md/);
+  assert.match(r.refused[0].reason, /memory\.md/);
   assert.equal(headOf(dir), head);
 });
 
@@ -513,7 +531,7 @@ test('a new topical with an empty keyword and no path is refused', () => {
   const dir = project();
   const head = headOf(dir);
   const r = harvest(dir, 'f', [{ ...NEW, paths: [], keywords: [''] }]);
-  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.equal(r.refused.length, 1, JSON.stringify(r));
   assert.equal(headOf(dir), head);
 });
 

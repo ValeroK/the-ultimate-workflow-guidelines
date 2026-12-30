@@ -1054,8 +1054,8 @@ test('harvest-branch routes a backslash path to a new topical with its header, a
   for (const [i, p] of ['.\\memory.md', './memory.md', 'memory.md'].entries()) {
     write(dir, `idx${i}.json`, JSON.stringify([{ destination: 'memory', path: p, text: 'x' }]));
     const bad = json(cli(dir, 'harvest-branch', '--feature', `idx${i}`, '--from', `idx${i}.json`));
-    assert.equal(bad.ok, false, p);
-    assert.match(bad.reason, /memory\.md/, p);
+    assert.equal(bad.refused.length, 1, p);
+    assert.match(bad.refused[0].reason, /memory\.md/, p);
   }
 });
 

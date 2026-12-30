@@ -422,18 +422,26 @@ test('cost: a whole run (a green card, a review with one fix, a passing full sui
   finish(world, done);
 });
 
+test('end: a refused lesson is named in the report with its reason, and the other lesson is committed', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
+  const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
+  const finished = world.finish({ ...done.result, finish: { ...done.result.finish, proposals: [PROPOSAL, { ...PROPOSAL, path: 'memory.md' }] } });
+  assert.strictEqual(lessonCommits(world).length, 1);
+  assert.match(world.main.read(finished.report).replace(/\\/g, ''), /Not committed: a proposal names memory\.md/);
+});
+
 test('end: a lesson that run-finish could not commit is not recorded as done, and the review still is; the report shows the error', async () => {
   const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [card('a')] }) });
   const done = await world.run(world.start(), h.standardModels({ cards: { a: work('a') }, override: harvesting }));
-  // A proposal that names memory.md: nothing is committed and the whole step fails.
-  const bad = { ...done.result, finish: { ...done.result.finish, proposals: [{ ...PROPOSAL, path: 'memory.md' }] } };
-  const finished = world.finish(bad);
-  assert.match(finished.finish.harvest.reason, /names memory\.md/);
+  // A hook of the project refuses the commit of the lesson.
+  fs.writeFileSync(path.join(world.main.dir, '.git', 'hooks', 'commit-msg'), '#!/bin/sh\n! grep -q "^Lesson-of:" "$1"\n', { mode: 0o755 });
+  const finished = world.finish(done.result);
+  assert.match(finished.finish.harvest.reason, /git did not commit the lesson for AGENTS\.md/);
   const state = JSON.parse(world.main.read('.ultimate-workflow/run/f/run.json'));
   assert.ok(state.reviewedHead, 'the review is recorded');
   assert.ok(!state.harvestedHead, 'the harvest is not');
   assert.strictEqual(lessonCommits(world).length, 0);
-  assert.match(world.main.read(finished.report).replace(/\\/g, ''), /not committed: .*names memory\.md/);
+  assert.match(world.main.read(finished.report).replace(/\\/g, ''), /not committed: .*git did not commit the lesson/);
 });
 
 // ---- run-finish runs once per result ----

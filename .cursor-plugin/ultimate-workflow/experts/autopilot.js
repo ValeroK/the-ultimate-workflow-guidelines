@@ -2241,7 +2241,7 @@ function commitLessons(cwd, { feature, from }) {
   // every other proposal is one commit per file.
   const tracked = git(cwd, ['ls-tree', '-r', '--name-only', 'HEAD']).stdout.split(/\r?\n/).filter(Boolean);
   const made = memoryLib.harvestMemory(tracked, (file) => atHead(file).stdout, wanted, new Date().toISOString().slice(0, 10));
-  if (made.error) return { ok: false, reason: made.error, commits: [], refused };
+  refused.push(...made.refused);
   const steps = made.steps.map((s) => ({ ...s, names: Object.keys(s.files), texts: () => s.files }));
   for (const file of new Set(made.rest.map((p) => p.path))) {
     const list = made.rest.filter((p) => p.path === file);

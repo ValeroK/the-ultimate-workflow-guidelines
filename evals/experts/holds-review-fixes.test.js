@@ -102,6 +102,35 @@ test('a blocking finding of an earlier check of the fixes stays open when a late
   assert.deepStrictEqual(after.open.map((f) => f.what.split(' ')[0]), ['MARK-EARLIER'], JSON.stringify(after));
 });
 
+test('a second check of the fixes reads only what changed since the first, and reads all of it when the first was not complete', async () => {
+  const diffs = {};
+  for (const complete of [true, false]) {
+    const world = setup({ files: { ...FILES, 'related.js': '\n' }, front: { experts: '[quality]', test_related_command: 'node related.js {files}' } });
+    const done = await go(world, {
+      findings: { quality: [finding('src/a.js')] },
+      override: (agent) => {
+        if (agent.who === 'review-fixups' && agent.role.startsWith('quality') && !complete) return null;
+        if (agent.who === 'review-fixups-2' && agent.role === 'quality') diffs[complete] = world.main.read('.ultimate-workflow/review.diff');
+        if (isReviewFix(agent)) {
+          agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
+          return h.built(agent.verify({ targeted: 'node --test test/a.test.js' }), ['src/a.js']);
+        }
+        if (!isFullFix(agent)) return undefined;
+        agent.edit({ 'src/c.js': AGREED });
+        return h.built(agent.verify({ targeted: 'node --test' }), ['src/c.js']);
+      },
+    });
+    assert.ok(done.result.reviewed, done.result.summary);
+    if (complete) assert.match(world.main.git('diff', '--name-only', done.result.fixupReview.range), /src\/a\.js/, 'the report names the range of both checks');
+    const check = world.cli(['check', '--range', `${done.result.base}..${world.main.head()}`]).json;
+    assert.ok(check.reviewed, `the whole branch has its record: ${JSON.stringify(check)}`);
+  }
+  assert.match(diffs.true, /src\/c\.js/);
+  assert.doesNotMatch(diffs.true, /src\/a\.js/, 'the first check read this fix');
+  assert.match(diffs.false, /src\/c\.js/);
+  assert.match(diffs.false, /src\/a\.js/, 'nobody has read this fix yet');
+});
+
 // ---- finding 8: a finding of a general lens can be dismissed -----------------------------------
 
 // ---- finding 5: a title with the word goal -----------------------------------------------------

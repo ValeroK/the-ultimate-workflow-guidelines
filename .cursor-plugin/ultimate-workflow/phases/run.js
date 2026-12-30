@@ -1201,6 +1201,9 @@ let review = { ran: false, reason: stateError ? stateError : waiting.length > 0 
 // fixes reads what came after it.
 const reviewedHead = String(state.head || '')
 let fixupReview = null
+// Where the next check of the fixes starts: the last fix that a complete check read. In a real run (2026-12-30) a second check
+// read 483 changed lines again for about 18 new ones, for 644k tokens. With several repositories each check reads all fixes.
+let checkedTo = reviewedHead
 // A fix of the review or of the full run was committed (the branch then gets one record that holds the review and the check of the fixes); `toCheck`: one of them changed a file that is not a test, or changed a test (rule 12), or was the fix of the full run (rule 25).
 let fixesCommitted = false
 let toCheck = false
@@ -1240,10 +1243,11 @@ const withEarlier = (earlier, latest) => {
   const findings = eachFinding([earlier.findings || [], latest.findings || []])
   const confirmed = new Set(findings.map((f) => `${f.lens}|${f.file}|${f.line}|${f.what}`))
   const unverified = eachFinding([earlier.unverified || [], latest.unverified || []]).filter((f) => !confirmed.has(`${f.lens}|${f.file}|${f.line}|${f.what}`))
-  return { ...latest, findings, unverified, ...(earlier.lane || latest.lane ? { lane: laneOfBoth(earlier.lane || {}, latest.lane || {}) } : {}) }
+  // The first check starts at the reviewed head, so its range holds what every check read.
+  return { ...latest, range: earlier.range || latest.range, findings, unverified, ...(earlier.lane || latest.lane ? { lane: laneOfBoth(earlier.lane || {}, latest.lane || {}) } : {}) }
 }
 
-/** After the fixes, ONE experts-only check of what they changed. Whatever it finds goes in the report: nothing is fixed from it. */
+/** After the fixes, ONE experts-only check of what they changed since the last complete check. Whatever it finds goes in the report: nothing is fixed from it. */
 // `raised`: after fixes of review findings, only the experts who raised them look again. `lenses`: the general lenses
 // whose findings were fixed look again, and no expert does (Run 4: one lens finding, a fixture's line endings, had all
 // five experts re-review its fix for 355k tokens and no finding). With neither, all experts of the review look.
@@ -1255,9 +1259,10 @@ async function checkFixes(raised = [], testsChanged = false, prep, lenses = []) 
   const coreLenses = [...new Set([...lenses, ...(fullFixCommitted ? ['correctness'] : []), ...(testsChanged ? ['test-coverage'] : [])])]
   const who = experts.length === 0 && coreLenses.length > 0 ? { expertsOnly: false, coreLenses } : { expertsOnly: true }
   const latest = reviewedHead
-    ? await reviewAndRecord(`${reviewedHead}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, { ...who, experts }, { prep })
+    ? await reviewAndRecord(`${checkedTo}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, { ...who, experts }, { prep })
     : { ran: false, reason: 'the head the review covered could not be read, so the fixes were not checked' }
   fixupReview = withEarlier(fixupReview, latest)
+  if (REPOS.length === 0 && latest.ran && latest.recorded && latest.failedLenses.length === 0) checkedTo = fixHeads[''] || checkedTo
 }
 
 const mayReview = anyCommitted && !stoppedBecause && !stateError && waiting.length === 0 && !nothingNew

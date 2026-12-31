@@ -1335,6 +1335,7 @@ const PROPOSALS = {
           destination: { type: 'string', enum: ['gotcha', 'memory', 'progress'] },
           path: { type: 'string', description: 'Target file, e.g. CLAUDE.md or memory/gates.md' },
           text: { type: 'string', description: 'The exact text to add, ready to paste' },
+          replaces: { type: 'string', description: 'Only when the lesson corrects or extends text of the file: that text, copied exactly. It must be in the file once; `text` takes its place' },
           source: { type: 'string' },
           rationale: { type: 'string', description: 'Which threshold it met, and why this store not the other' },
           description: { type: 'string', description: 'A new memory topical: one line on what it covers (required for a new file)' },
@@ -1360,7 +1361,7 @@ const PROPOSALS = {
   },
 }
 // What both harvest steps keep.
-const LESSON_KINDS = 'Keep three kinds of lesson and no other: traps (what to beware of), reasons (why something is as it is) and open faults (a known fault that nobody repaired yet). A summary of what was built is not a lesson. Write to progress.md only for an open fault, one line for each.'
+const LESSON_KINDS = 'Keep three kinds of lesson and no other: traps (what to beware of), reasons (why something is as it is) and open faults (a known fault that nobody repaired yet). A summary of what was built is not a lesson. Write to progress.md only for an open fault, one line for each. When a lesson corrects or extends text that the file already holds, copy that text exactly in replaces and give its whole new version in text; without replaces the old text stays.'
 // @@end harvest-proposals
 
 

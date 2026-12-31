@@ -320,6 +320,48 @@ test('a topical with no header gets the text and the report names the cues it di
   assert.doesNotMatch(show(dir, 'HEAD', 'memory/broken.md'), /Not written/);
 });
 
+test('a lesson with replaces takes the place of the old text, once; a lesson whose old text is not there once is refused', () => {
+  // From a real run (2026-12-30): a corrected sentence was added at the end and the stale one stayed.
+  const rules = '# Rules\n\nEvery write is a change set, except `holds` and `offers`; ask first. See $1.\n\n## Gotchas\n\n- Old one.\n- Twice.\n- Twice.\n- Run A, then B.\n';
+  const lesson = (file, text, replaces, destination = 'gotcha') => ({ destination, path: file, text, replaces, source: 's', rationale: 'r' });
+  for (const eol of ['\n', '\r\n']) {
+    const dir = project({ extra: { 'AGENTS.md': rules.replace(/\n/g, eol) } });
+    const list = [
+      lesson('AGENTS.md', 'Every write is a change set, except `holds`, `offers` and `$&`;', 'Every write is a change set, except `holds` and `offers`;'),
+      lesson('AGENTS.md', '- Old one.\n- And more.', '- Old one.'),
+      lesson('AGENTS.md', '- Run A', '- Run A, then B.'),
+      lesson('AGENTS.md', '- Changed.', '- Twice.'),
+      lesson('AGENTS.md', '- Added.', ''),
+      lesson('memory/hooks.md', '- Never.', '- Not there.', 'memory'),
+      lesson('new.md', '- Never.', '- Not there.'),
+    ];
+    const r = harvest(dir, 'f', list);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepStrictEqual(r.refused.map((x) => x.path).sort(), ['AGENTS.md', 'memory/hooks.md', 'new.md']);
+    assert.ok(r.refused.every((x) => /not in the file exactly once/.test(x.reason)), JSON.stringify(r.refused));
+    assert.deepStrictEqual(r.commits.map((c) => c.file), ['AGENTS.md']);
+    const wanted = '# Rules\n\nEvery write is a change set, except `holds`, `offers` and `$&`; ask first. See $1.\n\n## Gotchas\n\n- Old one.\n- And more.\n- Twice.\n- Twice.\n- Run A\n- Added.\n';
+    assert.equal(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'), wanted.replace(/\n/g, eol));
+    const head = headOf(dir);
+    harvest(dir, 'f', list);
+    assert.equal(headOf(dir), head, 'a second harvest of the same lessons changes nothing');
+  }
+});
+
+test('a memory lesson with replaces changes the line of the topical and keeps its header valid', () => {
+  const dir = project();
+  harvest(dir, 'a', [{ destination: 'memory', path: 'memory/hooks.md', text: '- A first reason.', source: 's', rationale: 'r' }]);
+  const r = harvest(dir, 'b', [{ destination: 'memory', path: 'memory/hooks.md', text: '- A better reason.', replaces: '- A first reason.', add_keywords: ['better'], source: 's', rationale: 'r' }]);
+  assert.deepStrictEqual(r.refused, []);
+  const broken = harvest(dir, 'c', [{ destination: 'memory', path: 'memory/hooks.md', text: 'about:', replaces: 'description:', source: 's', rationale: 'r' }]);
+  assert.match(broken.refused[0].reason, /header invalid/);
+  const text = show(dir, 'HEAD', 'memory/hooks.md');
+  assert.match(text, /- A better reason\./);
+  assert.doesNotMatch(text, /A first reason/);
+  assert.ok(memory.parseHeader(text).header.keywords.includes('better'));
+  assert.equal(checks(exportTree(dir, 'HEAD')).status, 0);
+});
+
 test('a proposal that names memory.md is refused with a reason', () => {
   const dir = project();
   const head = headOf(dir);
@@ -422,7 +464,7 @@ test('the proposal schemas of phases/harvest.js and phases/run.js are equal and 
   const b = schemaOf(RUN);
   assert.deepStrictEqual(a, b);
   const props = a.properties.proposals.items.properties;
-  for (const k of ['description', 'paths', 'keywords', 'add_paths', 'add_keywords', 'remove_paths']) assert.ok(props[k], `${k} in the schema`);
+  for (const k of ['description', 'paths', 'keywords', 'add_paths', 'add_keywords', 'remove_paths', 'replaces']) assert.ok(props[k], `${k} in the schema`);
   assert.deepStrictEqual(a.properties.proposals.items.required, ['destination', 'path', 'text', 'source', 'rationale'], 'the header fields are optional in the schema');
 });
 

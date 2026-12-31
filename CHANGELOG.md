@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.10.2] - 2026-12-31
+
+- **A lesson can correct a line.** The harvester names the old text in `replaces`, and the new text takes its place. When the file does not hold the old text exactly once, the lesson is not written and the report says why. Before, each lesson was added: in a real run the old sentence stayed in `AGENTS.md` beside its correction, and a docs test failed.
+
 ## [5.10.1] - 2026-12-30
 
 - **A repeat review reads only what is new.** When the full test run needs a fix after the review fixes were checked, the experts now read what changed since that check, not all the fixes again. When that check was not complete, or the plan has several repositories, they read all the fixes as before. In a real run the second check read 483 changed lines for about 18 new ones and used 644k tokens, 6% of the run.

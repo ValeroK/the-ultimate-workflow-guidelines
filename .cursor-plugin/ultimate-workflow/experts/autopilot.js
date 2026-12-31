@@ -2229,7 +2229,11 @@ function commitLessons(cwd, { feature, from }) {
   // A lesson whose text the last commit holds already is not added again: a retry commits only what is missing.
   const held = (p) => {
     const r = atHead(p.path);
-    return r.status === 0 && `\n${lf(r.stdout)}\n`.includes(`\n${lf(p.text).trim()}\n`);
+    if (r.status !== 0) return false;
+    const [text, wantedText, old] = [r.stdout, p.text, p.replaces || ''].map((t) => lf(t).trim());
+    // The new text can hold the old one, or be a part of it.
+    if (old) return text.includes(wantedText) && (!text.includes(old) || wantedText.includes(old));
+    return `\n${text}\n`.includes(`\n${wantedText}\n`);
   };
   const wanted = [];
   for (const p of proposals) {
@@ -2249,8 +2253,14 @@ function commitLessons(cwd, { feature, from }) {
     const texts = () => {
       const full = path.join(cwd, file);
       let text = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : '';
-      for (const p of list) text = memoryLib.withAddition(text, p.text, p.destination);
-      return { [file]: text };
+      for (const p of [...list]) {
+        const next = memoryLib.withLesson(text, p);
+        if (next === null) {
+          refuse([file], memoryLib.notOnce(file));
+          list.splice(list.indexOf(p), 1);
+        } else text = next;
+      }
+      return list.length > 0 ? { [file]: text } : null;
     };
     steps.push({ subject: `harvest: ${[...new Set(list.map((p) => p.destination || 'note'))].join(', ')} -> ${file}`, names: [file], texts, list });
   }
@@ -2273,6 +2283,7 @@ function commitLessons(cwd, { feature, from }) {
       continue;
     }
     const texts = step.texts();
+    if (!texts) continue;
     const before = step.names.map((f) => [f, fs.existsSync(path.join(cwd, f)) ? fs.readFileSync(path.join(cwd, f)) : null]);
     for (const [file, text] of Object.entries(texts)) {
       fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });

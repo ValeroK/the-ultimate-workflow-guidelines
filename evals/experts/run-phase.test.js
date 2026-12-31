@@ -65,6 +65,7 @@ function responder(o = {}) {
     // PLAN-run-faults.md, card 4: the steps around a fix. These fake runs have no tree, so what changed is what the fake fix says it edited.
     if (role === 'tree-before') return steps({ ...realTreeAnswers().before, runFiles: [], held: [] });
     if (role === 'tree-after') return steps({ ...realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
+    if (role === 'commit-read') return steps({ ok: false, reason: 'no saved answer' });
     if (role === 'tree-hold') return steps({ ...realTreeAnswers().hold, held: [] });
     // One answer for each command of the step: the guard's count, then ok for the rest (card-status, test-snapshot, a targeted run).
     if (role === 'tests-before') return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => (/test-guard/.test(l) ? { ok: true, files: 1 } : { ok: true })));
@@ -646,19 +647,11 @@ test('57: the review and the harvest are recorded apart, so the half that failed
   assert.deepStrictEqual(recordsOf(outC.result), [{ review: true, harvest: false }]);
 });
 
-test('harvest-name 53: a second harvest is told the open uw/harvest/<f>* branches and to drop what they hold', async () => {
-  const open = ['uw/harvest/f', 'uw/harvest/f-2'];
-  const second = responder({ state: { head: 'h3', reviewedHead: 'r1', harvestedHead: 'r1', openHarvests: open } });
+test('harvest-name 53: a resume with only lessons and the plan after the last harvest makes no second lessons step', async () => {
+  const r = responder({ state: { head: 'h3', reviewedHead: 'h1', reviewCurrent: true, harvestedHead: 'h2', harvestCurrent: true } });
   const calls = [];
-  await run(baseArgs([card('1', { committed: true }), card('2')]), async (c) => { calls.push(c); return second(c); });
-  const prompt = calls.find((c) => c.label === 'harvest').prompt;
-  for (const b of open) assert.ok(prompt.includes(b), `${b} is named: ${prompt.slice(0, 400)}`);
-  assert.match(prompt, /drop what they already hold/);
-  // A first harvest has no open branch to read.
-  const first = responder();
-  const firstCalls = [];
-  await run(baseArgs([card('1')]), async (c) => { firstCalls.push(c); return first(c); });
-  assert.doesNotMatch(firstCalls.find((c) => c.label === 'harvest').prompt, /drop what they already hold/);
+  await run(baseArgs([card('1', { committed: true })]), async (c) => { calls.push(c); return r(c); });
+  assert.equal(labelsOf(calls).filter((l) => l === 'harvest').length, 0);
 });
 
 test('58: a fix of this run\'s review is harvested, though the harvest covered the head read before it', async () => {
@@ -807,7 +800,7 @@ test('one review: the review is recorded with run.json, and the result and the r
   const base = responder({ reviewFindings: [{ file: 'src/1/y.js', line: 1, what: 'style', howItFails: 'n/a', confidence: 'low' }] });
   const { result } = await run(baseArgs([card('1')]), async (c) => { calls.push(c); return base(c); });
   // The head of the record is the one run-finish writes: the result holds a mark for it.
-  assert.deepStrictEqual(result.finish.record, { review: true, open: 1 }, 'one low finding is open');
+  assert.deepStrictEqual(result.finish.record, { review: true, open: 1, heads: { '': 'head1' } }, 'one low finding is open');
   assert.deepStrictEqual(result.reviewed, { head: '@@HEAD@@', open: 1, ranges: ['abc1234..head1'] });
   assert.equal(result.reviewedText, 'Reviewed by the experts at @@HEAD@@: 1 finding open');
   assert.match(result.summary, /Reviewed by the experts at @@HEAD@@: 1 finding open/);

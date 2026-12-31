@@ -12,6 +12,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { loadWorkflow } = require('../security-expert/lib/run-workflow.js');
 const tmpDirs = require('./lib/tmp-dirs.js');
+const h = require('./lib/run-harness.js');
 
 const PLUGIN = path.join(__dirname, '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const EXPERTS = path.join(PLUGIN, 'experts', 'experts.js');
@@ -107,6 +108,108 @@ test('plan: areas as a list or a comma-separated string both add a reader per ar
     const labels = calls.map((c) => c.label);
     assert.ok(labels.some((l) => /Sidebar\.tsx/.test(l)) && labels.some((l) => /globals\.css/.test(l)), `${JSON.stringify(areas)} -> ${labels.join(',')}`);
   }
+});
+
+// PLAN-a-smaller-plugin-with-fewer-stops, card folders (N3): the run files of a feature are in its own folder.
+
+/** A committed and confirmed plan of one card, with a test command and no command for related tests. */
+const runWorld = () => h.createWorld({
+  files: { 'suite.js': '', 'src/a.js': 'module.exports = 1;\n' },
+  plan: h.planText({ front: { test_command: 'node suite.js' }, cards: [{ name: 'a', paths: ['src/a.js'] }] }),
+});
+const runFile = (world, ...names) => path.join(world.main.dir, '.ultimate-workflow', 'run', ...names);
+const noneDirectlyInRun = (world, when) => {
+  for (const name of ['run.args.json', 'run.js', 'run.result.json']) assert.ok(!fs.existsSync(runFile(world, name)), `${when}: ${name} is directly in .ultimate-workflow/run/`);
+};
+const resultFile = (world, result) => {
+  const file = path.join(world.root, 'output.json');
+  fs.writeFileSync(file, JSON.stringify({ result }));
+  return file;
+};
+
+test('the staged script, the arguments and the result go to the folder of the feature', async () => {
+  // `script` alone, with arguments that name the feature.
+  const alone = runWorld();
+  const args = path.join(alone.root, 'args.json');
+  fs.writeFileSync(args, JSON.stringify({ plan: alone.planFile, feature: 'f' }));
+  const staged = alone.cli(['script', '--phase', 'run', '--args-file', args]);
+  assert.equal(staged.status, 0, staged.stderr);
+  assert.equal(staged.json.scriptPath, runFile(alone, 'f', 'run.js'));
+  noneDirectlyInRun(alone, 'script');
+
+  const world = runWorld();
+  const started = world.start();
+  assert.equal(started.scriptPath, runFile(world, 'f', 'run.js'));
+  assert.equal(JSON.parse(fs.readFileSync(runFile(world, 'f', 'run.args.json'), 'utf8')).feature, 'f');
+  noneDirectlyInRun(world, 'run-start');
+
+  const done = await world.run(started, h.standardModels({
+    cards: { a: { tests: { 'test/a.test.js': "require('node:test')('a', () => require('node:assert').strictEqual(require('../src/a.js'), 2));\n" }, code: { 'src/a.js': 'module.exports = 2;\n' } } },
+    findings: { correctness: [{ file: 'src/a.js', line: 1, what: 'a fault in src/a.js', howItFails: 'it gives the wrong value', confidence: 'high', severity: 'high' }] },
+    fix: { 'src/a.js': 'module.exports = 2; // fixed\n' },
+  }));
+  assert.equal(done.result.ok, true, JSON.stringify(done.result));
+
+  // The build round and the review fix each ask for a targeted file, and each names it in the folder of the feature.
+  const targetedIn = (prompt) => prompt.replace(/\\/g, '/').match(/[^\s`"']*targeted[\w-]*\.txt/g) || [];
+  for (const label of [/^attempt-|:attempt-/, /^review-fix:/]) {
+    assert.ok(done.calls.some((c) => label.test(c.label) && targetedIn(c.prompt).length > 0), `no prompt of ${label} asks for a targeted file: ${done.labels().join(', ')}`);
+  }
+  for (const call of done.calls) {
+    for (const named of targetedIn(call.prompt)) assert.ok(named.includes('.ultimate-workflow/run/f/'), `the prompt of ${call.label} names ${named}`);
+  }
+
+  const output = resultFile(world, done.result);
+  const finish = world.cli(['run-finish', '--output', output, '--plan', world.planFile]);
+  assert.ok(finish.json && finish.json.ok === true, finish.stdout + finish.stderr);
+  assert.equal(fs.readFileSync(runFile(world, 'f', 'run.result.json'), 'utf8'), fs.readFileSync(output, 'utf8'));
+  noneDirectlyInRun(world, 'run-finish');
+});
+
+/** Every file and link under `dir` with its content, but for git's own folder and `.ultimate-workflow/run/`. */
+function filesOutsideRun(dir, at = '', out = {}) {
+  for (const entry of fs.readdirSync(path.join(dir, at), { withFileTypes: true })) {
+    const rel = at ? `${at}/${entry.name}` : entry.name;
+    if (entry.name === '.git' || rel === '.ultimate-workflow/run') continue;
+    if (entry.isDirectory()) filesOutsideRun(dir, rel, out);
+    else out[rel] = entry.isSymbolicLink() ? `link ${fs.readlinkSync(path.join(dir, rel))}` : fs.readFileSync(path.join(dir, rel), 'utf8');
+  }
+  return out;
+}
+
+/** `script`, `run-start` and `run-finish` with this feature: each is refused with a reason that matches, and writes nothing outside. */
+function refusesFeature(world, feature, reason, after = () => {}) {
+  const args = path.join(world.root, 'args.json');
+  fs.writeFileSync(args, JSON.stringify({ plan: world.planFile, feature }));
+  const output = resultFile(world, { ok: false, feature, error: 'stopped for the test' });
+  const top = fs.readdirSync(world.root).sort();
+  const before = filesOutsideRun(world.main.dir);
+  for (const argv of [
+    ['script', '--phase', 'run', '--args-file', args],
+    ['run-start', '--plan', world.planFile, '--feature', feature],
+    ['run-finish', '--output', output],
+  ]) {
+    const label = `${argv[0]} with the feature ${feature}`;
+    const r = world.cli(argv);
+    assert.notEqual(r.status, 0, `${label} is not refused:\n${r.stdout}${r.stderr}`);
+    assert.match(`${r.stdout}${r.stderr}`, reason, label);
+    assert.deepEqual(filesOutsideRun(world.main.dir), before, `${label}: a file outside .ultimate-workflow/run/ changed`);
+    assert.deepEqual(fs.readdirSync(world.root).sort(), top, `${label}: something was made beside the repository`);
+    after(label);
+  }
+}
+
+test('a feature or path that leaves the run folder is refused', () => {
+  const world = runWorld();
+  for (const feature of ['..', 'a/../../x', path.join(world.root, 'absolute')]) refusesFeature(world, feature, /feature/i);
+
+  // The folder of the feature is a link to another place.
+  const linked = runWorld();
+  const elsewhere = path.join(linked.root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.mkdirSync(runFile(linked), { recursive: true });
+  fs.symlinkSync(elsewhere, runFile(linked, 'f'), 'junction');
+  refusesFeature(linked, 'f', /\blink\b/i, (label) => assert.deepEqual(fs.readdirSync(elsewhere), [], `${label}: a file was written through the link`));
 });
 
 // PLAN-flow-fixes items 1 and 3 (2026-10-29).

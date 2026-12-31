@@ -235,3 +235,40 @@ test('a review lane of a run that echoes another marker than the saved diff hold
   assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
   assert.deepStrictEqual(done.result.review.failedLenses, ['correctness'], JSON.stringify(done.result.review));
 });
+
+test('a reviewer of a run that ends without its answer is asked one more time', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [CARD] }) });
+  const done = await world.run(world.start(), h.standardModels({
+    cards: { a: WORK },
+    override: (agent) => {
+      if (agent.label === 'review:correctness') throw h.HOST_NO_ANSWER;
+      return undefined;
+    },
+  }));
+  assert.ok(done.labels().includes('review:correctness:retry'), done.labels().join(' '));
+  assert.deepStrictEqual(done.result.review.failedLenses, [], JSON.stringify(done.result.review));
+});
+
+test('a review fix whose commit answer is lost is committed and checked', async () => {
+  const world = h.createWorld({ files: FILES, plan: h.planText({ front: FRONT, cards: [CARD] }) });
+  const finding = { file: 'src/a.js', line: 1, what: 'the value is wrong', howItFails: 'it returns 2', confidence: 'high', severity: 'medium', category: 'bug', evidence: ['src/a.js:1'], fix: 'a comment' };
+  const done = await world.run(world.start(), h.standardModels({
+    cards: { a: WORK },
+    findings: { correctness: [finding] },
+    override: (agent) => {
+      if (!/^review-fix(:|$)/.test(agent.label) || !agent.prompt.includes(finding.what) || !agent.verify) return undefined;
+      agent.edit({ 'src/a.js': `${source(2)}// fixed\n` });
+      return h.built(agent.verify(), ['src/a.js']);
+    },
+  }), {
+    relay(step, outputs) {
+      if (step.label === 'review-fix:commit') throw h.HOST_NO_ANSWER;
+      return outputs;
+    },
+  });
+  const labels = done.labels().join(' ');
+  assert.ok(done.labels().includes('review-fix:commit'), labels);
+  assert.strictEqual(done.result.stopped, undefined, done.result.summary);
+  assert.match(world.main.show('HEAD', 'src/a.js'), /fixed/);
+  assert.match(labels, /review-fixups/, 'the fix is checked');
+});

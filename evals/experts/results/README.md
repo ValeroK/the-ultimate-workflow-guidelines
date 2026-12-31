@@ -350,3 +350,17 @@ Per case (A0 / A3 runs of 3): three found by both in every run; one missed by bo
 - **The expert does not find more:** the same 4 cases by majority. Its small run-level gains are matched by a case it lost.
 - **It costs precision:** 3 false-positive runs on real commits that no fix touched, against none, and it reports more findings per run with less evidence. The gate fails on both recall and false positives.
 - **What this says about the expert:** on real code its rules add noise rather than catches. The next step is to read the three false positives and the two cases only it found, to see which rules or skills fired, before changing anything; and to mine a larger set, since 8 cases cannot show a gain of one or two.
+
+## Replay: the overlapping reviewers merged into quality and developer (2026-12-29)
+
+5 past reviews of a private project, two tries each, on Sonnet, with the text of the merged reviewers improved once. A model judged whether a new finding names the same defect as an old confirmed one of high confidence. The old reviewers were not run again, so some of the gap can be chance.
+
+| Old reviewer | Findings | Found, first text | Found, improved text |
+|---|---|---|---|
+| test-coverage | 13 | 7 | 5 |
+| simplicity | 3 | 3 | 2 |
+| surgical-scope | 2 | 0 | 0 |
+| softarch | 1 | 0 | 0 |
+| All | 19 | 10 | 7 |
+
+Each old reviewer has a finding that the merged ones missed, so all of them stay.

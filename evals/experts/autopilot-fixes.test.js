@@ -73,11 +73,9 @@ test('bug 1: a run row carries its cards and every card\'s expert findings and t
     cards: [{ card: '1', status: 'committed', build: { rounds: 2 } }, { card: '2', status: 'parked', reason: 'not green: red' }],
     expertLanes: [{ card: '1', lane: { selected: ['quality'], ran: ['quality'], findings: [{ expert: 'quality', file: 't/a.test.js', line: 3, what: 'the assertion can never fail', confidence: 'medium', status: 'unverified' }] } }],
     review: { findings: [{ lens: 'test-coverage', file: 'src/x.js', line: 1, what: 'no test covers the empty input', confidence: 'medium' }] },
-    harvest: { branch: 'uw/harvest/f' },
   };
   const e = L.addRun(dir, 'run', { runId: 'wf_run', tokens: 99 }, run);
   assert.deepStrictEqual(e.run.cards, [{ card: '1', status: 'committed', rounds: 2 }, { card: '2', status: 'parked', reason: 'not green: red' }]);
-  assert.equal(e.run.harvest, 'uw/harvest/f');
   assert.deepStrictEqual(e.experts.ran, ['quality']);
   assert.deepStrictEqual(catches(dir).map((c) => [c.by, c.card || null]), [['expert:quality', '1'], ['lens:test-coverage', null]]);
 });
@@ -380,7 +378,8 @@ test('settle-first 51: run-state reads the HEAD and what run.json recorded; a ru
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.ok(r.head.length >= 12 && headOf(g).startsWith(r.head), r.head);
   assert.equal(r.reviewedHead, '');
-  assert.equal(r.harvestBranch, '');
+  assert.equal(r.harvestedHead, '');
+  assert.equal(r.harvestCurrent, false);
   assert.equal(readRunFile(g).base, 'abc123456789', 'reading changes nothing');
   assert.equal(readRunFile(g).reviewedHead, undefined);
 });
@@ -402,17 +401,32 @@ test('settle-first 52: --record stores the HEAD the review covered next to base,
   assert.equal(after.reviewedHead, file.reviewedHead);
 });
 
-test('settle-first 53: --harvest-branch is recorded, and a later --record without it keeps it', () => {
+test('settle-first 53: a lesson commit after the record leaves the review and the harvest current; a code commit does not', () => {
   const g = gateRepo();
   writeRunFile(g);
-  runState(g, '--record', '--harvest-branch', 'uw/harvest/f');
-  assert.equal(runState(g).harvestBranch, 'uw/harvest/f');
-  commitLater(g);
   runState(g, '--record');
-  const r = runState(g);
-  assert.equal(r.harvestBranch, 'uw/harvest/f');
-  assert.equal(r.head, r.reviewedHead, 'the recorded head moved to the new HEAD');
+  g.put('AGENTS.md', '- a lesson\n');
+  git(g.dir, 'add', 'AGENTS.md');
+  git(g.dir, 'commit', '-q', '-m', 'harvest: gotcha -> AGENTS.md\n\nLesson-of: f');
+  const lesson = runState(g);
+  assert.notEqual(lesson.head, lesson.reviewedHead);
+  assert.deepStrictEqual([lesson.reviewCurrent, lesson.harvestCurrent], [true, true]);
+  commitLater(g);
+  const code = runState(g);
+  assert.deepStrictEqual([code.reviewCurrent, code.harvestCurrent], [false, false]);
   assert.equal(readRunFile(g).base, 'abc123456789');
+});
+
+test('a commit with the lesson line is work when it changes code or the text of an agent, a command or a skill', () => {
+  for (const file of ['src/late.js', 'commands/build.md', '.claude/agents/x.md', 'docs/SKILL.md']) {
+    const g = gateRepo();
+    writeRunFile(g);
+    runState(g, '--record');
+    g.put(file, 'changed\n');
+    git(g.dir, 'add', file);
+    git(g.dir, 'commit', '-q', '-m', 'docs\n\nLesson-of: f');
+    assert.equal(runState(g).reviewCurrent, false, file);
+  }
 });
 
 test('settle-first 54:run-state without a feature is refused with one JSON line', () => {
@@ -432,11 +446,10 @@ test('settle-first 56: --record --review and --record --harvest move one head ea
   assert.equal(rev.harvestedHead, '', 'the harvest is not on record');
   assert.equal(readRunFile(g).harvestedHead, undefined);
   commitLater(g);
-  const har = runState(g, '--record', '--harvest', '--harvest-branch', 'uw/harvest/f');
+  const har = runState(g, '--record', '--harvest');
   assert.ok(headOf(g).startsWith(har.harvestedHead) && har.harvestedHead.length >= 12, JSON.stringify(har));
   assert.ok(first.startsWith(har.reviewedHead), 'the review head stays where the review left it');
   assert.notEqual(har.reviewedHead, har.harvestedHead);
-  assert.equal(har.harvestBranch, 'uw/harvest/f');
   g.put('src/a/a.js', 'module.exports = 2;\n');
   git(g.dir, 'commit', '-q', '-am', 'later still');
   const both = runState(g, '--record');
@@ -454,28 +467,22 @@ const harvest = (g, proposals = [{ destination: 'gotcha', path: 'AGENTS.md', tex
   assert.ok(r.stdout.trim(), `harvest-branch printed no JSON line; stderr: ${r.stderr}`);
   return lastJson(r);
 };
-const branchesOf = (g) => git(g.dir, 'branch', '--list', 'uw/harvest/*', '--format=%(refname:short)').split(/\r?\n/).filter(Boolean).sort();
-
-test('harvest-name 53b: run-state lists the open harvest branches of this feature only', () => {
+test('harvest-name 53b: run-state names no old lesson branch', () => {
   const g = gateRepo();
   writeRunFile(g);
-  assert.deepStrictEqual(runState(g).openHarvests, []);
-  for (const b of ['uw/harvest/f', 'uw/harvest/f-2', 'uw/harvest/fother', 'uw/harvest/g']) git(g.dir, 'branch', b);
-  assert.deepStrictEqual(runState(g).openHarvests, ['uw/harvest/f', 'uw/harvest/f-2']);
+  for (const b of ['uw/harvest/f', 'uw/harvest/f-2']) git(g.dir, 'branch', b);
+  assert.doesNotMatch(JSON.stringify(runState(g)), /uw\/harvest|openHarvests/);
 });
 
-test('harvest-name 54: the memory.md merge-conflict note is still given on the one harvest branch of a feature', () => {
+test('harvest-name 54: the memory.md merge-conflict note is still given on the lesson commit', () => {
   const g = gateRepo();
   g.put('memory.md', '# Memory\n');
   git(g.dir, 'add', '-A');
   git(g.dir, 'commit', '-q', '-m', 'memory');
   const topical = (name) => [{ destination: 'memory', path: `memory/${name}.md`, text: `# ${name}\n\nHow it works.`, description: `How ${name} works.`, paths: [`lib/${name}.js`], keywords: [name], source: 'card 1', rationale: 'r' }];
-  for (const [name, branch] of [['parsing', 'uw/harvest/f']]) {
-    const r = harvest(g, topical(name));
-    assert.equal(r.ok, true, JSON.stringify(r));
-    assert.equal(r.branch, branch);
-    assert.match(git(g.dir, 'log', '-1', '--format=%B', branch), /conflicts in memory\.md, take either side/, branch);
-  }
+  const r = harvest(g, topical('parsing'));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.match(git(g.dir, 'log', '-1', '--format=%B'), /conflicts in memory\.md, take either side/);
 });
 
 // --- reasons (PLAN-run-fixes.md, card reasons, tests 55 to 57 and 59) ------------------------------
@@ -680,16 +687,10 @@ test('gate-card 17b: an accepted: line written by the plan\'s own writer is read
   assert.equal(expertsLib.confirmHash(text), before, 'the confirmed hash is unchanged');
 });
 
-test('the report lists every open harvest branch of the feature, and none of another feature', () => {
+test('the report lists no old lesson branch', () => {
   const g = gateRepo();
-  assert.doesNotMatch(reportFor(g, [done('A')]), /Open harvest branches/, 'no branch, no line');
-  for (const b of ['uw/harvest/f', 'uw/harvest/f-2', 'uw/harvest/fother', 'uw/harvest/g']) git(g.dir, 'branch', b);
-  const report = reportFor(g, [done('A')]);
-  const line = report.split(/\r?\n/).find((l) => l.startsWith('Open harvest branches'));
-  assert.ok(line, report);
-  assert.ok(line.includes('`uw/harvest/f`') && line.includes('`uw/harvest/f-2`'), line);
-  assert.ok(!line.includes('fother') && !line.includes('uw/harvest/g'), line);
-  assert.match(line, /merge or delete each/i);
+  for (const b of ['uw/harvest/f', 'uw/harvest/f-2']) git(g.dir, 'branch', b);
+  assert.doesNotMatch(reportFor(g, [done('A')]), /uw\/harvest|Open harvest branches/);
 });
 
 // ---- the run reviews once: run.json records `reviewed`, and the report says it plainly ----

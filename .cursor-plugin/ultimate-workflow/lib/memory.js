@@ -376,32 +376,39 @@ function setHeader(text, header) {
 const union = (a, b = []) => [...new Set([...a, ...b])];
 
 // The memory proposals of one harvest applied to the topicals of one memory root (paths relative to
-// it): { memoryMd, topicals } with the index regenerated, or { error } and nothing written.
+// it): { memoryMd, topicals, refused, uncued } with the index regenerated. A proposal that cannot be applied is refused with its
+// reason, and the others are applied: in a real run (2026-12-30) one of them kept all seven lessons out of the branch.
 function applyMemory(memoryMd, topicals, proposals, today) {
   const out = { ...topicals };
+  const refused = [];
+  const uncued = [];
+  const refuse = (p, reason) => refused.push({ p, reason });
   for (const p of proposals) {
     const current = out[p.path];
     if (current === undefined) {
       const paths = p.paths || [];
       const keywords = p.keywords || [];
-      if (!p.description) return { error: `${p.path} is a new topical and needs a description` };
-      if (!paths.length && !keywords.length) return { error: `${p.path} is a new topical and needs paths or keywords` };
-      out[p.path] = `${[...headerLines({ description: p.description, paths, keywords, updated: today }), '', String(p.text).trim()].join('\n')}\n`;
-      const { errors } = parseHeader(out[p.path]);
-      if (errors.length) return { error: `${p.path}: the header would be invalid: ${errors[0].reason}` };
+      if (!p.description) { refuse(p, `${p.path} is a new topical and needs a description`); continue; }
+      if (!paths.length && !keywords.length) { refuse(p, `${p.path} is a new topical and needs paths or keywords`); continue; }
+      const made = `${[...headerLines({ description: p.description, paths, keywords, updated: today }), '', String(p.text).trim()].join('\n')}\n`;
+      const { errors } = parseHeader(made);
+      if (errors.length) refuse(p, `${p.path}: the header would be invalid: ${errors[0].reason}`);
+      else out[p.path] = made;
       continue;
     }
-    const { header } = parseHeader(current);
+    const { header, errors } = parseHeader(current);
+    if (errors.length) { refuse(p, `${p.path}: its header is invalid: ${errors[0].reason}`); continue; }
     let text = current;
+    // A topical with no header has its cue in memory.md, written by hand: its text is added and the cue stays as it is.
     if (header) {
       const paths = union(header.paths.filter((g) => !(p.remove_paths || []).includes(g)), p.add_paths);
       const keywords = union(header.keywords, p.add_keywords);
-      if (!paths.length && !keywords.length) return { error: `${p.path}: removing those paths would leave the topical with no cue (the last cue cannot be removed)` };
+      if (!paths.length && !keywords.length) { refuse(p, `${p.path}: removing those paths would leave the topical with no cue (the last cue cannot be removed)`); continue; }
       text = setHeader(current, { ...header, paths, keywords, updated: today });
-    } else if ([p.add_paths, p.add_keywords, p.remove_paths].some((l) => l && l.length)) return { error: `${p.path} has no valid header, so its cues cannot be changed` };
+    } else if ([p.add_paths, p.add_keywords, p.remove_paths].some((l) => l && l.length)) uncued.push(p.path);
     out[p.path] = withAddition(text, p.text, 'memory');
   }
-  return { memoryMd: renderIndex(memoryMd, out), topicals: out };
+  return { memoryMd: renderIndex(memoryMd, out), topicals: out, refused, uncued };
 }
 
 const MEMORY_MD = /(^|\/)memory\.md$/i;
@@ -411,26 +418,30 @@ const filesOf = (state, root) => ({ [`${root}memory.md`]: state.memoryMd, ...Obj
 const changes = (before, after) => Object.fromEntries(Object.entries(after).filter(([k, v]) => v !== before[k]));
 
 /**
- * What a harvest does to memory, from the tracked files and a reader of their text: { error } (a
- * refusal, nothing to commit) or { steps, rest }. A step is a commit, { subject, files, list }: first
+ * What a harvest does to memory, from the tracked files and a reader of their text:
+ * { steps, refused, rest }. A step is a commit, { subject, files, list }: first
  * the migration of a project not yet on headers (only when it changes something), then one commit
  * for every memory proposal with the regenerated memory.md. `rest` is the proposals left for the
  * caller. A memory root is a folder that holds a memory.md: the project root, or the one a memory
  * proposal's path sits under.
  */
 function harvestMemory(tracked, show, proposals, today) {
-  if (proposals.some((p) => MEMORY_MD.test(p.path))) return { error: 'a proposal names memory.md: the index is generated from the topical headers, so a harvest never writes it' };
+  const refused = [];
   const memory = proposals.filter((p) => p.destination === 'memory' && TOPICAL.test(p.path));
   // In a project that keeps a memory.md elsewhere, a topical outside that folder would be a plain file with
   // no header and no index line, so no card would ever load it. A project with no memory.md at all has no
   // index to miss, and its proposals are plain additions as before.
   const indexed = tracked.some((f) => MEMORY_MD.test(f));
-  const orphan = indexed && memory.find((p) => !tracked.includes(`${rootOf(p)}memory.md`));
-  if (orphan) return { error: `${orphan.path}: no memory.md is tracked in ${rootOf(orphan) || 'the project root'}, so nothing would index this topical; name it under the folder that holds memory.md` };
+  const orphan = (p) => indexed && memory.includes(p) && !tracked.includes(`${rootOf(p)}memory.md`);
+  for (const p of proposals) {
+    if (MEMORY_MD.test(p.path)) refused.push({ path: p.path, reason: 'a proposal names memory.md: the index is generated from the topical headers, so a harvest never writes it' });
+    else if (orphan(p)) refused.push({ path: p.path, reason: `${p.path}: no memory.md is tracked in ${rootOf(p) || 'the project root'}, so nothing would index this topical; name it under the folder that holds memory.md` });
+  }
   const roots = union([''], memory.map(rootOf)).filter((r) => tracked.includes(`${r}memory.md`));
   const migration = {};
   const written = {};
   const handled = [];
+  const applied = [];
   for (const root of roots) {
     const topicals = {};
     for (const f of tracked) if (f.startsWith(root) && /^memory\/[^/]+\.md$/.test(f.slice(root.length))) topicals[f.slice(root.length)] = show(f);
@@ -440,14 +451,17 @@ function harvestMemory(tracked, show, proposals, today) {
     const mine = memory.filter((p) => rootOf(p) === root);
     if (!mine.length) continue;
     const done = applyMemory(migrated.memoryMd, migrated.topicals, mine.map((p) => ({ ...p, path: p.path.slice(root.length) })), today);
-    if (done.error) return { error: done.error };
+    const bad = done.refused.map(({ p }) => p.path + p.text);
+    refused.push(...done.uncued.map((file) => ({ path: root + file, reason: `the paths and keywords for ${root}${file}: the file has no header, so they are not added, and a card finds it only through a line in memory.md` })));
+    refused.push(...done.refused.map(({ p, reason }) => ({ path: root + p.path, reason })));
     Object.assign(written, changes(filesOf(migrated, root), filesOf(done, root)));
     handled.push(...mine);
+    applied.push(...mine.filter((p) => !bad.includes(p.path.slice(root.length) + p.text)));
   }
   const steps = [];
   if (Object.keys(migration).length) steps.push({ subject: 'harvest: migrate memory to headers', files: migration, list: [] });
-  if (Object.keys(written).length) steps.push({ subject: `harvest: memory -> ${Object.keys(written).join(', ')}`, files: written, list: handled });
-  return { steps, rest: proposals.filter((p) => !handled.includes(p)) };
+  if (Object.keys(written).length) steps.push({ subject: `harvest: memory -> ${Object.keys(written).join(', ')}`, files: written, list: applied });
+  return { steps, refused, rest: proposals.filter((p) => !handled.includes(p) && !MEMORY_MD.test(p.path) && !orphan(p)) };
 }
 
 // ---- the commit check ----------------------------------------------------------------------------

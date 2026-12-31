@@ -16,6 +16,8 @@ Branch `uw/run/f` from <hash>. 1 NEED YOUR DECISION, 2 committed, 1 parked, 1 bl
 
 Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens is what the card's own agents used (its fix round included), without cache reads where the host reports them apart. The run's total tokens are unknown: the Workflow result gave none.
 
+Parks per commit: 2 parks, 2 commits (1).
+
 ## Needs you
 
 - c (parked): not green: Verification failed 1 times. Stopping. What is wrong: not diagnosed Failure signature: unknown What changed between attempts: round 1: the implementer returned nothing Options worth weighing: 1. Apply the suggested fix directly: none offered 2. Revisit the test -- it may be asserting the wrong thing. 3. Revisit the plan -- the approach may be wrong, not the code. Pick one. Do not start another attempt without a decision.
@@ -78,7 +80,7 @@ Parked cards resume with `/ultimate-workflow:feature --resume <card>`. Nothing w
 
 # Run report: f
 
-Branch `uw/run/f` from <hash>. 2 committed, 0 parked, 0 blocked. Reviewed by the experts at <hash>: 0 findings open. Full suite: passed. Review: 1 confirmed. Harvest: 1 proposals on uw/harvest/f.
+Branch `uw/run/f` from <hash>. 2 committed, 0 parked, 0 blocked. Reviewed by the experts at <hash>: 0 findings open. Full suite: passed. Review: 1 confirmed. Harvest: 1 proposals.
 
 **Reviewed by the experts at <hash>: 0 findings open.** Before merging: `node "<plugin>/experts/experts.js" check --range <hash>..<hash>`.
 
@@ -88,6 +90,8 @@ Branch `uw/run/f` from <hash>. 2 committed, 0 parked, 0 blocked. Reviewed by the
 | b | card b | committed | <hash> | 42 | unknown | unknown | 1 round(s) |
 
 Pack (est.) is the estimated size of the card's context pack, in tokens. Tokens is what the card's own agents used (its fix round included), without cache reads where the host reports them apart. The run's total tokens are unknown: the Workflow result gave none.
+
+Parks per commit: 0 parks, 2 commits (0).
 
 ## Notes, warnings and flags
 
@@ -134,9 +138,8 @@ The experts check of the fix-up cards (<hash>..HEAD): 0 confirmed, left open and
 
 ## Harvest
 
-1 proposal(s) on `uw/harvest/f`, one commit per file: AGENTS.md (<hash>). Merge it to keep them, or delete it.
-
-Open harvest branches of this feature: `uw/harvest/f`. Merge or delete each.
+1 proposal(s). One commit for each file on the run branch. To drop one: `git revert <commit>`.
+- <hash> AGENTS.md: - Beware: src files export one number.
 
 Nothing was pushed.
 

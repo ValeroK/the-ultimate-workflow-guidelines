@@ -26,6 +26,10 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { stripMeta, readScript } = require('../../security-expert/lib/run-workflow.js');
 
+// What the host throws for an agent that ends without its answer, for example at its maxTurns (a real run, 2026-12-29).
+// A fake model role throws it; it is no fault of the harness.
+const HOST_NO_ANSWER = new Error('agent({schema}): subagent completed without calling StructuredOutput (after in-conversation nudge)');
+
 const PLUGIN = path.join(__dirname, '..', '..', '..', '.cursor-plugin', 'ultimate-workflow');
 const CLI = path.join(PLUGIN, 'experts', 'experts.js');
 const VERIFY = path.join(PLUGIN, 'hooks', 'verify.js');
@@ -376,7 +380,7 @@ async function runSource(world, source, models, { args = {}, before, relay, maxC
     try {
       return await answer(prompt, opts);
     } catch (err) {
-      faults.push(err);
+      if (err !== HOST_NO_ANSWER) faults.push(err);
       throw err;
     }
   };
@@ -466,7 +470,10 @@ function modelAgent(world, call, commands) {
       const named = /then run `([^`]*--targeted-file [^`]*)`/.exec(call.prompt);
       if (named) {
         assert.ok(targeted, `the agent "${label}" is asked for a targeted run, so the test gives the command`);
-        world.main.write('.ultimate-workflow/run/targeted.txt', `${targeted}\n`);
+        // Into the file that the command of the prompt names, as an agent does.
+        const file = path.resolve(world.main.dir, /--targeted-file "?([^\s"]+)/.exec(named[1])[1]);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${targeted}\n`);
         return agent.sh(named[1]);
       }
       const plain = /After each change run `([^`]+)`/.exec(call.prompt);
@@ -594,4 +601,4 @@ function failedRun(world, output, { sh = world.sh } = {}) {
   return r;
 }
 
-module.exports = { echoedMarker, failedRun, realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };
+module.exports = { HOST_NO_ANSWER, echoedMarker, failedRun, realTreeAnswers, PLUGIN, CLI, VERIFY, fwd, environment, createWorld, planText, parseStep, runSource, standardModels, built };

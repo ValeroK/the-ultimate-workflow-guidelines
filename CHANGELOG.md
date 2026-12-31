@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.10.1] - 2026-12-30
+
+- **A repeat review reads only what is new.** When the full test run needs a fix after the review fixes were checked, the experts now read what changed since that check, not all the fixes again. When that check was not complete, or the plan has several repositories, they read all the fixes as before. In a real run the second check read 483 changed lines for about 18 new ones and used 644k tokens, 6% of the run.
+
+## [5.10.0] - 2026-12-29
+
+Fewer false stops of the unattended run, from its real runs of December 2026.
+
+- **A lost answer does not stop finished work.** `card-close` and `park` save their answer, and the run reads it or asks one more time. `card-close` on a card that the run branch already holds returns that commit. An agent that ends without its answer, for example at its turn limit, parks its card and the run goes on, and a reviewer is asked one more time; before, it ended the run.
+- **A review fix that needs a decision waits on its own.** It goes to a branch `uw/held/<feature>-<n>`, and the other fixes go on. The report names the finding, the decision and the branch, and the run is not ready while a blocking finding is open.
+- **Plans do not overwrite each other.** The run files of a plan are in `.ultimate-workflow/run/<feature>/`, and each new run folder is directly under `.claude/worktrees/` of the main checkout.
+- **Cards close with the right information.** On a resume the card reads the user's answer first, and a stop for a person that the user handled is not given to it again. A card with passing tests and no changed file closes as done. The report shows parks for each commit.
+- **Fewer parks for reasons outside the work.** Known old failures do not fail a related run, a missing cited document is a note, a test run can be longer than 10 minutes (host setting `BASH_MAX_TIMEOUT_MS`), and an agent can start and stop the app with the commands that the plan names. One related command with runners of two languages runs both.
+- **Lessons are in the same pull request.** They are the last commits of the run branch, one for each file, and only traps, reasons and open faults are kept. No `uw/harvest/` branch is made. A lesson never changes the text of an agent, a command or a skill. A lesson that cannot be written does not keep the others out. Work that is committed between the review and `run-finish` is reported as not reviewed.
+
+- **An old failure hides no other tests.** With `first && second`, one accepted old failure in the first suite passed the run although the second suite never started, in 5.9.0 also for a full run. Now such a run does not pass, and run start says how to write the command. Code sees only `&&` and `|| exit` in the text of the command: a suite that is skipped inside `make test` or `npm test`, or by an earlier `&&` of a longer command, is still not seen.
+- **Fewer questions.** A question about behaviour that the request, the plan or a project document already answers does not go to the user.
+
+Not merged: the overlapping reviewers. A replay of 5 past reviews found 7 of 19 known findings with the merged ones, so all reviewers stay. The counts are in `evals/experts/results/README.md`. The code has about 470 lines more than 5.9.0; the plan's goal was fewer.
+
 ## [5.9.0] - 2026-12-14
 
 - **The implementer edits files only with Edit and Write.** `agents/uw-implementer.md` forbids shell writes (`python3` heredoc, `sed -i`, `cat >>`, `tee`, `echo >`), formats with the project's own script or local binary (`pnpm fmt`, `pnpm exec prettier`, never `npx` or `pnpm dlx`), and runs each allowed command on its own, never chained with an edit. Shell writes made the host ask for approval and stalled an unattended superpose build.

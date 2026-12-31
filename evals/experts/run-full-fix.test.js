@@ -403,7 +403,8 @@ const STOPS = {
     }) : undefined),
   },
   'an unresolved review fix': { findings: { correctness: [finding('src/a.js')] }, override: (agent) => (isReviewFix(agent) ? staysRed(agent, partial) : undefined) },
-  'a major decision of a review fix': { findings: { correctness: [finding('src/a.js')] }, override: (agent) => (isReviewFix(agent) ? fixes(agent, partial, { decisions: [{ what: 'added a dependency', major: true }] }) : undefined) },
+  // Only a fix that cannot be set aside stays in the tree: the ref `uw/held` blocks its side branch.
+  'a major decision of a review fix': { findings: { correctness: [finding('src/a.js')] }, override: (agent) => (isReviewFix(agent) ? (agent.world.main.git('branch', 'uw/held', 'HEAD'), fixes(agent, partial, { decisions: [{ what: 'added a dependency', major: true }] })) : undefined) },
   'a dead full-suite fix agent': { override: (agent) => (isFullFix(agent) ? (partial(agent), agent.edit({ 'lib/edit.js': source(7) }), null) : undefined), also: ['lib/edit.js'] },
 };
 

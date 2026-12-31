@@ -50,9 +50,9 @@ updated: YYYY-MM-DD
 
 The list in `memory.md` is generated from the headers, between `<!-- uw:memory-index:start ... -->` and `<!-- uw:memory-index:end -->`. **Never edit between the markers**: change the header and run `node experts/experts.js memory index`. Text outside the markers is yours and is never touched. `node experts/experts.js memory check` verifies the index and every relative link in `AGENTS.md`, `CLAUDE.md`, `memory.md` and `memory/*.md`; the agent's commits are refused when they newly leave the index stale or break a link (a commit from your own terminal is not seen by the hooks, so run `memory check` yourself).
 
-**Migration happens at the first harvest.** A project whose topicals have no header and whose `memory.md` has no markers is not failing, only "not migrated" (`memory check` warns and exits 0). Its first harvest after the upgrade to 4.8.0 makes one commit of its own on the harvest branch, "harvest: migrate memory to headers" (what `memory migrate` writes), with the lessons on top. Review it like any lesson; dropping the branch leaves the project as it was.
+**Migration happens at the first harvest.** A project whose topicals have no header and whose `memory.md` has no markers is not failing, only "not migrated" (`memory check` warns and exits 0). Its first harvest after the upgrade to 4.8.0 makes one commit of its own, "harvest: migrate memory to headers" (what `memory migrate` writes), with the lessons on top. Review it like any lesson.
 
-**A conflict in the generated block.** Two harvest branches both regenerate the same block, so merging the second can conflict in `memory.md`. Take either side, run `node experts/experts.js memory index`, and commit.
+**A conflict in the generated block.** Two branches with lessons both regenerate the same block, so merging the second can conflict in `memory.md`. Take either side, run `node experts/experts.js memory index`, and commit.
 
 **Read protocol** at the start of any non-trivial task:
 

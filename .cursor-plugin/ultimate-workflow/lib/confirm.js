@@ -66,10 +66,21 @@ function needsOf(planText) {
   return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, hash(v.replace(/\s+/g, ' '))]));
 }
 
+const APP_LINE = /^\s*(?:[-*]\s+)?App (start|stop):\s*`([^`]+)`/;
+
+/** The commands that start and stop the project's app, from the plan's `## New tools`: `{ start?, stop? }`. */
+function appCommandsOf(planText) {
+  const all = bodyOf(planText).split(/\r?\n/);
+  const range = cardsLib.sectionRange(all, 'new tools');
+  const found = range ? all.slice(range.start, range.end).map((l) => APP_LINE.exec(l)).filter(Boolean) : [];
+  return Object.fromEntries(found.map((m) => [m[1], m[2].trim()]));
+}
+
 function commandsOf(planText) {
   const data = stateLib.parseFrontMatter(planText).data || {};
   const keys = Object.keys(data).filter((k) => COMMAND_KEY.test(k) && String(data[k]).trim() !== '').sort();
-  return Object.fromEntries(keys.map((k) => [k, hash(data[k])]));
+  const app = Object.entries(appCommandsOf(planText)).map(([k, v]) => [`App ${k}`, hash(v)]);
+  return Object.fromEntries([...keys.map((k) => [k, hash(data[k])]), ...app]);
 }
 
 /**
@@ -92,7 +103,7 @@ const userNow = (planText, lines) => ({ goals: hash(goalsOf(lines)), needs: need
 // A question of the plan or tests phase is decided by the agent only when it is clearly marked small and carries the
 // decision (rule 2). Every other form goes to the user. The phase scripts have this section pasted in.
 const isSmall = (q, key) => Boolean(q) && q[key] === 'small' && typeof q.decision === 'string' && q.decision.trim() !== '';
-const CLASS_TEXT = 'small, behaviour, dependency, schema, external-service, security or contradiction. A big question changes the goal or the behaviour the user sees (behaviour), is about a new dependency, a schema or migration, an external service or a security or permission setting, or contradicts the request. Every other question is small. A question with another class, or a small one with no decision, goes to the user';
+const CLASS_TEXT = 'small, behaviour, dependency, schema, external-service, security or contradiction. A big question changes the goal or the behaviour the user sees (behaviour), is about a new dependency, a schema or migration, an external service or a security or permission setting, or contradicts the request. Every other question is small, and so is a question about behaviour that the request, the plan or a document of the project already answers. A question with another class, or a small one with no decision, goes to the user';
 // @@end small-question
 
 // ---- the text that approves a stop (rules 15 to 21) ----
@@ -157,4 +168,4 @@ function testsHash(lines) {
 /** `tier: light` in the front matter, written whole: any other value is larger work (rule 1). */
 const isLight = (planText) => (stateLib.parseFrontMatter(planText).data || {}).tier === 'light';
 
-module.exports = { hash, lineHashes, testLines, packed, unpacked, approvedLines, isSmall, userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, testsHash, isLight };
+module.exports = { appCommandsOf, hash, lineHashes, testLines, packed, unpacked, approvedLines, isSmall, userNow, userOf, recordOf, userChanges, openQuestions, newQuestions, testsHash, isLight };

@@ -130,7 +130,7 @@ const WROTE = {
 
 // A setup fault is the user's to fix, not the agent's.
 // A plan with no command for related tests: `verify` alone would run the whole suite, so the agent names the tests.
-const targetedRule = (verify) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`.ultimate-workflow/run/targeted.txt\`, then run \`${verify} --targeted-file .ultimate-workflow/run/targeted.txt\`. Report green when that passed after your last change.`
+const targetedRule = (verify, file) => `The plan names no command for related tests, so \`${verify}\` alone would run the whole suite: never run it that way or with --full, and never run the whole suite by hand. The run makes the one full run at the end. Write one command line that runs only the tests of this change and the tests that cover the code you changed into the file \`${file}\`, then run \`${verify} --targeted-file ${file}\`. Report green when that passed after your last change.`
 
 // The folder of the plugin that runs a build, from the experts folder that experts.js script embeds (`args.expertsDir`).
 // A run on the plugin's own repository has a copy of the same folders in the project, so the read-only rule names this
@@ -139,13 +139,19 @@ const pluginDirOf = (expertsDir) => String(expertsDir || '').replace(/[\\/]exper
 
 // A test run can outlast the Bash tool's default 2 minutes: moved to the background, it was waited on with a loop whose
 // `pgrep -f verify.js` matched the loop itself, which held a card for its whole 400 s timeout.
+// The number is the host's BASH_MAX_TIMEOUT_MS when the staged script carries it.
 const TEST_TIME_RULE = 'A test run can take minutes: give each Bash call that runs tests the timeout 600000, so it finishes in the foreground. Never move a test run to the background or wait for one with a loop.'
+  .replace('600000', String((typeof args !== 'undefined' && args && args.testTimeoutMs) || 600000))
+
+// The commands of the confirmed plan that start and stop the project's app: the one exception to the rules on services.
+const APP = (typeof args !== 'undefined' && args && args.appCommands) || {}
+const APP_COMMANDS = [APP.start && `start it with \`${APP.start}\``, APP.stop && `stop it with \`${APP.stop}\``].filter(Boolean).join(' and ')
 
 // Rule 11: the repeat stop compares the failing test names that verify.js recorded, so a red round has to leave a run.
 // A fix that no agent of the run may make (Cortex M0b, 2026-12-11: an edit of .claude/settings.json that the permission
 // classifier refused each round; a container that the environment rule forbids to recreate). The card stops at once and
 // the report names what the person does, in one line.
-const HUMAN_ACTION_TEXT = 'Only when no agent of the run may make the fix: a protected file whose edit is refused (such as .claude/**), a permission that the host or its classifier denied, or a step that the environment rule forbids (start, stop or recreate a service or a container, a change outside the run folder). The one action a person must take, in one line: the file and the change, or the command. Empty in every other case'
+const HUMAN_ACTION_TEXT = `Only when no agent of the run may make the fix: a protected file whose edit is refused (such as .claude/**), a permission that the host or its classifier denied, or a step that the environment rule forbids (start, stop or recreate a service or a container${APP_COMMANDS ? ' other than the app through the commands of the confirmed plan' : ''}, a change outside the run folder). The one action a person must take, in one line: the file and the change, or the command. Empty in every other case`
 const HUMAN_ACTION_RULE = 'When the only fix is one that you may not make (an edit that was refused, a permission that was denied, or a step that the environment rule forbids), do not try it again and do not work around it: report green false and write in humanAction the one action a person must take, in one line (the file and the change, or the command). The card then waits for that person.'
 const RED_RUN_RULE = 'Before you report green false, make your last test run with that command, change no file after it, and let it fail: code reads the names of the failing tests from that run, not from your report. When it cannot read them, the loop stops after 5 failed rounds.'
 
@@ -154,7 +160,7 @@ const ENVIRONMENT_RULE ='When the tests cannot run because of this machine or ch
 // it did. By hand the rule above stays.
 const RUN_ENVIRONMENT_RULE = `When the tests cannot run because of this machine or checkout (a dependency, a tool or a file that git ignores is not there), repair it only inside these limits. ${HOLD_WORDS[14]} Install only a dependency that the dependency files of the last commit list, or that the confirmed plan names: add no dependency, and change no dependency file or lockfile for this. When a dependency file of the working copy lists a package that neither of these two has, also one that this work added, run no install command that reads that file: report green false and name the package in decisions as major. Change nothing in another checkout, in a folder for all users or in a setting of the system, start no service, and create no link or copy to anything outside this working folder. When this is not enough (a service is down, a permission is refused, nothing lists what is missing), stop there: report green false and say exactly what is missing. Files under .ultimate-workflow/ are the run's records, written only by code: never edit, create or delete one.`
 /** The environment rule of a role that edits in the run, with the command that puts a repair into the report. */
-const runEnvironmentRule = (cli, feature, card, round) => `${RUN_ENVIRONMENT_RULE} Report each repair: right after it run \`${cli} loop-note --feature ${feature} --card ${card} --round ${round} --kind env --text "<what you installed or repaired, and the command, in plain words with no quotes>"\`.`
+const runEnvironmentRule = (cli, feature, card, round) => `${APP_COMMANDS ? RUN_ENVIRONMENT_RULE.replace('start no service', () => `start no service (except the project's app, only with the commands of the confirmed plan: ${APP_COMMANDS}; never touch the containers of another checkout)`) : RUN_ENVIRONMENT_RULE} Report each repair: right after it run \`${cli} loop-note --feature ${feature} --card ${card} --round ${round} --kind env --text "<what you installed or repaired, and the command, in plain words with no quotes>"\`.`
 
 const TESTS_NOT_YOURS = 'The tests are not yours. Never edit, add or delete a test file, not even to correct a test that is wrong: a test that the code round changes proves nothing about the code. Never make a test pass by special-casing its input. If a test does not agree with the plan, leave it failing, report green false, and say in your summary which test and which line of the plan: the tests then go back to the tester, and you get them again, corrected.'
 // The unattended run (rules 12 and 13): the agent repairs a wrong test itself and no test change stops the build. Code
@@ -448,7 +454,8 @@ ${envRule(1)}`,
     // A pass that ran no test says nothing: each test it was sent is still not proven.
     const ran = Boolean(repair) && (repair.testsFailAsExpected === true || (repair.unexpectedlyPassing || []).length > 0)
     const reasons = (repair && repair.passingReasons) || []
-    for (const [i, t] of (ran ? repair.unexpectedlyPassing : toRepair).entries()) {
+    // A pass in which every test fails now can leave the list out.
+    for (const [i, t] of (ran ? repair.unexpectedlyPassing || [] : toRepair).entries()) {
       if (ran && !unpinned([t]).length) continue
       const own = reasons.find((r) => r && r.test === t)
       await flag('unproven', `unproven-${i + 1}`, `${t}: ${own ? own.why : repair ? `the tester gave no reason: ${repair.summary}` : 'the tester returned nothing'}`, 1, `a new test passed before any code and the tester wrote no file for its reason (test ${i + 1} of its list)`)
@@ -592,7 +599,7 @@ Report one entry for each test you were sent, with its verdict, and one for each
 Write the minimal implementation that makes the tests pass. ${
   o.verify
     ? o.targetedOnly
-      ? targetedRule(o.verify)
+      ? targetedRule(o.verify, cardFile('targeted.txt'))
       : o.fullAtEnd
       ? `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Never add --full and never run the full suite by hand: the run makes one full run after all the cards, and a full run here is time spent twice. Report green when that command passed after your last change; run it one more time if you changed anything after it passed.`
       : `After each change run \`${o.verify}\`: it runs the tests related to what you changed, or the full suite when the change needs it, and says which. Do not run the full suite by hand while iterating. When it passes, run \`${o.verify} --full\` once. Report green only if that full run passed after your last change, and set fullSuiteGreen to say so. ${FAILED_FIRST}`
@@ -660,6 +667,8 @@ When not green, include the failure output verbatim.${o.loop && o.verify ? ` ${R
         if (step.outcome !== 'resolved' && step.outcome !== 'resolved-note') return loopStop(step)
       }
       log(`Green on round ${round}`)
+      // A task card that changed no file is closed only on a passing run of its own tests at this commit: the run makes it.
+      if (!isVerify && o.confirmPassed && (attempt.filesChanged || []).length === 0 && tests.targetedCommand) await o.confirmPassed(tests.targetedCommand)
       return {
         ok: true,
         green: true,
@@ -1076,11 +1085,12 @@ async function reviewRange(o) {
     if (p) phase(p)
   }
   const agentOpts = o.agentOpts || {}
+  const askAgent = o.ask || agent
   // An agent that returns nothing is asked once more, under the same label with a retry mark, when the caller asks for it.
   const ask = async (prompt, opts) => {
-    const first = await agent(prompt, { ...opts, ...agentOpts })
+    const first = await askAgent(prompt, { ...opts, ...agentOpts })
     if (first || !retry) return first
-    return agent(prompt, { ...opts, label: `${opts.label}:retry`, ...agentOpts })
+    return askAgent(prompt, { ...opts, label: `${opts.label}:retry`, ...agentOpts })
   }
   const CORE = CORE_LENSES
   const extraLenses = o.extraLenses || []
@@ -1349,6 +1359,8 @@ const PROPOSALS = {
     },
   },
 }
+// What both harvest steps keep.
+const LESSON_KINDS = 'Keep three kinds of lesson and no other: traps (what to beware of), reasons (why something is as it is) and open faults (a known fault that nobody repaired yet). A summary of what was built is not a lesson. Write to progress.md only for an open fault, one line for each.'
 // @@end harvest-proposals
 
 

@@ -62,7 +62,8 @@ const TWO_HELD = { cards: { a: { ...WORK, answer: MAJOR }, b: { ...WORK_B, answe
 
 const STOPS = {
   'a stop in the card loop': { files: GREEN_FILES, plan: [CARD, SECOND], ...TWO_HELD, held: ['a', 'b'], card: 'b', reason: /two cards in a row/ },
-  'a review-fix decision': { files: GREEN_FILES, findings: { correctness: [finding] }, reason: /a fix of a review finding needs a decision/, override: (agent) => (isReviewFix(agent) ? fixes(agent, { 'src/b.js': source(3) }, MAJOR) : undefined) },
+  // A review fix that needs a decision stops the run only when it cannot be set aside: the ref `uw/held` blocks its branch.
+  'a review-fix decision': { files: GREEN_FILES, findings: { correctness: [finding] }, reason: /needs a decision the plan does not state.*could not be set aside/, override: (agent) => (isReviewFix(agent) ? (agent.world.main.git('branch', 'uw/held', 'HEAD'), fixes(agent, { 'src/b.js': source(3) }, MAJOR)) : undefined) },
   'a refused commit of a review fix': { files: GREEN_FILES, findings: { correctness: [finding] }, reach: 'review-fix:commit', reason: /the fixes of the review could not be committed/, override: (agent) => (isReviewFix(agent) ? (refuseCommits(agent), fixes(agent, { 'src/b.js': source(3) })) : undefined) },
   // The one repair of the environment does not work here (rule 14), so the run stops.
   'an env diagnosis of the full suite': { reason: /nothing was changed to make it pass/, override: (agent) => {

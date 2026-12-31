@@ -74,7 +74,7 @@ function snapshot(dir, rel = '', out = {}) {
   return out;
 }
 
-const runScript = (dir) => path.join(dir, '.ultimate-workflow', 'run', 'run.js');
+const runScript = (dir) => path.join(dir, '.ultimate-workflow', 'run', 'f', 'run.js');
 const orderLog = (repo) => (repo.exists('.ultimate-workflow/order.log') ? repo.read('.ultimate-workflow/order.log').trim().split('\n') : []);
 const control = (repo, value) => repo.write('.ultimate-workflow/setup.json', JSON.stringify(value));
 

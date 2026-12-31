@@ -78,8 +78,8 @@ function project(planText, { byHand = false } = {}) {
     assert.ok(last && last.startsWith('{'), `no JSON line; stdout: ${r.stdout} stderr: ${r.stderr}`);
     return JSON.parse(last);
   };
-  const argsFile = () => JSON.parse(read(dir, '.ultimate-workflow/run/run.args.json'));
-  const embedded = () => JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(read(dir, '.ultimate-workflow/run/run.js'))[1]);
+  const argsFile = () => JSON.parse(read(dir, '.ultimate-workflow/run/f/run.args.json'));
+  const embedded = () => JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(read(dir, '.ultimate-workflow/run/f/run.js'))[1]);
   const hasBranch = () => git(dir, 'rev-parse', '--verify', '-q', 'refs/heads/uw/run/f').status === 0;
   return { dir, env, start, argsFile, embedded, hasBranch };
 }

@@ -38,6 +38,7 @@ const confirmLib = require('../lib/confirm.js');
 const { rowOf } = require('../lib/holds.js');
 const { fullRunCovers, OVERRIDE_FILE } = require('../lib/coverage.js');
 const { blocking } = require('../lib/blocking.js');
+const { noWorkParent } = require('../lib/git-fs.js');
 const { globToRegExp } = require('./cards.js');
 const { basisKind, basisSkill, readJsonFile, measure, isPasteEra } = require('./ledger.js');
 
@@ -747,11 +748,36 @@ function codeConfirm(cwd, { plan, result: resultFile }) {
     const map = cardsLib.checkMap(text);
     if (!map.ok) return refuse('map', map.reasons.join('; '));
   }
-  const tests = testsReady(text, readerIn(cwd));
+  const named = addNamedTests(text);
+  const tests = testsReady(named.text, readerIn(cwd));
   if (!tests.ok) return refuse('tests-check', `the tests check does not pass: ${tests.reasons.join('; ')}`, { reasons: tests.reasons, counts: tests.counts, repair: rowOf(4).agent });
-  const next = setConfirmed(text, 'tests_confirmed', { byCode: true });
+  const next = setConfirmed(named.text, 'tests_confirmed', { byCode: true });
   fs.writeFileSync(file, next);
-  return { ok: true, confirmed: 'tests_confirmed', by: 'code', counts: tests.counts, ...checkInputs(cwd, path.relative(cwd, file).split(path.sep).join('/'), next) };
+  return { ok: true, confirmed: 'tests_confirmed', by: 'code', counts: tests.counts, ...(named.notes.length ? { notes: named.notes } : {}), ...checkInputs(cwd, path.relative(cwd, file).split(path.sep).join('/'), next) };
+}
+
+/**
+ * The plan text with each test file that a card's tests name added to that card's paths, and a note for each such file
+ * that another card lists: that one is not added.
+ */
+function addNamedTests(planText) {
+  const cardsLib = require('./cards.js');
+  const { namedTestFiles } = require('./needs.js');
+  const notes = [];
+  let text = planText;
+  for (const { name } of cardsLib.parseCards(planText)) {
+    // A test file written whole, inside the project: a glob or a sentence names none.
+    const files = namedTestFiles(planText, name).filter((f) => gates.isTestPath(f) && !/[\s*?{]|^\/|^[A-Za-z]:|(^|\/)\.\.(\/|$)/.test(f));
+    for (const file of files) {
+      const cards = cardsLib.parseCards(text);
+      const own = cards.find((c) => c.name === name);
+      if (cardsLib.covers(own.paths, file)) continue;
+      const other = cards.find((c) => c.name !== name && cardsLib.covers(c.paths, file));
+      if (other) notes.push(`card ${name} names the test file ${file}, which card ${other.name} lists, so it is not added to card ${name}`);
+      else text = cardsLib.addPath(text, name, file);
+    }
+  }
+  return { text, notes };
 }
 
 /**
@@ -876,7 +902,7 @@ function present(opts) {
   const inputs = confirm === 'tests_confirmed' ? checkInputs(cwd, path.relative(cwd, at(outFile)).split(path.sep).join('/'), text) : {};
   // A plan check the agent repairs (rule 3): a card path that no git repository of this folder holds cannot be built.
   const noRepository = require('../lib/repos.js').usedBy(cwd, require('./cards.js').parseCards(text)).outside;
-  // And a cited document that does not exist and that no card writes: the run would park every card as missing input.
+  // And a cited document that does not exist and that no card writes: the run only notes it, so no card reads it.
   const missingCited = require('./cards.js').parseCards(text).length > 0 ? require('./autopilot.js').unresolvedCitations(cwd, text) : [];
   return { out: outFile, chars: text.length, bytes: Buffer.byteLength(text), lastHeading: headings.length ? headings[headings.length - 1] : '', confirmed: Boolean(confirm), appended: Boolean(append), ...inputs, ...(planReports.length ? { planReports } : {}), ...(noRepository.length ? { noRepository } : {}), ...(missingCited.length ? { missingCited } : {}) };
 }
@@ -1362,11 +1388,24 @@ function allFindings(cwd, hash, names) {
 /**
  * Whether a range was reviewed and has no blocking finding open: the question before merging a run branch. The range is
  * fingerprinted by its own diff, so only a review of this very range answers it, and a later commit makes it unreviewed.
+ * Lesson commits and plan commits at the end of a `a..b` range add nothing to review, so the review before them answers,
+ * and `passedOver` names them.
  */
 function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
-  const hash = rangeHash(git(cwd, ['diff', ...DIFF_FORMAT, range]));
   const names = list(pluginRoot).experts.map((e) => e.name);
-  const records = names.map((n) => readJson(rangeEvidenceFile(cwd, hash, n))).filter((r) => r && r.hash === hash);
+  const [, from, to] = /^(.*[^.])\.\.([^.].*)$/.exec(range) || [];
+  let hash;
+  let records;
+  const passedOver = [];
+  for (let end = to; ; ) {
+    hash = rangeHash(git(cwd, ['diff', ...DIFF_FORMAT, end ? `${from}..${end}` : range]));
+    records = names.map((n) => readJson(rangeEvidenceFile(cwd, hash, n))).filter((r) => r && r.hash === hash);
+    if (records.length > 0 || !end) break;
+    const before = noWorkParent(cwd, end);
+    if (!before) break;
+    passedOver.push(git(cwd, ['log', '-1', '--format=%h %s', end]).trim());
+    end = before;
+  }
   const waivers = readWaivers(cwd);
   // The general review lenses are no experts. Their blocking findings of this range count too, as they do in the run.
   const lenses = readJson(rangeEvidenceFile(cwd, hash, GENERAL));
@@ -1374,7 +1413,7 @@ function rangeCheck(cwd, range, pluginRoot = PLUGIN_ROOT) {
   const open = found.flatMap((r) => (Array.isArray(r.findings) ? r.findings : []).map((f) => ({ ...f, waived: Boolean(waivers[f.id]) }))).filter((f) => blocking(f) && !f.waived);
   const covers = 'the expert review of this range only: it runs no test and no check command';
   if (records.length === 0) return { ok: false, covers, range, reviewed: false, open: [], reason: `the range ${range} was not reviewed by the experts (no review of exactly this range is on record)` };
-  return open.length === 0 ? { ok: true, covers, range, reviewed: true, open: [], experts: records.map((r) => r.name) } : { ok: false, covers, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
+  return open.length === 0 ? { ok: true, covers, range, reviewed: true, open: [], experts: records.map((r) => r.name), ...(passedOver.length ? { passedOver } : {}) } : { ok: false, covers, range, reviewed: true, open, reason: `${open.length} blocking finding(s) (high confidence and high severity) of the review of ${range} are open` };
 }
 
 /** The findings of every range review on record: a run records its review of its range, never of the working tree. */
@@ -2094,6 +2133,17 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${argsFile} must hold a JSON object`);
     Object.assign(args, v);
   }
+  // The longest time a test run may take in the foreground is the host's setting. Read here, because a phase script has
+  // no `process`; only the two phases with the build loop use it.
+  const timeout = String(process.env.BASH_MAX_TIMEOUT_MS || '');
+  if ((phaseName === 'run' || phaseName === 'build') && /^[1-9]\d*$/.test(timeout)) args.testTimeoutMs = Number(timeout);
+  // The run files of one plan have a folder of their own: the run's is that of its feature, and a phase by hand writes
+  // beside its arguments file when that is in such a folder. A refused folder stops before anything is written.
+  const { FEATURE, featureDir } = require('../lib/run-folder.js');
+  const runRoot = path.join(cwd, '.ultimate-workflow', 'run');
+  const beside = argsFile ? path.relative(runRoot, path.dirname(path.resolve(cwd, argsFile))) : '';
+  const own = phaseName === 'run' ? String(args.feature || '') : FEATURE.test(beside) ? beside : '';
+  const dir = own ? featureDir(cwd, own) : runRoot;
   // The tests phase writes one section for each card of the plan.
   if (phaseName === 'tests' && typeof args.plan === 'string' && args.cards === undefined) {
     try {
@@ -2206,7 +2256,6 @@ function stageScript(pluginRoot, cwd, phaseName, { argsFile = '', files = [], me
     "})(Object.assign({}, EMBEDDED_ARGS, args && typeof args === 'object' && !Array.isArray(args) ? args : {}))",
     '',
   ].join('\n');
-  const dir = path.join(cwd, '.ultimate-workflow', 'run');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${phaseName}.js`);
   fs.writeFileSync(file, out);

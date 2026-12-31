@@ -78,6 +78,7 @@ function responder(o = {}) {
     // The fields are those of one real answer of each command; only the lists of files are these runs' own.
     if (role === 'tree-before') return steps({ ...harness.realTreeAnswers().before, runFiles: [], held: [] });
     if (role === 'tree-after') return steps({ ...harness.realTreeAnswers().after, changed: lastFix, commits: [], conflicts: [], outside: [], held: /--unresolved/.test(call.prompt) ? lastFix : [] });
+    if (role === 'commit-read') return steps({ ok: false, reason: 'no saved answer' });
     if (role === 'tree-hold') return steps({ ...harness.realTreeAnswers().hold, held: [] });
     // One answer for each command of the step: the guard's count, then ok for the rest (card-status, test-snapshot, a targeted run).
     if (role === 'tests-before') return steps(...String(call.prompt).split('\n').filter((l) => /^\d+\. (?!Write the file)(?!.*--notes-file)/.test(l)).map((l) => (/test-guard/.test(l) ? { ok: true, files: 1 } : { ok: true })));
@@ -671,8 +672,8 @@ test('runner-model 4: the variable and the option of run-start reach the argumen
   node(['present', '--confirm', 'plan_confirmed', '--plan', 'PLAN-f.md']);
   node(['present', '--confirm', 'tests_confirmed', '--plan', 'PLAN-f.md']);
   sh('commit', '-q', '-am', 'confirmed');
-  const argsOf = () => JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'run.args.json'), 'utf8'));
-  const scriptArgs = () => JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'run.js'), 'utf8'))[1]);
+  const argsOf = () => JSON.parse(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'f', 'run.args.json'), 'utf8'));
+  const scriptArgs = () => JSON.parse(/^const EMBEDDED_ARGS = (.*)$/m.exec(fs.readFileSync(path.join(dir, '.ultimate-workflow', 'run', 'f', 'run.js'), 'utf8'))[1]);
   const a = node(['run-start', '--plan', 'PLAN-f.md', '--feature', 'f', '--runner-model', 'sonnet']);
   assert.match(a.stdout, /"ok":true/, a.stdout + a.stderr);
   assert.equal(argsOf().runnerModel, 'sonnet');
@@ -785,6 +786,16 @@ test('repos-end 3: the review of a run with more than one repository is prepared
   assert.ok(!one.labels().includes('review:prepare'), 'with one repository the state step prepares');
   assert.match(one.prompt('settle:state'), /experts\.js" prepare --range "[^"]+" > [^\n]*review-prepare\.json/);
   assert.match(one.prompt('full-suite:run'), /1\. node "\/p\/hooks\/verify\.js" --plan "PLAN-f\.md" --full --json\n2\. /);
+});
+
+test('repos-end 4: run-finish gets the heads of every repository that the review read, and the commit of a fix after it', async () => {
+  const state = (call, who, role) => (who === 'settle' && role === 'state' ? steps({ ok: true, head: 'h-1', repoHeads: { demo: 'd-1', other: 'o-1' }, reposMoved: true }) : undefined);
+  const { result } = await run(baseArgs([twoRepoCard()], { repos: DEMO }), inTwo({ on: state }));
+  assert.deepStrictEqual(result.finish.record.heads, { '': 'h-1', demo: 'd-1', other: 'o-1' });
+
+  const fixing = (call, who, role) => (call.label === 'review-fix:commit' ? steps({ ok: true, card: '1', commit: '', files: 1, handoff: 'h', missingClaims: [], repos: [{ repo: 'demo', commit: 'd-2' }] }) : state(call, who, role));
+  const fixed = await run(baseArgs([twoRepoCard()], { repos: DEMO }), inTwo({ on: fixing, reviewFindings: [{ file: twoRepoCard().paths[0].replace('**', 'x.js'), line: 1, what: 'w', howItFails: 'h', confidence: 'high' }] }));
+  assert.deepStrictEqual(fixed.result.finish.record.heads, { '': 'h-1', demo: 'd-2', other: 'o-1' }, fixed.result.summary);
 });
 
 test('repos-end 5: a repository that moved since the last review makes the resume review again', async () => {

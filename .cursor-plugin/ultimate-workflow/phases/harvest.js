@@ -171,12 +171,12 @@ ${JSON.stringify(candidates, null, 2)}
 ALREADY RECORDED
 ${JSON.stringify(existing || { gotchas: [], topicals: [], notes: 'inventory unavailable' }, null, 2)}
 
+${LESSON_KINDS}
+
 The decision test:
 
 - Phrasable as "Beware...", "Don't...", "Note that..." -> a Gotcha in ${GOTCHAS_FILE}. One or two sentences, actionable rule first, then the reason.
 - Phrasable as "Here's how X works", "Here's why we picked Y" -> a memory/<topic>.md topical. Room to explain. A small explanatory lesson extends an existing topical's Key decisions section rather than starting a new file.
-- A summary of what changed in this feature -> ONE dated progress.md entry for the whole feature. Never one per commit.
-
 Discard, and say why, anything that is: already recorded in any form; obvious from reading the code; a one-off slip the next reader would catch instantly; or not durable enough to earn permanent space.
 
 Merge candidates that are the same lesson seen from two angles. Two readers looking at the plan and the history will often surface the same thing.

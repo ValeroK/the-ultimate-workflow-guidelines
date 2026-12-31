@@ -89,6 +89,29 @@ test('rule 10: a test that still passes is reported not proven with its reason a
   check('after a resume', second, finishedReport(world, second.result), REASON);
 });
 
+test('a repair answer without unexpectedlyPassing does not end the run', async () => {
+  const world = worldOf(['a'], { cards: A_CARD() });
+  const models = h.standardModels({
+    override: (agent) => {
+      if (agent.who !== 'a') return undefined;
+      if (agent.role === 'write-tests') return wrote(false)(agent);
+      if (agent.role === 'repair-tests') {
+        agent.edit({ 'test/a.test.js': testOf('a', 2) });
+        return { filesWritten: ['test/a.test.js'], testsFailAsExpected: true, summary: 'repaired' };
+      }
+      if (/^attempt-/.test(agent.role)) return codeA(agent);
+      return undefined;
+    },
+  });
+  const started = world.start();
+  let done;
+  await assert.doesNotReject(async () => {
+    done = await world.run(started, models, { maxCalls: 60 });
+  });
+  assert.ok(done.labels().includes('a:attempt-1'), done.labels().join(' '));
+  assert.deepStrictEqual(done.result.counts, { committed: 1 }, done.result.summary);
+});
+
 // (guard) A pinned test and a passing verify test are allowed before this card too.
 test('rule 10: a pinned test and a passing verify test need no repair pass', async () => {
   const passing = (list, failed) => (who, role) => {

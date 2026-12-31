@@ -124,7 +124,7 @@ test('CLI: add reads the row and the result from files; report prints JSON; erro
 test('every phase command ends by recording its run in the ledger, with its own phase', () => {
   const read = (f) => fs.readFileSync(path.join(PLUGIN, 'commands', f), 'utf8');
   for (const phase of ['plan', 'tests', 'build', 'review', 'harvest']) {
-    assert.match(read(`${phase}.md`), new RegExp(`ledger add --phase ${phase} --row \\.ultimate-workflow/run/${phase}\\.row\\.json --result \\.ultimate-workflow/run/${phase}\\.result\\.json`), phase);
+    assert.match(read(`${phase}.md`), new RegExp(`ledger add --phase ${phase} --row \\.ultimate-workflow/run/<feature>/${phase}\\.row\\.json --result \\.ultimate-workflow/run/<feature>/${phase}\\.result\\.json`), phase);
   }
   assert.match(read('experts.md'), /--phase experts/);
   assert.match(read('plan.md'), /ledger catch --what .* --by expert:<name> --stage plan/);

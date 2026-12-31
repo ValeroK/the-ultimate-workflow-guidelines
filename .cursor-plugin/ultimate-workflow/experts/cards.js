@@ -383,7 +383,7 @@ const SETTABLE = ['parked', 'committed', 'carried', 'depends', 'status', 'decisi
 const STATUS = /^(pending|running(?: \(resumed\))?|resumed|committed(?: [0-9a-f]{7,40})?|fixed-in-round(?: [0-9a-f]{7,40})?|parked \S+(?:; .*)?|needs-decision \S+(?:; .*)?|blocked by [A-Za-z0-9][A-Za-z0-9._-]*|dropped(?:; .*)?|verified)$/;
 function checkStatus(value) {
   const v = String(value || '').replace(/\s+/g, ' ').trim();
-  if (!STATUS.test(v)) throw new Error(`card status "${v}" is not one of: pending, running, running (resumed), resumed, committed <sha>, fixed-in-round <sha>, parked <branch>; <reason>, needs-decision <branch>; <decision>, blocked by <card>, dropped; <what was held>, verified (a verify card that changed no file)`);
+  if (!STATUS.test(v)) throw new Error(`card status "${v}" is not one of: pending, running, running (resumed), resumed, committed <sha>, fixed-in-round <sha>, parked <branch>; <reason>, needs-decision <branch>; <decision>, blocked by <card>, dropped; <what was held>, verified (a card that changed no file)`);
   return v;
 }
 /** The status's first word, for counting: `parked`, `committed`, `blocked`, ... */
@@ -411,6 +411,16 @@ function goneCards(cards) {
 
 function setField(planText, name, key, value) {
   if (!SETTABLE.includes(key)) throw new Error(`a card field set by the run is one of ${SETTABLE.join(', ')}, not "${key}"`);
+  return writeField(planText, name, key, value);
+}
+
+/** The plan text with one more path on a card, for the confirmation of the tests by code: no other write of `paths`. */
+function addPath(planText, name, file) {
+  const card = findCard(planText, name);
+  return writeField(planText, name, 'paths', [...((card && card.paths) || []), file].join(', '));
+}
+
+function writeField(planText, name, key, value) {
   const all = lines(planText);
   const range = cardsRange(all);
   const want = String(name).trim().toLowerCase();
@@ -470,4 +480,4 @@ function coversIn(g, file) {
   return globToRegExp(g).test(file);
 }
 
-module.exports = { cardsRange, sectionRange, fencedLines, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, globToRegExp, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };
+module.exports = { cardsRange, sectionRange, fencedLines, parseCards, parseNeeds, checkMap, cardReports, findCard, cardText, headingCardText, addCard, setField, addPath, globToRegExp, covers, cleanPath, checkStatus, statusKind, goneCards, NAME };

@@ -366,6 +366,20 @@ function withAddition(existing, addition, destination) {
   return `${existing.replace(/\s+$/, '')}${eol}${eol}${add}${eol}`;
 }
 
+/**
+ * The text of `existing` with the lesson `p`: its text swapped in for `p.replaces`, or added. Null when the file does not
+ * hold the text to replace exactly once: a guess would leave the old text beside its correction (a real run, 2026-12-30).
+ */
+function withLesson(existing, p, destination = p.destination) {
+  const old = String(p.replaces || '').trim();
+  if (!old) return withAddition(existing, p.text, destination);
+  const eol = eolOf(existing);
+  const fit = (s) => s.trim().replace(/\r?\n/g, eol);
+  const parts = existing.split(fit(old));
+  return parts.length === 2 ? parts.join(fit(String(p.text))) : null;
+}
+const notOnce = (file) => `${file}: the text that the lesson replaces is not in the file exactly once, so the lesson is not written`;
+
 // The topical text with its header replaced by `header`.
 function setHeader(text, header) {
   const eol = eolOf(text);
@@ -386,6 +400,7 @@ function applyMemory(memoryMd, topicals, proposals, today) {
   for (const p of proposals) {
     const current = out[p.path];
     if (current === undefined) {
+      if (String(p.replaces || '').trim()) { refuse(p, notOnce(p.path)); continue; }
       const paths = p.paths || [];
       const keywords = p.keywords || [];
       if (!p.description) { refuse(p, `${p.path} is a new topical and needs a description`); continue; }
@@ -405,8 +420,14 @@ function applyMemory(memoryMd, topicals, proposals, today) {
       const keywords = union(header.keywords, p.add_keywords);
       if (!paths.length && !keywords.length) { refuse(p, `${p.path}: removing those paths would leave the topical with no cue (the last cue cannot be removed)`); continue; }
       text = setHeader(current, { ...header, paths, keywords, updated: today });
-    } else if ([p.add_paths, p.add_keywords, p.remove_paths].some((l) => l && l.length)) uncued.push(p.path);
-    out[p.path] = withAddition(text, p.text, 'memory');
+    }
+    const next = withLesson(text, p, 'memory');
+    if (next === null) refuse(p, notOnce(p.path));
+    else if (parseHeader(next).errors.length) refuse(p, `${p.path}: the lesson would make its header invalid`);
+    else {
+      out[p.path] = next;
+      if (!header && [p.add_paths, p.add_keywords, p.remove_paths].some((l) => l && l.length)) uncued.push(p.path);
+    }
   }
   return { memoryMd: renderIndex(memoryMd, out), topicals: out, refused, uncued };
 }
@@ -556,4 +577,4 @@ function cli(argv, cwd, write, fail) {
   return 0;
 }
 
-module.exports = { parseHeader, renderIndex, migrateTexts, check, matchTopicals, harvestMemory, withAddition, inScope, rootOfPlan, workingProblems, newProblems, commitProblems, cli };
+module.exports = { parseHeader, renderIndex, migrateTexts, check, matchTopicals, harvestMemory, withAddition, withLesson, notOnce, inScope, rootOfPlan, workingProblems, newProblems, commitProblems, cli };

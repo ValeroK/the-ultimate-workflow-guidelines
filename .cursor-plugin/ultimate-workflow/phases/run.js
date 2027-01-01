@@ -1096,7 +1096,7 @@ let waiting = waitingFor()
 const anyCommitted = Object.values(status).includes('committed')
 const RANGE = `${BASE}..HEAD`
 // The saved answer of prepare holds every skill text, too long for the command runner to copy: only these parts are printed (the files, the line count, the diff marker and its absolute path).
-const PREPARE_LINE = "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({ok:true,changedLines:p.changedLines,files:p.files,marker:p.marker,diffFile:p.diffFile,experts:p.experts}))"
+const PREPARE_LINE = "const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));console.log(JSON.stringify({ok:true,changedLines:p.changedLines,files:p.files,marker:p.marker,diffFile:p.diffFile,experts:p.experts,selected:p.reviewSelected}))"
 // With one repository, a first run that nothing stopped reads the state and prepares the review in one step; the prepare is
 // not used when the state says there is nothing to review.
 const earlyPrepare = anyCommitted && REPOS.length === 0 && !RESUME && !stoppedBecause && waiting.length === 0
@@ -1125,7 +1125,8 @@ const nothingNew = Boolean(state.reviewedHead) && (state.reviewedHead === state.
 const covered = (head) => Boolean(head) && head === state.head && state.reposMoved !== true
 // What differs from the by-hand review: the labels, an agent that returns nothing is asked once more, the skills come
 // from the cards' planned files, and the agents run under the run's model setting. The experts are prepare's, from the diff.
-const prepExperts = (prep) => (prep && Array.isArray(prep.experts) ? prep.experts.filter((n) => AVAILABLE.some((e) => e.name === n)) : [])
+const knownExperts = (names) => (Array.isArray(names) ? names.filter((n) => AVAILABLE.some((e) => e.name === n)) : [])
+const prepExperts = (prep) => knownExperts(prep && prep.experts)
 const abs = (p) => (ROOT && p && !/^([A-Za-z]:)?[\\/]/.test(p) ? `${ROOT.replace(/[\\/]$/, '')}/${p}` : p)
 const reviewOpts = {
   available: AVAILABLE,
@@ -1145,10 +1146,12 @@ const SMALL_DIFF_LINES = 600
 let beforeRan = false
 // `pre.prep`: the answer of a prepare that an earlier step made. `pre.fixes`: the review is the one whose findings are fixed, so
 // the tree before the first fix is read in the step of the record when a finding may be fixed.
-async function reviewAndRecord(range, tag, over, pre = {}) {
+// `choose`: who reviews, or a function that says it from the prepared range.
+async function reviewAndRecord(range, tag, choose, pre = {}) {
   const prepared = q(`${RUN_DIR}/${tag}-prepare.json`)
   const [prep] = pre.prep !== undefined ? [pre.prep] : await runSteps(`${tag}:prepare`, [prepareCmd(range, prepared, PREPARE_LINE, prepared)])
   if (!prep || prep.ok !== true) return { ran: false, reason: 'the review could not start: experts.js prepare did not report success' }
+  const over = typeof choose === 'function' ? choose(prep) : choose
   // A check that names its own lenses (a re-check of fixes) keeps them; the cut is for the review of the whole branch.
   const small = !over.expertsOnly && !over.coreLenses && Number.isFinite(prep.changedLines) && prep.changedLines <= SMALL_DIFF_LINES
   const experts = over.experts || prepExperts(prep)
@@ -1250,16 +1253,21 @@ const withEarlier = (earlier, latest) => {
 /** After the fixes, ONE experts-only check of what they changed since the last complete check. Whatever it finds goes in the report: nothing is fixed from it. */
 // `raised`: after fixes of review findings, only the experts who raised them look again. `lenses`: the general lenses
 // whose findings were fixed look again, and no expert does (Run 4: one lens finding, a fixture's line endings, had all
-// five experts re-review its fix for 355k tokens and no finding). With neither, all experts of the review look.
+// five experts re-review its fix for 355k tokens and no finding). With neither, all experts of the review look; but when a
+// complete check has read the earlier fixes and the new one is small, only the experts whose `review-when` names it do (the
+// user, 2027-01-01: in a real run five experts read 10 new lines for 359k tokens).
 // `testsChanged`: with no expert to look, the test-coverage lens does, because a changed test is never left unread.
 async function checkFixes(raised = [], testsChanged = false, prep, lenses = []) {
   checks += 1
-  const experts = raised.length > 0 ? raised : lenses.length > 0 ? [] : review.experts || []
-  // With no expert to look, a lens does: a check that nobody makes is no check.
-  const coreLenses = [...new Set([...lenses, ...(fullFixCommitted ? ['correctness'] : []), ...(testsChanged ? ['test-coverage'] : [])])]
-  const who = experts.length === 0 && coreLenses.length > 0 ? { expertsOnly: false, coreLenses } : { expertsOnly: true }
+  const who = (ready) => {
+    const touched = checkedTo !== reviewedHead && ready.changedLines <= SMALL_DIFF_LINES && Array.isArray(ready.selected)
+    const experts = raised.length > 0 ? raised : lenses.length > 0 ? [] : touched ? knownExperts(ready.selected) : review.experts || []
+    // With no expert to look, a lens does: a check that nobody makes is no check.
+    const coreLenses = [...new Set([...lenses, ...(fullFixCommitted ? ['correctness'] : []), ...(testsChanged ? ['test-coverage'] : [])])]
+    return { experts, ...(experts.length === 0 && coreLenses.length > 0 ? { expertsOnly: false, coreLenses } : { expertsOnly: true }) }
+  }
   const latest = reviewedHead
-    ? await reviewAndRecord(`${checkedTo}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, { ...who, experts }, { prep })
+    ? await reviewAndRecord(`${checkedTo}..HEAD`, checks === 1 ? 'review-fixups' : `review-fixups-${checks}`, who, { prep })
     : { ran: false, reason: 'the head the review covered could not be read, so the fixes were not checked' }
   fixupReview = withEarlier(fixupReview, latest)
   if (REPOS.length === 0 && latest.ran && latest.recorded && latest.failedLenses.length === 0) checkedTo = fixHeads[''] || checkedTo

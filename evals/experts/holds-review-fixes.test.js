@@ -84,7 +84,7 @@ test('a blocking finding of an earlier check of the fixes stays open when a late
       return h.built(agent.verify({ targeted: 'node --test' }), ['src/c.js']);
     },
   });
-  assert.ok(done.labels().includes('review-fixups-2:quality'), `two checks: ${done.labels().join(' ')}`);
+  assert.ok(done.labels().includes('review-fixups-2:developer'), `two checks: ${done.labels().join(' ')}`);
   assert.match(done.result.fullSuite.text, /^Full suite: passed/, done.result.summary);
   assert.match(done.result.summary, /NOT READY TO MERGE: 1 blocking finding.*src\/b\.js:1/, done.result.summary);
   assert.ok((done.result.fixupReview.findings || []).some((f) => /MARK-EARLIER/.test(f.what)), JSON.stringify(done.result.fixupReview.findings));
@@ -110,7 +110,7 @@ test('a second check of the fixes reads only what changed since the first, and r
       findings: { quality: [finding('src/a.js')] },
       override: (agent) => {
         if (agent.who === 'review-fixups' && agent.role.startsWith('quality') && !complete) return null;
-        if (agent.who === 'review-fixups-2' && agent.role === 'quality') diffs[complete] = world.main.read('.ultimate-workflow/review.diff');
+        if (agent.who === 'review-fixups-2' && agent.role === 'developer') diffs[complete] = world.main.read('.ultimate-workflow/review.diff');
         if (isReviewFix(agent)) {
           agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
           return h.built(agent.verify({ targeted: 'node --test test/a.test.js' }), ['src/a.js']);
@@ -129,6 +129,44 @@ test('a second check of the fixes reads only what changed since the first, and r
   assert.doesNotMatch(diffs.true, /src\/a\.js/, 'the first check read this fix');
   assert.match(diffs.false, /src\/c\.js/);
   assert.match(diffs.false, /src\/a\.js/, 'nobody has read this fix yet');
+});
+
+test('a second check of the fixes asks only the experts that its small change names; a large one, or one after an incomplete check, asks all of them', async () => {
+  const whole = WHOLE.replace("fs.readFileSync('src/c.js', 'utf8')", "fs.readFileSync('src/c.js', 'utf8') + fs.readFileSync('notes.txt', 'utf8')");
+  const files = { ...FILES, 'test/whole.test.js': whole, 'notes.txt': 'none\n', 'related.js': '\n' };
+  const long = `${Array.from({ length: 601 }, (_, i) => `// line ${i}`).join('\n')}\n${AGREED}`;
+  const cases = {
+    test: { edit: { 'test/whole.test.js': whole.replace('/agreed/', '/broken/') } },
+    notes: { edit: { 'notes.txt': 'agreed\n' } },
+    large: { edit: { 'src/c.js': long } },
+    incomplete: { edit: { 'notes.txt': 'agreed\n' }, lost: true },
+  };
+  const asked = {};
+  await Promise.all(Object.entries(cases).map(async ([name, { edit, lost }]) => {
+    const world = setup({ files, front: { experts: '[quality]', test_related_command: 'node related.js {files}' }, cards: [{ ...CARD, paths: [...CARD.paths, 'notes.txt', 'test/whole.test.js'] }] });
+    const done = await go(world, {
+      findings: { quality: [finding('src/a.js')] },
+      override: (agent) => {
+        if (lost && agent.who === 'review-fixups' && agent.role.startsWith('quality')) return null;
+        if (isReviewFix(agent)) {
+          agent.edit({ 'src/a.js': `// fixed\n${source(2)}` });
+          return h.built(agent.verify({ targeted: 'node --test test/a.test.js' }), ['src/a.js']);
+        }
+        if (!isFullFix(agent)) return undefined;
+        agent.edit(edit);
+        return h.built(agent.verify({ targeted: 'node --test' }), Object.keys(edit));
+      },
+    });
+    const of = (who) => done.labels().filter((l) => l.startsWith(`${who}:`)).map((l) => l.slice(who.length + 1)).filter((l) => !/^(prepare|record|refute)/.test(l)).sort();
+    asked[name] = of('review-fixups-2');
+    asked.review = done.result.review ? [...(done.result.review.experts || [])].sort() : [];
+    assert.ok(done.result.reviewed, `${name}: ${done.result.summary}`);
+  }));
+  assert.deepStrictEqual(asked.test, ['quality']);
+  assert.deepStrictEqual(asked.notes, ['correctness'], 'no expert is named, so a general lens reads it');
+  assert.ok(asked.review.length > 1 && asked.review.includes('security'), JSON.stringify(asked));
+  assert.deepStrictEqual(asked.large, asked.review);
+  assert.deepStrictEqual(asked.incomplete, asked.review);
 });
 
 // ---- finding 8: a finding of a general lens can be dismissed -----------------------------------

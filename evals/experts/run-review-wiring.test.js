@@ -70,9 +70,10 @@ test('the real prepare step prints the files and the changed line count of its r
 
   const files = ['PLAN-f.md', 'docs/stray.js', 'src/a.js', 'test/a.test.js'];
   assert.strictEqual(seen.first.status, 0, seen.first.stdout + seen.first.stderr);
-  assert.deepStrictEqual(Object.keys(seen.first.json).sort(), ['changedLines', 'diffFile', 'experts', 'files', 'marker', 'ok'], seen.first.line);
+  assert.deepStrictEqual(Object.keys(seen.first.json).sort(), ['changedLines', 'diffFile', 'experts', 'files', 'marker', 'ok', 'selected'], seen.first.line);
   // The experts that review come from the changed files, and the run's review is a final review, so security is added.
   assert.deepStrictEqual(seen.first.json.experts, ['developer', 'quality', 'softarch', 'security']);
+  assert.deepStrictEqual(seen.first.json.selected, ['developer', 'quality', 'softarch'], 'without the security add');
   assert.strictEqual(seen.first.json.ok, true);
   assert.deepStrictEqual([...seen.first.json.files].sort(), files);
   assert.strictEqual(seen.first.json.changedLines, seen.expected);

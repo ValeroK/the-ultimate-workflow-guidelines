@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.10.3] - 2027-01-01
+
+- **A repeat review of a small fix asks fewer experts.** When a complete check has read the earlier fixes and the full test run needs one more fix of at most 600 changed lines, only the experts whose `review-when` names that change read it. With no such expert, the correctness lens reads it. Security reads it only when the change is in its area; the review of the whole branch always has security, as before. In a real run five experts read 10 new lines for 359k tokens.
+
 ## [5.10.2] - 2026-12-31
 
 - **A lesson can correct a line.** The harvester names the old text in `replaces`, and the new text takes its place. When the file does not hold the old text exactly once, the lesson is not written and the report says why. Before, each lesson was added: in a real run the old sentence stayed in `AGENTS.md` beside its correction, and a docs test failed.
